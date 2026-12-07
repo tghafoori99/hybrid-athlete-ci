@@ -19,6 +19,10 @@ final class ProbeModel: ObservableObject {
         var probe: ProbeSnapshot?
         var pendingOperations: Int?
         var blockedOperations: Int?
+        /// F3-07c (R5): the last five, newest first: on the phone refused, on the watch blocked.
+        var lastRefused: [RefusedUpdate] = []
+        var lastBlocked: [BlockedOperation] = []
+        var flush: StoreFlushStatus?
         var link = WatchLink.Status()
         var lastCommitMs: Double?
         var problem: String?
@@ -122,6 +126,9 @@ final class ProbeModel: ObservableObject {
             next.probe = try? store.probeSnapshot()
             next.pendingOperations = (try? store.pendingOperations())?.count
             next.blockedOperations = (try? store.blockedOperations())?.count
+            next.lastRefused = (try? store.lastRefusedUpdates()) ?? []
+            next.lastBlocked = (try? store.lastBlockedOperations()) ?? []
+            next.flush = store.flushStatus
         }
         if let link {
             next.link = link.status
@@ -132,6 +139,12 @@ final class ProbeModel: ObservableObject {
         for listener in listeners {
             listener()
         }
+    }
+
+    /// The date too: a refused update may be days old.
+    nonisolated static func dayAndTime(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000)
+            .formatted(.dateTime.day().month(.abbreviated).hour().minute().second())
     }
 
     private static func buildLabel() -> String {

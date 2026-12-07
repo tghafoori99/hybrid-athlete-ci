@@ -136,6 +136,9 @@ struct DiagnosticsView: View {
         if let commit = state.lastCommitMs {
             facts.append(Fact(label: "Last commit", value: String(format: "%.1f ms", commit)))
         }
+        if let flush = state.flush {
+            facts.append(Fact(label: "Last flush", value: flush.line, failed: flush.failures > 0))
+        }
         return facts
     }
 
@@ -162,6 +165,10 @@ struct DiagnosticsView: View {
                 label: "Updates from the watch",
                 value: "\(sync.missingCount) missing · \(sync.deferredCount) waiting · \(refused) refused",
                 failed: refused > 0))
+        }
+        // F3-07c (R5): why, for the last five.
+        for update in state.lastRefused {
+            facts.append(Fact(label: "Refused", value: update.line(time: ProbeModel.dayAndTime), failed: true))
         }
         if let error = state.link.lastError {
             facts.append(Fact(

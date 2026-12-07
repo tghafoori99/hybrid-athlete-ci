@@ -2,14 +2,13 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P3 History. Every workout the phone has received, every run from Health (F4-01) and every BJJ
-/// session logged (F4-03), newest first, by week and then by month, with the filters All, Strength,
-/// Runs and BJJ. A row opens the workout (P2), the run or the session.
+/// P3 History. Every workout the phone has received and every run from Health (F4-01), newest
+/// first, by week and then by month, with the filters All, Strength and Runs. A row opens the
+/// workout (P2) or the run.
 struct HistoryView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
     @ObservedObject var runs: RunsModel
-    @ObservedObject var bjj: BJJModel
     @State private var filter = PhoneHistoryFilter.all
 
     var body: some View {
@@ -21,26 +20,11 @@ struct HistoryView: View {
                 }
             } else if let read = model.read {
                 list(PhoneHistoryItems.make(
-                    read, runs: runs.runs, bjj: bjj.sessions, filter: filter, nowMs: model.nowMs, clock: model.clock))
+                    read, runs: runs.runs, filter: filter, nowMs: model.nowMs, clock: model.clock))
             }
         }
         .background(Theme.ground)
         .navigationTitle("History")
-        .onAppear {
-            model.refreshTime()
-            bjj.refresh()
-        }
-    }
-
-    private var runsFailed: Bool { runs.runs == nil && (filter == .all || filter == .runs) }
-    private var bjjFailed: Bool { bjj.sessions == nil && (filter == .all || filter == .bjj) }
-
-    private var emptyImage: String {
-        switch filter {
-        case .runs: return "figure.run"
-        case .bjj: return LogBJJButton.symbol
-        case .all, .strength: return "clock.arrow.circlepath"
-        }
     }
 
     private func list(_ history: PhoneHistoryItems) -> some View {
@@ -55,17 +39,11 @@ struct HistoryView: View {
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
             }
-            if runsFailed {
+            if runs.runs == nil && filter != .strength {
                 Text("Could not read the runs")
                     .foregroundStyle(Theme.failed)
                     .listRowBackground(Theme.surface)
-            }
-            if bjjFailed {
-                Text(BJJText.couldNotRead)
-                    .foregroundStyle(Theme.failed)
-                    .listRowBackground(Theme.surface)
-            }
-            if history.isEmpty && !runsFailed && !bjjFailed {
+            } else if history.isEmpty {
                 empty(history)
             }
             ForEach(Array(history.sections.enumerated()), id: \.offset) { _, section in
@@ -89,7 +67,7 @@ struct HistoryView: View {
     private func empty(_ history: PhoneHistoryItems) -> some View {
         Section {
             ContentUnavailableView(
-                history.emptyTitle, systemImage: emptyImage,
+                history.emptyTitle, systemImage: filter == .runs ? "figure.run" : "clock.arrow.circlepath",
                 description: Text(history.emptyDetail))
                 .listRowBackground(Color.clear)
             if history.offersConnect {
@@ -113,12 +91,6 @@ struct HistoryView: View {
                 RunDetailView(model: runs, runID: row.runID, clock: model.clock)
             } label: {
                 RunRowLabel(row: row)
-            }
-        case .bjj(let row):
-            NavigationLink {
-                BJJDetailView(model: bjj, sessionID: row.sessionID, clock: model.clock)
-            } label: {
-                BJJRowLabel(row: row)
             }
         }
     }

@@ -300,6 +300,9 @@ private struct TopClockView: View {
             case .restOver:
                 Text(clock.text ?? "")
                     .font(Theme.restOverMark)
+                    // F3-07c (R6): one line, never down over the exercise name below.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .foregroundStyle(Theme.onFill)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -533,13 +536,27 @@ private struct RestView: View {
                 EffortChips(model: model, question: question)
             } else if let notice = model.sessionStatus.workoutNotice(for: screen.workoutID) {
                 // F3-07a: the session did not start or stopped; the platform's reason. Logging goes on.
-                Label(notice.text, systemImage: notice.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.caution)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if notice.restartsHeartRate {
+                    // F3-07c (R2): in the Next card's place, which is as tall.
+                    Button { model.restartHeartRate() } label: {
+                        Label(notice.text, systemImage: notice.icon)
+                            .font(Theme.row)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, minHeight: Theme.minTarget)
+                    }
+                    .buttonStyle(FillButtonStyle(fill: Theme.raised, label: Theme.caution))
                     .accessibilityLabel(notice.spoken)
+                } else {
+                    Label(notice.text, systemImage: notice.icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.caution)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(notice.spoken)
+                }
             } else if let next = screen.nextCard {
                 NextCardView(model: model, card: next)
             }

@@ -43,6 +43,9 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
     private var reachedRunning = Set<SessionHandle>()
     /// Fix round 5 (1): one session at a time, whatever the controller asks.
     private var rule = OneSessionRule()
+    /// F3-07c: the workout of each session started here, and the workouts whose session failed.
+    private var workoutOf: [SessionHandle: UUID] = [:]
+    private var failedWorkouts = Set<UUID>()
 
     init(report: @escaping @MainActor @Sendable (WorkoutSessionEvent) -> Void) {
         self.report = report
@@ -98,6 +101,7 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         let builder = session.associatedWorkoutBuilder()
         builder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: configuration)
         attach(session, builder, handle)
+        workoutOf[handle] = request.identity.workoutID
         // The stored start (S1): the Health workout and the elapsed time on screen begin together.
         let start = Self.date(request.startedAtMs)
         session.startActivity(with: start)
@@ -243,9 +247,16 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
             send(.nothingToRecover)
             return
         }
+        let builder = session.associatedWorkoutBuilder()
+        let named = (builder.metadata[HKMetadataKeySyncIdentifier] as? String).flatMap(UUID.init(uuidString:))
+        // F3-07c: asked after a failure, an ended session of that same workout would bring no heart
+        // rate back; attached, it would also hide the restart button.
+        if session.state == .ended, let named, failedWorkouts.contains(named) {
+            send(.nothingToRecover)
+            return
+        }
         let handle = SessionHandle()
         rule.hold(handle)
-        let builder = session.associatedWorkoutBuilder()
         builder.dataSource = HKLiveWorkoutDataSource(
             healthStore: healthStore, workoutConfiguration: session.workoutConfiguration)
         attach(session, builder, handle)
@@ -256,7 +267,6 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         if builder.endDate != nil {
             collectionEnded.insert(handle)
         }
-        let named = (builder.metadata[HKMetadataKeySyncIdentifier] as? String).flatMap(UUID.init(uuidString:))
         // Fix round 3 (N3): the native state goes with it; only a running session owns the buzz.
         send(.recovered(handle, workoutID: named, running: session.state == .running))
     }
@@ -386,6 +396,7 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
     /// not be created.
     private func failedWith(_ id: ObjectIdentifier, _ error: SessionError) {
         guard let handle = handleOfSession[id], failed.insert(handle).inserted else { return }
+        if let workoutID = workoutOf[handle] { failedWorkouts.insert(workoutID) }
         // Fix round 5 (1): taken over by a newer session of this app is not "another workout".
         send(.failed(handle, rule.reported(error, on: handle)))
         // The session stops; its builder is kept, so "Try Health again" can save what it holds.

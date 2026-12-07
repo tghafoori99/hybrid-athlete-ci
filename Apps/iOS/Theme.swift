@@ -144,8 +144,6 @@ struct MetricView: View {
     let label: String
     let value: String
     let received: Bool
-    /// What VoiceOver says for a dash.
-    var missing = "not received"
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space4) {
@@ -160,7 +158,7 @@ struct MetricView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label), \(received ? value : missing)")
+        .accessibilityLabel("\(label), \(received ? value : "not received")")
     }
 }
 
