@@ -97,14 +97,13 @@ extension AppDatabase {
     /// any other table, and no row of an earlier migration changes.
     ///
     /// The insert triggers also stop `INSERT OR REPLACE`: SQLite runs no delete trigger for the row it
-    /// replaces. Without a rowid there is no second key to replace by. That a start is not in the future
-    /// is checked in Swift (`BJJEntry.check`), not here.
+    /// replaces. That a start is not in the future is checked in Swift (`BJJEntry.check`), not here.
     static func createBJJSchema(_ db: Database) throws {
         try db.execute(sql: """
             CREATE TABLE bjj_session (
                 session_id TEXT PRIMARY KEY,
                 deleted_at_ms INTEGER
-            ) STRICT, WITHOUT ROWID;
+            ) STRICT;
             CREATE TRIGGER bjj_session_added_once BEFORE INSERT ON bjj_session
                 WHEN EXISTS (SELECT 1 FROM bjj_session WHERE session_id = NEW.session_id)
             BEGIN SELECT RAISE(ABORT, 'a session is added once'); END;
@@ -130,7 +129,7 @@ extension AppDatabase {
                 saved_at_ms INTEGER NOT NULL,
                 PRIMARY KEY (session_id, revision),
                 CHECK (class_minutes + sparring_minutes BETWEEN 1 AND 300)
-            ) STRICT, WITHOUT ROWID;
+            ) STRICT;
             CREATE TRIGGER bjj_session_revision_needs_session BEFORE INSERT ON bjj_session_revision
                 WHEN NOT EXISTS (
                     SELECT 1 FROM bjj_session WHERE session_id = NEW.session_id AND deleted_at_ms IS NULL)

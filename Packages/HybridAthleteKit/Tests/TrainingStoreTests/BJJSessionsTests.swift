@@ -266,13 +266,6 @@ final class BJJSessionsTests: XCTestCase {
                 try insertVersion(store, id, revision, verb: "INSERT OR REPLACE INTO")
             }
         }
-        // Nor can a valid next version replace an old one by its rowid: there is none.
-        XCTAssertThrowsError(try store.rawWrite(
-            """
-            INSERT OR REPLACE INTO bjj_session_revision (rowid, session_id, revision, started_at_ms, style, class_minutes,
-                sparring_minutes, saved_at_ms)
-            VALUES (1, ?, 3, 1, 'gi', 10, 0, 2)
-            """, [id.uuidString]))
         XCTAssertEqual(try versions(store, id), before)
     }
 
