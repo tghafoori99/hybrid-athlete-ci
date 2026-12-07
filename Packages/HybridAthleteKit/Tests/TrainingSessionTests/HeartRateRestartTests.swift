@@ -405,4 +405,237 @@ final class HeartRateRestartTests: XCTestCase {
         XCTAssertEqual(rig.driver.builderSaves.map { $0.handle }, [old])
         XCTAssertEqual(rig.driver.saves.count, 1)
     }
+
+    // MARK: Fix round 1
+
+    func testAReplacementThatEndsBeforeItRanSettlesTheWaitingFinish() throws {
+        // (1): Finish waits for the starting session, which then reports only `ended`.
+        let (rig, workoutID, first) = try relaunched()
+        stop(rig, first, atMs: 34_000)
+        rig.controller.handle(.nothingToRecover, nowMs: 52_000)
+        let second = try XCTUnwrap(rig.driver.starts.last?.handle)
+        try rig.finish(nowMs: 52_500)
+        XCTAssertFalse(rig.controller.canRetryHealthSave(workoutID), "the save waits")
+        rig.ended(second, nowMs: 53_000)
+        XCTAssertEqual(rig.controller.status.phase, .idle)
+        XCTAssertEqual(rig.driver.releases, [second])
+        // Later reports of that session.
+        rig.controller.handle(.started(second), nowMs: 53_100)
+        rig.controller.handle(.failed(second, another), nowMs: 53_200)
+        rig.ended(second, nowMs: 53_300)
+        XCTAssertEqual(rig.controller.status.phase, .idle)
+        XCTAssertTrue(rig.driver.ends.isEmpty)
+        try assertTryAgainSavesOnce(rig, workoutID, with: first, "ended while starting")
+        XCTAssertEqual(rig.driver.starts.count, 2)
+    }
+
+    func testAnOpenWorkoutsReplacementThatEndsBeforeItRanLeavesTheButton() throws {
+        let (rig, workoutID, first) = try relaunched()
+        stop(rig, first, atMs: 34_000)
+        rig.controller.handle(.nothingToRecover, nowMs: 52_000)
+        rig.ended(try XCTUnwrap(rig.driver.starts.last?.handle), nowMs: 53_000)
+        XCTAssertTrue(rig.controller.status.offersRestart(for: workoutID))
+        XCTAssertFalse(rig.controller.resume(workoutID, nowMs: 54_000), "the automatic restart is used")
+        XCTAssertTrue(rig.controller.restartHeartRate(workoutID, nowMs: 55_000))
+        rig.controller.handle(.nothingToRecover, nowMs: 56_000)
+        XCTAssertEqual(rig.driver.starts.count, 3)
+        XCTAssertEqual(rig.driver.mostLive, 1)
+    }
+
+    func testAFirstSessionThatEndsBeforeItRanIsTriedAgainByAResume() throws {
+        let rig = try SessionRig()
+        let workoutID = try rig.start()
+        rig.ended(try XCTUnwrap(rig.driver.starts.first?.handle), nowMs: 700)
+        XCTAssertEqual(rig.controller.status.phase, .idle)
+        XCTAssertEqual(rig.driver.starts.count, 1, "not by itself")
+        XCTAssertTrue(rig.controller.resume(workoutID, nowMs: 800))
+        XCTAssertEqual(rig.driver.starts.count, 2)
+    }
+
+    func testAnAdoptedSessionThatFailedIsNotAttachedAgainOnceItEnded() throws {
+        // (2): adopted, stopped by error 8, ended, then returned by recovery as ended.
+        let (rig, workoutID, first) = try relaunched()
+        stop(rig, first, atMs: 34_000)
+        let old = SessionHandle()
+        rig.driver.add(old)
+        rig.controller.handle(.recovered(old, workoutID: workoutID, running: true), nowMs: 52_000)
+        stop(rig, old, atMs: 60_000)
+        XCTAssertEqual(rig.driver.recoveries, 3)
+        let again = SessionHandle()
+        rig.controller.handle(.recoveredEnded(again, workoutID: workoutID), nowMs: 78_000)
+        XCTAssertEqual(rig.controller.status.phase, .idle)
+        XCTAssertTrue(rig.controller.status.offersRestart(for: workoutID), "the button stays")
+        XCTAssertEqual(rig.driver.starts.count, 1, "this process did not start the session that failed")
+        XCTAssertEqual(rig.driver.forgotten, [again], "it may be the kept one seen again: not discarded")
+        XCTAssertEqual(rig.driver.releases, [first])
+        try rig.finish(nowMs: 80_000)
+        try assertTryAgainSavesOnce(rig, workoutID, with: old, "returned as ended")
+    }
+
+    func testOurStoppedSessionReturnedAsEndedCountsAsNone() throws {
+        let (rig, workoutID, first) = try relaunched()
+        stop(rig, first, atMs: 34_000)
+        rig.controller.handle(.recoveredEnded(SessionHandle(), workoutID: workoutID), nowMs: 52_000)
+        XCTAssertEqual(rig.driver.starts.count, 2, "the one automatic restart")
+        XCTAssertTrue(rig.driver.releases.isEmpty)
+    }
+
+    func testAnEndedSessionOfNoWorkoutIsGoneAtOnceAndOnlyATapStartsOurs() throws {
+        // (2): no second end is waited for.
+        for tapped in [false, true] {
+            let (rig, workoutID, first) = try relaunched()
+            rig.controller.handle(.failed(first, another), nowMs: tapped ? 300_000 : 34_000)
+            if tapped { XCTAssertTrue(rig.controller.restartHeartRate(workoutID, nowMs: 301_000)) }
+            rig.ended(first, nowMs: 320_000)
+            rig.controller.handle(.recoveredEnded(SessionHandle(), workoutID: nil), nowMs: 321_000)
+            XCTAssertTrue(rig.driver.ends.isEmpty)
+            XCTAssertEqual(rig.driver.starts.count, tapped ? 2 : 1)
+            XCTAssertEqual(rig.controller.status.offersRestart(for: workoutID), !tapped)
+        }
+    }
+
+    func testAnEndedSessionOfAFinishedWorkoutStillSavesItOnce() throws {
+        // At launch: its own builder.
+        let folder = try StoreFolder()
+        let workoutID: UUID
+        do {
+            let rig = try SessionRig(folder: folder)
+            workoutID = try rig.startRunning().0
+            try runCommand(rig.session, rig.session.beginFinish(openedFinishKey(rig.session)), on: rig.store, nowMs: 4_000)
+        }
+        for unreadable in [true, false] {
+            let rig = try SessionRig(folder: folder)
+            rig.controller.beginRecovery()
+            let old = SessionHandle()
+            rig.readFault.set(unreadable)
+            rig.controller.handle(.recoveredEnded(old, workoutID: workoutID), nowMs: 5_000)
+            XCTAssertEqual(rig.controller.status.phase, .idle, "no end is waited for")
+            if unreadable {
+                XCTAssertTrue(rig.driver.saves.isEmpty, "the next read decides")
+                rig.readFault.set(false)
+                rig.controller.reconcile(nowMs: 5_500)
+            }
+            XCTAssertEqual(rig.driver.builderSaves.map { $0.handle }, [old])
+            XCTAssertEqual(rig.driver.builderSaves.first?.save.finishedAtMs, 4_000)
+            XCTAssertEqual(rig.driver.saves.count, 1)
+            XCTAssertFalse(rig.controller.canRetryHealthSave(workoutID), "it saves")
+        }
+
+        // Finished while recovery is asked: the builder kept here, which holds its samples.
+        let (rig, stoppedID, first) = try relaunched()
+        stop(rig, first, atMs: 34_000)
+        try rig.finish(nowMs: 51_500)
+        rig.controller.handle(.recoveredEnded(SessionHandle(), workoutID: stoppedID), nowMs: 52_000)
+        XCTAssertEqual(rig.driver.builderSaves.map { $0.handle }, [first])
+        rig.controller.handle(.saveFinished(workoutID: stoppedID, handle: first, result: .saved(
+            HealthWorkoutMetrics(durationSeconds: 1, averageHeartRate: nil, activeKilocalories: nil))), nowMs: 53_000)
+        XCTAssertEqual(try rig.store.healthWorkout(workoutID: stoppedID)?.saveState, .saved)
+        XCTAssertEqual(rig.driver.saves.count, 1)
+        XCTAssertEqual(rig.driver.starts.count, 1)
+    }
+
+    func testAnEndedSessionOfTheOpenWorkoutAtLaunchLeavesItsBuilderUntilANewSessionRuns() throws {
+        let folder = try StoreFolder()
+        do {
+            let rig = try SessionRig(folder: folder)
+            try rig.startRunning()
+        }
+        let rig = try SessionRig(folder: folder)
+        let workoutID = try XCTUnwrap(rig.workoutID)
+        rig.controller.beginRecovery()
+        let old = SessionHandle()
+        rig.controller.handle(.recoveredEnded(old, workoutID: workoutID), nowMs: 1_000)
+        let new = try XCTUnwrap(rig.driver.starts.first?.handle)
+        XCTAssertEqual(rig.controller.status.phase, .starting(workoutID, new))
+        XCTAssertTrue(rig.driver.releases.isEmpty)
+        rig.controller.handle(.started(new), nowMs: 1_100)
+        XCTAssertEqual(rig.driver.releases, [old])
+    }
+
+    func testASystemAnswerThatDoesNotReplaceOursLeavesItsFailureStanding() throws {
+        // (3): a tap start, the system's call, error 8 and the end, then an answer that is not
+        // the open workout's running session.
+        for ended in [false, true] {
+            let rig = try SessionRig()
+            let (workoutID, ours) = try rig.startRunning()
+            rig.controller.systemAskedToRecover(nowMs: 2_000)
+            rig.controller.handle(.failed(ours, another), nowMs: 2_100)
+            rig.ended(ours, nowMs: 2_200)
+            let nameless = SessionHandle()
+            if ended {
+                rig.controller.handle(.recoveredEnded(nameless, workoutID: nil), nowMs: 2_300)
+            } else {
+                rig.driver.add(nameless)
+                rig.controller.handle(.recovered(nameless, workoutID: nil, running: true), nowMs: 2_300)
+                XCTAssertEqual(rig.driver.recoveries, 1, "not while it exists")
+                rig.ended(nameless, nowMs: 2_400)
+            }
+            XCTAssertEqual(rig.driver.recoveries, 2, "R1 asks once")
+            rig.controller.handle(.nothingToRecover, nowMs: 2_500)
+            XCTAssertFalse(rig.controller.resume(workoutID, nowMs: 2_600))
+            XCTAssertEqual(rig.driver.starts.count, 1, "a tap start never restarts by itself")
+            XCTAssertTrue(rig.controller.status.offersRestart(for: workoutID))
+        }
+    }
+
+    func testASystemSessionOfAFinishedWorkoutEndsBeforeOursIsLookedFor() throws {
+        // (3), with the session the system brought back still saving.
+        let folder = try StoreFolder()
+        let finished: UUID
+        do {
+            let rig = try SessionRig(folder: folder)
+            finished = try rig.startRunning().0
+            try runCommand(rig.session, rig.session.beginFinish(openedFinishKey(rig.session)), on: rig.store, nowMs: 4_000)
+        }
+        let rig = try SessionRig(folder: folder)
+        rig.settleRecovery(nowMs: 6_000)
+        rig.session.closeSummary(nowMs: 6_500)
+        let workoutID = try rig.start(nowMs: 7_000)
+        let ours = try XCTUnwrap(rig.driver.starts.last?.handle)
+        rig.controller.handle(.started(ours), nowMs: 7_200)
+        rig.controller.systemAskedToRecover(nowMs: 8_000)
+        rig.controller.handle(.failed(ours, another), nowMs: 8_100)
+        rig.ended(ours, nowMs: 8_200)
+        let old = SessionHandle()
+        rig.driver.add(old)
+        rig.controller.handle(.recovered(old, workoutID: finished, running: true), nowMs: 8_300)
+        XCTAssertEqual(rig.driver.ends.last?.save?.identity.workoutID, finished)
+        XCTAssertEqual(rig.driver.recoveries, 2, "the launch's and the system's")
+        rig.saved(finished, old, nowMs: 8_400)
+        XCTAssertEqual(rig.driver.recoveries, 3)
+        rig.controller.handle(.nothingToRecover, nowMs: 8_500)
+        XCTAssertEqual(rig.driver.starts.count, 1)
+        XCTAssertTrue(rig.controller.status.offersRestart(for: workoutID))
+        XCTAssertEqual(rig.driver.mostLive, 1)
+    }
+
+    func testAReadThatFailsAtTheFailureDoesNotCancelTheRestart() throws {
+        // (4): readable again at `ended`, or only at a later reconcile.
+        for atReconcile in [false, true] {
+            let (rig, _, first) = try relaunched()
+            rig.failingReads.names = ["active"]
+            rig.controller.handle(.failed(first, another), nowMs: 34_000)
+            if !atReconcile { rig.failingReads.names = [] }
+            rig.ended(first, nowMs: 51_000)
+            if atReconcile {
+                XCTAssertEqual(rig.driver.recoveries, 1, "not known to be open")
+                rig.failingReads.names = []
+                rig.controller.reconcile(nowMs: 51_500)
+            }
+            XCTAssertEqual(rig.driver.recoveries, 2)
+            rig.controller.handle(.nothingToRecover, nowMs: 52_000)
+            XCTAssertEqual(rig.driver.starts.count, 2)
+        }
+
+        // Finished by the time the store reads again.
+        let (rig, workoutID, first) = try relaunched()
+        rig.failingReads.names = ["active"]
+        rig.controller.handle(.failed(first, another), nowMs: 34_000)
+        try rig.finish(nowMs: 40_000)
+        rig.failingReads.names = []
+        rig.ended(first, nowMs: 51_000)
+        rig.controller.reconcile(nowMs: 51_500)
+        XCTAssertEqual(rig.driver.recoveries, 1)
+        try assertTryAgainSavesOnce(rig, workoutID, with: first, "unreadable at the failure")
+    }
 }

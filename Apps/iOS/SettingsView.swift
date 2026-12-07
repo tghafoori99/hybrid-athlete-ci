@@ -54,6 +54,8 @@ struct DiagnosticsView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
     @State private var copied = false
+    /// F3-07c fix round 1 (9): read again every second while this screen is visible.
+    @State private var flush: StoreFlushStatus? = nil
 
     private struct Fact {
         let label: String
@@ -82,7 +84,7 @@ struct DiagnosticsView: View {
                 }
                 .listRowBackground(Theme.surface)
             }
-            factSection("This phone", phoneFacts(state))
+            factSection("This phone", phoneFacts(state, flush: flush ?? probe.flushStatus))
             factSection("Link", linkFacts(state, refused: refused))
             Section {
                 Button("Send a test ping") { probe.sendPing() }
@@ -98,6 +100,12 @@ struct DiagnosticsView: View {
         .background(Theme.ground)
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            while !Task.isCancelled {
+                flush = probe.flushStatus
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     private func factSection(_ title: String, _ facts: [Fact]) -> some View {
@@ -117,7 +125,7 @@ struct DiagnosticsView: View {
         .listRowBackground(Theme.surface)
     }
 
-    private func phoneFacts(_ state: ProbeModel.Snapshot) -> [Fact] {
+    private func phoneFacts(_ state: ProbeModel.Snapshot, flush: StoreFlushStatus?) -> [Fact] {
         var facts = [Fact(label: "Build", value: state.build)]
         if let identity = state.identity {
             facts.append(Fact(
@@ -136,7 +144,7 @@ struct DiagnosticsView: View {
         if let commit = state.lastCommitMs {
             facts.append(Fact(label: "Last commit", value: String(format: "%.1f ms", commit)))
         }
-        if let flush = state.flush {
+        if let flush {
             facts.append(Fact(label: "Last flush", value: flush.line, failed: flush.failures > 0))
         }
         return facts
@@ -181,7 +189,7 @@ struct DiagnosticsView: View {
     /// Plain text of the facts on screen. No health data and no workout numbers.
     private func text(_ state: ProbeModel.Snapshot, refused: Int64) -> String {
         var lines = ["Hybrid Athlete diagnostics (phone)"]
-        for (title, facts) in [("This phone", phoneFacts(state)), ("Link", linkFacts(state, refused: refused))] {
+        for (title, facts) in [("This phone", phoneFacts(state, flush: probe.flushStatus)), ("Link", linkFacts(state, refused: refused))] {
             lines.append("")
             lines.append(title)
             for fact in facts { lines.append("\(fact.label): \(fact.value)") }

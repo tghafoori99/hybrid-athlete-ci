@@ -20,7 +20,8 @@ public struct LaunchSummary: Equatable, Sendable {
 }
 
 /// The app's durable store. One serial connection: every write is one SQLite transaction, and a
-/// method returns only after its transaction has committed and a full flush was asked for.
+/// method returns only after its transaction has committed and a full flush was asked for, also
+/// when the transaction changed nothing (a replay).
 public final class AppDatabase: Sendable {
     /// Test seam. Runs inside a write transaction after its statements and just before COMMIT,
     /// with the name of the operation. The apps never set it.
@@ -73,7 +74,7 @@ public final class AppDatabase: Sendable {
             try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
         }
         dbQueue = queue
-        // The migrations and the identity.
+        // Once for the migrations and the identity together, not after each of their commits.
         flushes.run()
     }
 
@@ -171,6 +172,11 @@ public final class AppDatabase: Sendable {
         // `createHealthRunsSchema`); no row of v1 to v5 changes.
         migrator.registerMigration("v8-health-runs") { db in
             try AppDatabase.createHealthRunsSchema(db)
+        }
+        // F4-03. Additive and independent of v6 to v8: the BJJ sessions logged on the phone (see
+        // `createBJJSchema`); no row of an earlier migration changes.
+        migrator.registerMigration("v9-bjj-sessions") { db in
+            try AppDatabase.createBJJSchema(db)
         }
         return migrator
     }

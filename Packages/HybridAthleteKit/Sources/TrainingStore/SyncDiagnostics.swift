@@ -78,13 +78,13 @@ extension AppDatabase {
         }
     }
 
-    /// This watch's operations the phone refused, the newest first.
+    /// This watch's operations the phone refused, the one blocked last first.
     public func lastBlockedOperations(limit: Int = 5) throws -> [BlockedOperation] {
         try dbQueue.read { db -> [BlockedOperation] in
             try Row.fetchAll(
                 db, sql: """
                     SELECT kind, sequence, receipt_reason, created_at_ms FROM operation_outbox
-                    WHERE status = 'blocked' ORDER BY sequence DESC LIMIT ?
+                    WHERE status = 'blocked' ORDER BY settled_at_ms DESC, sequence DESC LIMIT ?
                     """,
                 arguments: [limit]
             ).map { row -> BlockedOperation in

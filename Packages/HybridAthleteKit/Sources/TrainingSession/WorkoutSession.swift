@@ -252,6 +252,9 @@ public enum WorkoutSessionEvent: Equatable, Sendable {
     /// metadata names, nil when it names none; `running` is its native state (fix round 3, N3):
     /// only a running session owns the rest buzz.
     case recovered(SessionHandle, workoutID: UUID?, running: Bool)
+    /// F3-07c fix round 1 (2): the recovery returned a session that has already ended. No `ended`
+    /// follows; only its builder is left, under this handle.
+    case recoveredEnded(SessionHandle, workoutID: UUID?)
     /// The recovery returned neither a session nor an error: no session survives (confirmed).
     case nothingToRecover
     /// The recovery returned an error: whether a session survives is not known.
@@ -279,6 +282,8 @@ public protocol WorkoutSessionDriver: AnyObject {
     func savePlainWorkout(_ save: HealthSave)
     /// Discards a builder kept from an ended session.
     func releaseBuilder(_ handle: SessionHandle)
+    /// F3-07c fix round 1 (2): lets go of a builder without discarding what it holds.
+    func forgetBuilder(_ handle: SessionHandle)
     /// The system's active-workout recovery (`recoverActiveWorkoutSession`).
     func recoverSession()
     /// Fix round 5 (coordinator's ruling): the same, for the system's recovery call while a
@@ -463,6 +468,8 @@ public final class WorkoutSessionController {
     private var ownsBuzz = false
     /// Fix round 4 (4): starting sessions whose state, last reported, is not running.
     private var startingPaused = Set<SessionHandle>()
+    /// F3-07c fix round 1 (1): sessions that ended while starting: a later report does nothing.
+    private var endedWhileStarting = Set<SessionHandle>()
 
     /// F3-07c: the open workout whose session another workout session stopped, until its heart
     /// rate is back or nothing more is to be done. Moved on only by `advanceRestart`.
@@ -765,7 +772,7 @@ public final class WorkoutSessionController {
     /// nothing happens, when the button is not on offer: also for a second tap while this runs.
     @discardableResult
     public func restartHeartRate(_ workoutID: UUID, nowMs: Int64) -> Bool {
-        guard status.offersRestart(for: workoutID), isOpen(workoutID) else { return false }
+        guard status.offersRestart(for: workoutID), isOpen(workoutID) == true else { return false }
         log("restart tapped", nil, nowMs: nowMs)
         if restart?.workoutID == workoutID {
             if restart?.step == .unresolved { restart?.step = .ask }
@@ -777,20 +784,27 @@ public final class WorkoutSessionController {
         return true
     }
 
-    private func isOpen(_ workoutID: UUID) -> Bool {
-        (try? read("active", { try store.activeWorkoutID() })) == workoutID
+    /// Nil: the store could not be read.
+    private func isOpen(_ workoutID: UUID) -> Bool? {
+        do {
+            return try read("active") { try store.activeWorkoutID() } == workoutID
+        } catch {
+            return nil
+        }
     }
 
     /// R1: a session of the open workout failed. If another workout session stopped it, recovery
-    /// is asked once it has ended. Any other failure waits for a resume, as before.
+    /// is asked once it has ended. Any other failure waits for a resume, as before. Fix round 1
+    /// (4): if the store cannot be read now, `advanceRestart` reads it again.
     private func noteTakeover(_ error: SessionError, _ handle: SessionHandle, _ workoutID: UUID, failedAtMs: Int64) {
         restart = nil
-        guard error.isAnotherWorkout, isOpen(workoutID) else { return }
+        guard error.isAnotherWorkout, isOpen(workoutID) != false else { return }
         restart = Restart(workoutID: workoutID, automatic: mayRestartByItself(handle, workoutID, failedAtMs: failedAtMs))
     }
 
     /// R1 (a) to (c): a session this process started for a workout already open at launch, failed
-    /// within the window, and no automatic restart used yet. A clock that went back says no.
+    /// within the window, and no automatic restart used yet. By the wall clock: a change of it during the
+    /// window counts as time (a known limit).
     private func mayRestartByItself(_ handle: SessionHandle, _ workoutID: UUID, failedAtMs: Int64) -> Bool {
         guard !automaticRestartUsed, workoutID == openAtLaunch, let askedAtMs = startAskedAt[handle] else { return false }
         return (0...Self.automaticRestartWindowMs).contains(failedAtMs - askedAtMs)
@@ -817,6 +831,12 @@ public final class WorkoutSessionController {
         }
         // S2: not while any session of ours exists or is being recovered.
         guard status.phase == .idle, discarding.isEmpty, !systemRecovery else { return }
+        // Fix round 1 (4): a read that fails decides nothing; the next report or reconcile reads again.
+        guard let open = isOpen(current.workoutID) else { return }
+        guard open else {
+            restart = nil
+            return
+        }
         switch current.step {
         case .ask:
             restart?.step = .asking
@@ -875,6 +895,7 @@ public final class WorkoutSessionController {
             _ = startSession(for: workoutID, nowMs: nowMs, reason: .tap)
 
         case .started(let handle):
+            if endedWhileStarting.contains(handle) { return }
             // Fix round 3 (N5): a session already ending (it failed first) is not taken up again.
             if case .ending(_, handle) = status.phase { return }
             guard case .starting(let workoutID, handle) = status.phase else {
@@ -986,6 +1007,8 @@ public final class WorkoutSessionController {
                 failedWorkoutID = workoutID
                 note("session ended by the system", nowMs: nowMs)
                 setOwnsBuzz(false, nowMs: nowMs)
+            case .starting(let workoutID, handle):
+                startEnded(workoutID, handle, nowMs: nowMs)
             case .ending(_, handle):
                 // Fix round 3 (N5): `ended` always clears the ending of its own session.
                 status.phase = .idle
@@ -1048,6 +1071,28 @@ public final class WorkoutSessionController {
             let isOwn = named != nil && named == restart?.workoutID
             restart?.step = isOwn ? .foundOwn : .foundOther
             recovered(handle, named: named, running: running, nowMs: nowMs)
+
+        case .recoveredEnded(let handle, let named):
+            if systemRecovery {
+                // It cannot replace ours.
+                systemRecovery = false
+                recoveredEnded(handle, named: named, nowMs: nowMs)
+                noSystemSession(nowMs: nowMs)
+                return
+            }
+            guard status.phase == .recovering, heldRecovered?.ended ?? true else {
+                letGo(handle)
+                return
+            }
+            let saves = recoveredEnded(handle, named: named, nowMs: nowMs)
+            if askAgainForSystemCall() { return }
+            status.phase = .idle
+            status.recovery = .recovered
+            if let restarting = restart?.workoutID {
+                // Of the stopped workout: no session is left, as after "none".
+                restart?.step = named != restarting ? .foundOther : saves ? .foundOwn : .nothingFound
+            }
+            startOpenWorkout(nowMs: nowMs, reason: .recovery)
 
         case .nothingToRecover:
             if systemRecovery {
@@ -1155,7 +1200,6 @@ public final class WorkoutSessionController {
         default: ours = nil
         }
         let replaced = ours ?? displaced?.handle
-        displaced = nil
         let reads: (UUID?, (startedAtMs: Int64, finishedAtMs: Int64?)?, HealthWorkoutRecord?)?
         if let named {
             reads = try? (
@@ -1168,11 +1212,13 @@ public final class WorkoutSessionController {
         guard let workoutID = named, let reads else {
             note("system's session named no workout, or the store could not be read: discarded", nowMs: nowMs)
             discard(handle)
-            startOpenWorkout(nowMs: nowMs)
+            noSystemSession(nowMs: nowMs)
             return
         }
         let (active, times, record) = reads
         if active == workoutID {
+            // F3-07c fix round 1 (3): only here is our failure the system's replacement.
+            displaced = nil
             if let replaced, replaced != handle {
                 log("replaced by recovered", replaced, nowMs: nowMs)
                 if keptBuilders[workoutID] == replaced {
@@ -1200,19 +1246,90 @@ public final class WorkoutSessionController {
         guard let times, let finishedAtMs = times.finishedAtMs else {
             note("system's session named an unknown workout: discarded", nowMs: nowMs)
             discard(handle)
-            startOpenWorkout(nowMs: nowMs)
+            noSystemSession(nowMs: nowMs)
             return
         }
         let saved = record?.saveState == .saved || unrecordedStates[workoutID] == .saved
         _ = prepareRecord(workoutID, nowMs: nowMs)
         let save = HealthSave(identity: .of(workoutID), startedAtMs: times.startedAtMs, finishedAtMs: finishedAtMs)
         knownSaves[workoutID] = save
-        guard !savesInFlight.contains(workoutID) else {
+        // It exists until it has ended: nothing starts and no recovery is asked before (S2).
+        discarding.insert(handle)
+        if savesInFlight.contains(workoutID) {
             waitingRecovered[workoutID] = (handle, save)
-            return
+        } else {
+            endRecovered(handle, workoutID, save, saved: saved, nowMs: nowMs)
         }
-        endRecovered(handle, workoutID, save, saved: saved, nowMs: nowMs)
-        startOpenWorkout(nowMs: nowMs)
+        noSystemSession(nowMs: nowMs)
+    }
+
+    /// F3-07c fix round 1 (2): the recovered session has already ended, so it is never attached
+    /// and no end is waited for. Its builder saves the workout it names if that is finished and
+    /// not saved, and stays for the finish if that is open. A builder already kept for the workout
+    /// is used instead. True when a save of the named workout runs or waits.
+    @discardableResult
+    private func recoveredEnded(_ handle: SessionHandle, named: UUID?, nowMs: Int64) -> Bool {
+        note("recovered session had already ended", nowMs: nowMs)
+        guard let named else {
+            letGo(handle)
+            return false
+        }
+        let workoutID: UUID = named
+        let reads: (UUID?, (startedAtMs: Int64, finishedAtMs: Int64?)?, HealthWorkoutRecord?)? = try? (
+            read("active", { try store.activeWorkoutID() }),
+            read("times", { try store.workoutTimes(workoutID: workoutID) }),
+            read("record", { try store.healthWorkout(workoutID: workoutID) }))
+        guard let (active, times, record) = reads else {
+            // As a held session that ended: the next read decides (fix round 3, N6).
+            if keep(handle, for: workoutID), heldRecovered == nil {
+                heldRecovered = HeldRecovery(handle: handle, workoutID: workoutID, running: false, ended: true)
+            }
+            return false
+        }
+        if active == workoutID {
+            if case .running(workoutID, _) = status.phase {
+                letGo(handle)
+            } else {
+                keep(handle, for: workoutID)
+            }
+            return false
+        }
+        let saved = record?.saveState == .saved || unrecordedStates[workoutID] == .saved
+        guard let times, let finishedAtMs = times.finishedAtMs, !saved else {
+            letGo(handle)
+            return false
+        }
+        _ = prepareRecord(workoutID, nowMs: nowMs)
+        let save = HealthSave(identity: .of(workoutID), startedAtMs: times.startedAtMs, finishedAtMs: finishedAtMs)
+        knownSaves[workoutID] = save
+        keep(handle, for: workoutID)
+        // S3: with a save in flight, the builder stays for `Try again`.
+        guard savesInFlight.insert(workoutID).inserted else { return true }
+        status.lastSaveWorkoutID = workoutID
+        driver.saveWithBuilder(keptBuilders[workoutID] ?? handle, save)
+        return true
+    }
+
+    /// Keeps an ended session's builder for its workout, unless one is kept already.
+    @discardableResult
+    private func keep(_ handle: SessionHandle, for workoutID: UUID) -> Bool {
+        guard keptBuilders[workoutID] == nil else {
+            letGo(handle)
+            return false
+        }
+        keptBuilders[workoutID] = handle
+        endedUnasked.insert(workoutID)
+        return true
+    }
+
+    /// An ended session's builder that is not needed. While another is kept, this one may be the
+    /// same session seen again, so nothing is discarded.
+    private func letGo(_ handle: SessionHandle) {
+        if keptBuilders.isEmpty {
+            driver.releaseBuilder(handle)
+        } else {
+            driver.forgetBuilder(handle)
+        }
     }
 
     /// Fix round 6 (2): the launch recovery answered with no session, but the system's call came
@@ -1225,8 +1342,8 @@ public final class WorkoutSessionController {
         return true
     }
 
-    /// The system's recovery call brought nothing back: a failure of ours meanwhile stands as
-    /// reported.
+    /// The system's recovery call brought back nothing that replaces ours: a failure of ours
+    /// meanwhile stands as reported, before any start is checked (F3-07c fix round 1, 3).
     private func noSystemSession(nowMs: Int64) {
         if let failure = displaced {
             displaced = nil
@@ -1383,6 +1500,23 @@ public final class WorkoutSessionController {
         }
     }
 
+    /// F3-07c fix round 1 (1): the session ended before it ran, with no error. Its builder holds
+    /// nothing to keep. A finish that waited is settled; otherwise a resume tries again, or, if it
+    /// was a restart after another workout session, only the button.
+    private func startEnded(_ workoutID: UUID, _ handle: SessionHandle, nowMs: Int64) {
+        status.phase = .idle
+        endedWhileStarting.insert(handle)
+        startingPaused.remove(handle)
+        driver.releaseBuilder(handle)
+        failedWorkoutID = workoutID
+        note("session ended before it ran", nowMs: nowMs)
+        if restart?.workoutID == workoutID {
+            restart = nil
+            takenOverWorkoutID = workoutID
+        }
+        startDidNotRun(workoutID, nowMs: nowMs)
+    }
+
     /// The session's start or failure did not leave it running: a finish that waited for it is
     /// done without it, with a builder an earlier session left if there is one (partial 10).
     private func startDidNotRun(_ workoutID: UUID, nowMs: Int64) {
@@ -1418,6 +1552,7 @@ public final class WorkoutSessionController {
         case .failed(let handle, let error): log("failed \(error.codeText)", handle, nowMs: nowMs)
         case .ended(let handle): log("ended", handle, nowMs: nowMs)
         case .recovered(let handle, _, let running): log(running ? "recovered" : "recovered, not running", handle, nowMs: nowMs)
+        case .recoveredEnded(let handle, _): log("recovered, already ended", handle, nowMs: nowMs)
         case .nothingToRecover: log("recovery: none", nil, nowMs: nowMs)
         case .recoveryFailed(let error): log("recovery failed \(error.codeText)", nil, nowMs: nowMs)
         default: break

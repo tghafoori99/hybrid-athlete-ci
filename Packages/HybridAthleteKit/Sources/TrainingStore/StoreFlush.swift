@@ -41,9 +41,21 @@ final class WALFlusher: StoreFlusher, @unchecked Sendable {
     private let path: String
     private let lock = NSLock()
     private var descriptor: Int32 = -1
+    private let sync: @Sendable (Int32) -> Int32
 
-    init(databasePath: String) {
+    /// `sync` is a test seam at the system call; the apps use `systemSync`.
+    init(databasePath: String, sync: @escaping @Sendable (Int32) -> Int32 = { WALFlusher.systemSync($0) }) {
         path = databasePath + "-wal"
+        self.sync = sync
+    }
+
+    /// The system's full flush of `descriptor`: -1, with `errno` set, if it failed.
+    static func systemSync(_ descriptor: Int32) -> Int32 {
+        #if canImport(Darwin)
+        return fcntl(descriptor, F_FULLFSYNC)
+        #else
+        return fsync(descriptor)
+        #endif
     }
 
     deinit {
@@ -60,11 +72,7 @@ final class WALFlusher: StoreFlusher, @unchecked Sendable {
         guard descriptor >= 0 else { return false }
         var result: Int32
         repeat {
-            #if canImport(Darwin)
-            result = fcntl(descriptor, F_FULLFSYNC)
-            #else
-            result = fsync(descriptor)
-            #endif
+            result = sync(descriptor)
         } while result == -1 && errno == EINTR
         return result != -1
     }

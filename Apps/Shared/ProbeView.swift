@@ -47,8 +47,8 @@ struct ProbeView: View {
                 if let commit = state.lastCommitMs {
                     row("Last commit", String(format: "%.1f ms", commit))
                 }
-                if let flush = state.flush {
-                    row("Last flush", flush.line)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    row("Last flush", model.flushStatus?.line ?? "none")
                 }
 
                 row("Link", "\(state.link.activation) · \(state.link.reachable ? "reachable" : "not reachable")")

@@ -106,19 +106,23 @@ final class SyncDiagnosticsTests: XCTestCase {
         XCTAssertEqual(operations.map(\.sequence), [1, 2, 3, 4])
         let phone = UUID()
         let epoch = UUID()
-        let reasons: [ReceiptReason] = [.committed, .sequenceReused, .staleOrCompeting]
-        for (operation, reason) in zip(operations, reasons) {
+        // Out of order (fix round 1, 8): #3 is blocked first, then #2 and #4 at the same time.
+        let receipts: [(Int, ReceiptReason, Int64)] = [
+            (0, .committed, 4_000), (2, .staleOrCompeting, 4_100), (1, .sequenceReused, 4_200), (3, .parentRefused, 4_200),
+        ]
+        for (index, reason, settledAtMs) in receipts {
             try watch.acknowledge(
                 OperationReceipt(
-                    operation: operation, disposition: reason.disposition, reason: reason,
+                    operation: operations[index], disposition: reason.disposition, reason: reason,
                     receiverInstallationID: phone, receiverEpoch: epoch),
-                nowMs: 4_000)
+                nowMs: settledAtMs)
         }
         XCTAssertEqual(try watch.lastBlockedOperations().map { operation -> String in operation.line(time: time) }, [
-            "confirmSet #3 · staleOrCompeting · created t2000",
+            "confirmSet #4 · parentRefused · created t3000",
             "confirmSet #2 · sequenceReused · created t1000",
+            "confirmSet #3 · staleOrCompeting · created t2000",
         ])
-        XCTAssertEqual(try watch.lastBlockedOperations(limit: 1).map(\.sequence), [3])
+        XCTAssertEqual(try watch.lastBlockedOperations(limit: 2).map(\.sequence), [4, 2])
         XCTAssertEqual(try watch.lastRefusedUpdates(), [])
     }
 }

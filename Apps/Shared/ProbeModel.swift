@@ -22,7 +22,6 @@ final class ProbeModel: ObservableObject {
         /// F3-07c (R5): the last five, newest first: on the phone refused, on the watch blocked.
         var lastRefused: [RefusedUpdate] = []
         var lastBlocked: [BlockedOperation] = []
-        var flush: StoreFlushStatus?
         var link = WatchLink.Status()
         var lastCommitMs: Double?
         var problem: String?
@@ -61,6 +60,10 @@ final class ProbeModel: ObservableObject {
         }
         refresh()
     }
+
+    /// F3-07c fix round 1 (9): read when shown, not kept in `snapshot`: a write that does not
+    /// refresh this model flushes too.
+    var flushStatus: StoreFlushStatus? { store?.flushStatus }
 
     /// `listener` runs on the main actor whenever the store or the link may have changed.
     func addListener(_ listener: @escaping @MainActor () -> Void) {
@@ -128,7 +131,6 @@ final class ProbeModel: ObservableObject {
             next.blockedOperations = (try? store.blockedOperations())?.count
             next.lastRefused = (try? store.lastRefusedUpdates()) ?? []
             next.lastBlocked = (try? store.lastBlockedOperations()) ?? []
-            next.flush = store.flushStatus
         }
         if let link {
             next.link = link.status

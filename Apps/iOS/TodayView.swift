@@ -65,6 +65,7 @@ struct TodayView: View {
         if let next = today.nextUp {
             nextUp(next)
         }
+        LogBJJButton(model: BJJModel.shared)
         if let last = today.lastWorkout {
             VStack(alignment: .leading, spacing: Theme.space8) {
                 Caption(text: "Last workout")

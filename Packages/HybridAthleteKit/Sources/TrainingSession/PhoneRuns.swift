@@ -53,13 +53,14 @@ public enum RunText {
 // MARK: P3. History with runs
 
 public enum PhoneHistoryFilter: String, CaseIterable, Hashable, Sendable {
-    case all, strength, runs
+    case all, strength, runs, bjj
 
     public var title: String {
         switch self {
         case .all: return "All"
         case .strength: return "Strength"
         case .runs: return "Runs"
+        case .bjj: return "BJJ"
         }
     }
 }
@@ -113,15 +114,17 @@ public struct PhoneRunRow: Equatable, Sendable {
     }
 }
 
-/// One row of History: a gym workout or a run.
+/// One row of History: a gym workout, a run or a BJJ session.
 public enum PhoneHistoryItem: Equatable, Sendable {
     case workout(PhoneHistoryRow)
     case run(PhoneRunRow)
+    case bjj(PhoneBJJRow)
 
     public var id: UUID {
         switch self {
         case .workout(let row): return row.workoutID
         case .run(let row): return row.runID
+        case .bjj(let row): return row.sessionID
         }
     }
 }
@@ -142,11 +145,15 @@ public struct PhoneHistoryItems: Equatable, Sendable {
 
     public var isEmpty: Bool { sections.isEmpty }
 
-    /// Workouts and runs in one list, newest start first. `runs` is nil when they could not be read.
+    /// Workouts, runs and BJJ in one list, newest start first. `runs` and `bjj` are nil when they could
+    /// not be read.
     public static func make(
-        _ read: PhoneStoreRead, runs: PhoneRuns?, filter: PhoneHistoryFilter, nowMs: Int64, clock: PhoneClock
+        _ read: PhoneStoreRead, runs: PhoneRuns?, bjj: [BJJSession]? = [], filter: PhoneHistoryFilter, nowMs: Int64,
+        clock: PhoneClock
     ) -> PhoneHistoryItems {
-        let workouts = filter == .runs ? [] : read.workouts
+        let runs = filter == .bjj ? nil : runs
+        let sessions = filter == .all || filter == .bjj ? (bjj ?? []) : []
+        let workouts = filter == .runs || filter == .bjj ? [] : read.workouts
         let stored = filter == .strength ? [] : (runs?.ledger.runs ?? [])
         // Both are newest first: take the newer head each time, a workout first when they are equal.
         var dated: [(startedAtMs: Int64, item: PhoneHistoryItem)] = []
@@ -167,7 +174,7 @@ public struct PhoneHistoryItems: Equatable, Sendable {
         let thisWeek = clock.weekStartMs(nowMs)
         let lastWeek = clock.previousWeekStartMs(nowMs)
         var sections: [Section] = []
-        for (startedAtMs, item) in dated {
+        for (startedAtMs, item) in PhoneBJJRow.merge(sessions, into: dated, clock: clock) {
             let title: String
             if startedAtMs >= thisWeek {
                 title = "This week"
@@ -181,6 +188,10 @@ public struct PhoneHistoryItems: Equatable, Sendable {
             } else {
                 sections.append(Section(title: title, items: [item]))
             }
+        }
+        if filter == .bjj {
+            return PhoneHistoryItems(
+                sections: sections, emptyTitle: BJJText.emptyTitle, emptyDetail: BJJText.emptyDetail, offersConnect: false)
         }
         guard filter == .runs else {
             return PhoneHistoryItems(

@@ -43,9 +43,6 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
     private var reachedRunning = Set<SessionHandle>()
     /// Fix round 5 (1): one session at a time, whatever the controller asks.
     private var rule = OneSessionRule()
-    /// F3-07c: the workout of each session started here, and the workouts whose session failed.
-    private var workoutOf: [SessionHandle: UUID] = [:]
-    private var failedWorkouts = Set<UUID>()
 
     init(report: @escaping @MainActor @Sendable (WorkoutSessionEvent) -> Void) {
         self.report = report
@@ -101,7 +98,6 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         let builder = session.associatedWorkoutBuilder()
         builder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: configuration)
         attach(session, builder, handle)
-        workoutOf[handle] = request.identity.workoutID
         // The stored start (S1): the Health workout and the elapsed time on screen begin together.
         let start = Self.date(request.startedAtMs)
         session.startActivity(with: start)
@@ -210,6 +206,10 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         release(handle)
     }
 
+    func forgetBuilder(_ handle: SessionHandle) {
+        release(handle)
+    }
+
     // MARK: Recovery
 
     /// Fix round 1 (6): a session, an error (not known whether one survives) and neither
@@ -249,24 +249,27 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         }
         let builder = session.associatedWorkoutBuilder()
         let named = (builder.metadata[HKMetadataKeySyncIdentifier] as? String).flatMap(UUID.init(uuidString:))
-        // F3-07c: asked after a failure, an ended session of that same workout would bring no heart
-        // rate back; attached, it would also hide the restart button.
-        if session.state == .ended, let named, failedWorkouts.contains(named) {
-            send(.nothingToRecover)
-            return
-        }
         let handle = SessionHandle()
-        rule.hold(handle)
-        builder.dataSource = HKLiveWorkoutDataSource(
-            healthStore: healthStore, workoutConfiguration: session.workoutConfiguration)
+        if session.state != .ended {
+            builder.dataSource = HKLiveWorkoutDataSource(
+                healthStore: healthStore, workoutConfiguration: session.workoutConfiguration)
+        }
         attach(session, builder, handle)
-        // The controller takes a recovered session as running; a later `running` state is an event.
-        reportedRunning.insert(handle)
         // Fix round 2 (5): a builder whose collection ended before the kill has an end date; its
         // save only finishes the workout.
         if builder.endDate != nil {
             collectionEnded.insert(handle)
         }
+        // F3-07c fix round 1 (2): read once the delegate is set, so an end is either seen here or
+        // reported later. Seen here, only the builder is left; the controller decides its use.
+        guard session.state != .ended else {
+            forgetSession(handle)
+            send(.recoveredEnded(handle, workoutID: named))
+            return
+        }
+        rule.hold(handle)
+        // The controller takes a recovered session as running; a later `running` state is an event.
+        reportedRunning.insert(handle)
         // Fix round 3 (N3): the native state goes with it; only a running session owns the buzz.
         send(.recovered(handle, workoutID: named, running: session.state == .running))
     }
@@ -396,7 +399,6 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
     /// not be created.
     private func failedWith(_ id: ObjectIdentifier, _ error: SessionError) {
         guard let handle = handleOfSession[id], failed.insert(handle).inserted else { return }
-        if let workoutID = workoutOf[handle] { failedWorkouts.insert(workoutID) }
         // Fix round 5 (1): taken over by a newer session of this app is not "another workout".
         send(.failed(handle, rule.reported(error, on: handle)))
         // The session stops; its builder is kept, so "Try Health again" can save what it holds.

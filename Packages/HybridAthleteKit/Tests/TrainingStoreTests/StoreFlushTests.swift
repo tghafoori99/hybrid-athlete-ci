@@ -2,6 +2,13 @@ import Foundation
 import GRDB
 import XCTest
 @testable import TrainingStore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// F3-07c, R4: when the store asks for a full flush. That the drive then keeps the data through a
 /// forced restart, only a watch can show.
@@ -129,6 +136,116 @@ final class StoreFlushTests: XCTestCase {
             XCTAssertEqual(store.flushStatus.failures, 2)
         }
         XCTAssertEqual(try AppDatabase(path: path, role: .watch, nowMs: 5).launchSummary().launchCount, 3)
+    }
+
+    /// The file a path or an open descriptor names.
+    private struct FileID: Equatable {
+        let device: UInt64
+        let inode: UInt64
+
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            self.init(info)
+        }
+
+        init?(descriptor: Int32) {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else { return nil }
+            self.init(info)
+        }
+
+        private init(_ info: stat) {
+            device = UInt64(truncatingIfNeeded: info.st_dev)
+            inode = UInt64(truncatingIfNeeded: info.st_ino)
+        }
+    }
+
+    /// Stands in for the system call: notes each descriptor, then makes the real call unless told
+    /// to fail with an error number first.
+    private final class SyncCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var descriptors: [Int32] = []
+        private var failures: [Int32] = []
+
+        func failNext(_ errors: [Int32]) {
+            lock.lock()
+            failures = errors
+            lock.unlock()
+        }
+
+        /// The descriptors since the last call.
+        func take() -> [Int32] {
+            lock.lock()
+            defer { lock.unlock() }
+            let taken = descriptors
+            descriptors = []
+            return taken
+        }
+
+        func call(_ descriptor: Int32) -> Int32 {
+            lock.lock()
+            descriptors.append(descriptor)
+            let failure = failures.isEmpty ? nil : failures.removeFirst()
+            lock.unlock()
+            guard let failure else { return WALFlusher.systemSync(descriptor) }
+            errno = failure
+            return -1
+        }
+    }
+
+    func testEachCommitMakesTheSystemCallOnTheWriteAheadLog() throws {
+        let calls = SyncCalls()
+        let store = try AppDatabase(
+            path: path, role: .watch, nowMs: 1,
+            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        let opened = calls.take()
+        XCTAssertEqual(opened.count, 1)
+        let descriptor = try XCTUnwrap(opened.first)
+        let log = try XCTUnwrap(FileID(path: path + "-wal"))
+        for count in 1...3 {
+            XCTAssertEqual(try store.recordLaunch(build: "11", nowMs: 2).launchCount, count)
+            XCTAssertEqual(calls.take(), [descriptor], "one call, on the descriptor that is kept")
+            XCTAssertEqual(FileID(descriptor: descriptor), log)
+        }
+        XCTAssertEqual(store.flushStatus.failures, 0)
+
+        // The call fails after a good open: counted, and the commit stands.
+        calls.failNext([EIO])
+        XCTAssertEqual(try store.recordLaunch(build: "11", nowMs: 3).launchCount, 4)
+        XCTAssertEqual(calls.take(), [descriptor])
+        XCTAssertEqual(store.flushStatus.failures, 1)
+        // An interrupted call is made again.
+        calls.failNext([EINTR, EINTR])
+        XCTAssertEqual(try store.recordLaunch(build: "11", nowMs: 4).launchCount, 5)
+        XCTAssertEqual(calls.take(), [descriptor, descriptor, descriptor])
+        XCTAssertEqual(store.flushStatus.failures, 1)
+    }
+
+    func testEachBJJSaveEditAndDeleteIsFlushed() throws {
+        // F4-03's writes use the same transaction.
+        let calls = SyncCalls()
+        let phone = try AppDatabase(
+            path: path, role: .phone, nowMs: 1,
+            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        XCTAssertEqual(calls.take().count, 1)
+        let session = UUID()
+        let logged = BJJEntry(startedAtMs: 1_000, style: .gi, classMinutes: 60, sparringMinutes: 20)
+        let changed = BJJEntry(startedAtMs: 1_000, style: .gi, classMinutes: 60, sparringMinutes: 30)
+        XCTAssertTrue(try phone.logBJJSession(session, logged, nowMs: 10_000_000))
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertTrue(try phone.editBJJSession(session, from: 1, to: changed, nowMs: 10_001_000))
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertTrue(try phone.deleteBJJSession(session, from: 2, nowMs: 10_002_000))
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertEqual(phone.flushStatus.failures, 0)
+    }
+
+    func testTheSystemCallReportsAFailure() {
+        let result = WALFlusher.systemSync(-1)
+        let error = errno
+        XCTAssertEqual(result, -1)
+        XCTAssertEqual(error, EBADF)
     }
 
     func testTheAppsFlusherFlushesTheWriteAheadLog() throws {

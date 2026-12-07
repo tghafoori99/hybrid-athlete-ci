@@ -17,6 +17,7 @@ final class FakeSessionDriver: WorkoutSessionDriver {
     private(set) var builderSaves: [(handle: SessionHandle, save: HealthSave)] = []
     private(set) var plainSaves: [HealthSave] = []
     private(set) var releases: [SessionHandle] = []
+    private(set) var forgotten: [SessionHandle] = []
     private(set) var recoveries = 0
     private(set) var live = Set<SessionHandle>()
     private(set) var mostLive = 0
@@ -38,6 +39,7 @@ final class FakeSessionDriver: WorkoutSessionDriver {
     func saveWithBuilder(_ handle: SessionHandle, _ save: HealthSave) { builderSaves.append((handle, save)) }
     func savePlainWorkout(_ save: HealthSave) { plainSaves.append(save) }
     func releaseBuilder(_ handle: SessionHandle) { releases.append(handle) }
+    func forgetBuilder(_ handle: SessionHandle) { forgotten.append(handle) }
     func recoverSession() { recoveries += 1 }
 
     /// The system holds a session this process did not start (a recovery).
