@@ -177,7 +177,7 @@ final class WatchHealthTests: XCTestCase {
         let migrated = try AppDatabase(path: fixture, role: .watch, nowMs: 3)
         XCTAssertEqual(try dump(migrated.dbQueue), before, "every v1 to v4 row, outbox bytes included, unchanged")
         XCTAssertEqual(migrated.identity, source.identity, "the same installation and epoch")
-        XCTAssertEqual(try migrated.launchSummary().appliedMigrations.last, "v5-watch-health-workout")
+        XCTAssertTrue(try migrated.launchSummary().appliedMigrations.contains("v5-watch-health-workout"))
         XCTAssertEqual(try migrated.rawCount("SELECT COUNT(*) FROM health_workout"), 0)
         XCTAssertEqual(try migrated.activeWorkoutID(), started.workoutID)
         XCTAssertEqual(try migrated.restTimer(workoutID: started.workoutID)?.deadlineMs, 1_090_000, "the running rest is kept")

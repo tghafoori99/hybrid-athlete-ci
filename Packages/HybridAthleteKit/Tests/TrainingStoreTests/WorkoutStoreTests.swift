@@ -82,7 +82,7 @@ final class WorkoutStoreTests: XCTestCase {
         XCTAssertEqual(
             launches.appliedMigrations,
             ["v1-installation-launch-probe", "v2-workout-sets-operations", "v3-sessions-extra-sets-rest",
-             "v4-watch-settings-warmup-rest", "v5-watch-health-workout"])
+             "v4-watch-settings-warmup-rest", "v5-watch-health-workout", "v8-health-runs"])
         let pings = try store.pendingPings()
         XCTAssertEqual(pings.map(\.pingID), [pingID])
         XCTAssertEqual(pings.map(\.senderEpoch), [epoch])

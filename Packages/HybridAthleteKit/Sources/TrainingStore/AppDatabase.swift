@@ -144,6 +144,11 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v5-watch-health-workout") { db in
             try AppDatabase.createWatchHealthSchema(db)
         }
+        // F4-01. Additive and independent of v6 and v7: the phone's runs from Health (see
+        // `createHealthRunsSchema`); no row of v1 to v5 changes.
+        migrator.registerMigration("v8-health-runs") { db in
+            try AppDatabase.createHealthRunsSchema(db)
+        }
         return migrator
     }
 

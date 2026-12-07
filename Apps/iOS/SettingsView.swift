@@ -23,6 +23,12 @@ struct SettingsView: View {
                 .listRowBackground(Theme.surface)
             }
             Section {
+                RunsSettingsRow(model: RunsModel.shared, clock: model.clock)
+            } header: {
+                PlanHeader(text: "Health")
+            }
+            .listRowBackground(Theme.surface)
+            Section {
                 LabeledContent("Version", value: probe.snapshot.build)
                 NavigationLink("Diagnostics") { DiagnosticsView(model: model, probe: probe) }
             } header: {
