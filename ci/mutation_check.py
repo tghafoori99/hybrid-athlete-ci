@@ -221,7 +221,9 @@ NATIVE_STORE = [
     ("W18", "[G2] out-of-range reps are refused before anything is written", KIT_OPS,
      "guard Self.repsRange.contains(reps) else { return false }",
      "guard Self.repsRange.contains(reps) || true else { return false }"),
-    ("W19", "[G3] the schema keeps a voided attempt unchanged", KIT_SCHEMA,
+    # v7 rebuilds set_attempt with its triggers, so its copy of the rule is the one in force.
+    ("W19", "[G3] the schema keeps a voided attempt unchanged",
+     KIT + "/Sources/TrainingStore/PlanSchema.swift",
      "WHEN OLD.status = 'voided'",
      "WHEN OLD.status = 'never'"),
     ("W20", "[G6] the v2 migration leaves the v1 rows alone", KIT_SCHEMA,
