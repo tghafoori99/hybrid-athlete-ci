@@ -46,6 +46,9 @@ public enum LinkEvent: Equatable, Sendable {
     case startRequested(StartRequest)
     /// F3-07b, the phone: the watch's Health access was stored.
     case healthAccessReported
+    /// F3-05, the watch: it has operations again that it had lost. `finished`: workouts that were open
+    /// on it and are finished now.
+    case operationsTakenBack(finished: [UUID])
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -82,6 +85,8 @@ public final class LinkEngine: @unchecked Sendable {
     /// F3-07b, the phone: it told the watch what it takes, since the last activation, reconnection or
     /// finish.
     private var supportSent = false
+    /// F3-05, the watch: the numbers it named last for which it expects an answer.
+    private var namedReused: WatchHoldings?
     /// F3-07b, the watch: its Health access as last reported in this process, and whether the
     /// report was handed to the transport's queue.
     private var healthReport: (report: HealthAccessReport, queued: Bool)?
@@ -234,6 +239,36 @@ public final class LinkEngine: @unchecked Sendable {
         let support = PhoneSupport(senderInstallationID: store.identity.installationID)
         guard let payload = try? LinkWire.encode(.phoneSupport(support)) else { return }
         deliver(payload)
+        offerHoldings()
+    }
+
+    /// F3-05: a phone whose store was restored says so as often as it says what it takes, so a watch
+    /// that missed it, or is updated later, hears it at the next connection.
+    private func offerHoldings() {
+        do {
+            guard let holdings = try store.phoneHoldings() else { return }
+            deliver(try LinkWire.encode(.phoneHoldings(holdings)))
+        } catch {
+            renewSupport()
+            onEvent(.refused(Self.describe(error)))
+        }
+    }
+
+    /// F3-05, the watch: says how far its numbers go, so the phone can send back what it lost. At every
+    /// connection, before anything is offered; and again when numbers given twice are found.
+    func askForLostOperations(atConnection: Bool = true) {
+        guard store.identity.role == .watch, transport.isActivated else { return }
+        do {
+            guard let holdings = try store.watchHoldings() else { return }
+            lock.lock()
+            let isNew = namedReused != holdings
+            namedReused = holdings
+            lock.unlock()
+            guard atConnection || (isNew && !holdings.reused.isEmpty) else { return }
+            deliver(try LinkWire.encode(.watchHoldings(holdings)))
+        } catch {
+            onEvent(.refused(Self.describe(error)))
+        }
     }
 
     /// The watch tells the phone its Health access: once per process and on every change. Always
@@ -385,6 +420,7 @@ public final class LinkEngine: @unchecked Sendable {
                 if acknowledged {
                     onEvent(.operationSettled(receipt.disposition))
                 }
+                askForLostOperations(atConnection: false)
                 return nil
             case .startRequest(let request):
                 guard store.identity.role == .watch else { throw StoreError.invalid("only the watch starts a workout") }
@@ -400,6 +436,29 @@ public final class LinkEngine: @unchecked Sendable {
             case .phoneSupport(let support):
                 // Figures that waited for this phone have their operations now.
                 if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
+                return nil
+            case .phoneHoldings(let holdings):
+                if try store.adoptPhone(holdings) {
+                    // The restored phone's plan may have arrived, and been refused, before this. So may
+                    // the operations it returned.
+                    askForLostOperations()
+                    planState.connected(readingLast: true)
+                    flush()
+                }
+                return nil
+            case .watchHoldings(let holdings):
+                if let returned = try store.lostOperations(holdings) {
+                    deliver(try LinkWire.encode(.returnedOperations(returned)))
+                }
+                return nil
+            case .returnedOperations(let returned):
+                let taken = try store.takeBack(returned, nowMs: nowMs())
+                if taken.operations > 0 {
+                    onEvent(.operationsTakenBack(finished: taken.finished))
+                    // There may be more than one message carries.
+                    askForLostOperations()
+                    flush()
+                }
                 return nil
             }
         } catch {

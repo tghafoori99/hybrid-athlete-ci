@@ -86,11 +86,6 @@ public struct PhonePlannedSession: Equatable, Sendable {
     public let programmeVersion: Int64
     /// In plan order.
     public let exercises: [PhonePlannedExercise]
-    /// F5-01: the library workout this is the current version of. Nil for a plan that came from the watch.
-    public internal(set) var libraryWorkoutID: UUID?
-
-    /// F5-01: the workout, whichever version of it: an edit does not change this ID.
-    public var workoutID: UUID { libraryWorkoutID ?? plannedSessionID }
 }
 
 /// Everything the phone's screens show, read in one transaction.

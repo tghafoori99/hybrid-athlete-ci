@@ -1118,7 +1118,11 @@ extension AppDatabase {
     static func outboxOperation(_ db: Database, _ operationID: UUID) throws -> WorkoutOperation? {
         guard let wire = try Data.fetchOne(
             db, sql: "SELECT wire FROM operation_outbox WHERE operation_id = ?", arguments: [operationID.uuidString])
-        else { return nil }
+        else {
+            // F3-05: it may have a new number, and with it a new ID.
+            guard let renumbered = try renumberedOperationID(db, operationID) else { return nil }
+            return try outboxOperation(db, renumbered)
+        }
         guard case .operation(let operation) = try LinkWire.decode(wire) else {
             throw StoreError.corruptRecord("operation_outbox.wire")
         }

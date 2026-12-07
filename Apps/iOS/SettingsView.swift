@@ -4,7 +4,7 @@ import TrainingStore
 import UIKit
 
 /// P6 Settings: the watch link as the phone sees it, Health (the watch's access and the runs), and
-/// About with Diagnostics. Export, restore and pair again (F3-05) arrive with their brief.
+/// About with Diagnostics. F3-05: backup and restore under `YOUR DATA`.
 struct SettingsView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -34,13 +34,14 @@ struct SettingsView: View {
                 PlanHeader(text: "Health")
             }
             .listRowBackground(Theme.surface)
+            BackupSection(model: BackupModel.shared, clock: model.clock)
             Section {
                 LabeledContent("Version", value: probe.snapshot.build)
                 NavigationLink("Diagnostics") { DiagnosticsView(model: model, probe: probe) }
             } header: {
                 PlanHeader(text: "About")
             } footer: {
-                Text("Backups and pairing again arrive with later updates. Warm-up rest is set on the watch.")
+                Text("Warm-up rest is set on the watch.")
                     .font(Theme.footnote)
                     .foregroundStyle(Theme.quiet)
             }
@@ -51,6 +52,7 @@ struct SettingsView: View {
         .background(Theme.ground)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(BackupSheets(model: BackupModel.shared, clock: model.clock))
     }
 }
 

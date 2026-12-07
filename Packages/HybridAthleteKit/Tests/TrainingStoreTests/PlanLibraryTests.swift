@@ -355,7 +355,7 @@ final class PlanLibraryTests: XCTestCase {
             XCTAssertEqual(
                 try lastMigrations(migrated.dbQueue, 6),
                 ["v6-session-figures", "v7-plan-library", "v8-health-runs", "v9-bjj-sessions", "v10-session-effort",
-                 "v11-training-block"], source)
+                 "v13-recovery"], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)
             try assertBuild10Summaries(migrated, done: done.workoutID, running: running.workoutID, source)
@@ -422,7 +422,7 @@ final class PlanLibraryTests: XCTestCase {
             XCTAssertEqual(
                 try lastMigrations(migrated.dbQueue, 6),
                 ["v8-health-runs", "v6-session-figures", "v7-plan-library", "v9-bjj-sessions", "v10-session-effort",
-                 "v11-training-block"], source)
+                 "v13-recovery"], source)
             XCTAssertEqual(try migrated.bjjSessions(), [], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 and v8 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)

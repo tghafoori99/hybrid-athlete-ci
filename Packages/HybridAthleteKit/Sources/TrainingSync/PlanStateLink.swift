@@ -129,6 +129,7 @@ extension LinkEngine {
     public func activated() {
         renewSupport()
         planState.connected(readingLast: true)
+        askForLostOperations()
         flush()
     }
 
@@ -136,6 +137,7 @@ extension LinkEngine {
     public func reconnected() {
         renewSupport()
         planState.connected(readingLast: false)
+        askForLostOperations()
         flush()
     }
 

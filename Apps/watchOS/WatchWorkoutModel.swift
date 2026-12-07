@@ -86,6 +86,7 @@ final class WatchWorkoutModel: ObservableObject {
         self.workoutSession = workoutSession
         figures = SessionFiguresReporter(store: store)
         probe.onStartRequest = { [weak self] request in self?.startRequested(request) }
+        probe.onFinishTakenBack = { [weak self] workoutID in self?.finishCommitted(workoutID) }
         probe.addListener { [weak self] in self?.storeChanged() }
         settings = (try? store.watchSettings()) ?? .defaults
         // A session left by a process that was killed is recovered before any new one starts
@@ -215,11 +216,7 @@ final class WatchWorkoutModel: ObservableObject {
             if case .startRequested = command.action { fromPhone = true }
             workoutSession?.workoutStarted(workoutID, fromPhone: fromPhone, nowMs: WallClock.nowMs())
         }
-        if case .finished(let workoutID) = outcome {
-            workoutSession?.workoutFinished(workoutID, nowMs: WallClock.nowMs())
-            figures?.workoutFinished(workoutID)
-            reportFigures()
-        }
+        if case .finished(let workoutID) = outcome { finishCommitted(workoutID) }
         if feedback.askForNotificationPermission {
             notificationAskWaiting = true
             askForNotificationsIfFree()
@@ -238,6 +235,13 @@ final class WatchWorkoutModel: ObservableObject {
             page = .now
         }
         publish()
+    }
+
+    /// A finish is in the store: the tap's, or one the watch had lost and has again (F3-05).
+    private func finishCommitted(_ workoutID: UUID) {
+        workoutSession?.workoutFinished(workoutID, nowMs: WallClock.nowMs())
+        figures?.workoutFinished(workoutID)
+        reportFigures()
     }
 
     /// The notification question, once Health's question (asked at the same first Start) has
