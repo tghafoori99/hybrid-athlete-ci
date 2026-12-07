@@ -199,6 +199,11 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v12-workout-changes") { db in
             try AppDatabase.createWorkoutChangesSchema(db)
         }
+        // F4-05. Additive and independent of every other migration: the switch for planned runs and the plans
+        // runs were started from, on the phone (see `createPlannedRunsSchema`); no stored row changes.
+        migrator.registerMigration("v14-planned-runs") { db in
+            try AppDatabase.createPlannedRunsSchema(db)
+        }
         return migrator
     }
 

@@ -36,6 +36,8 @@ struct HybridApp: App {
             if phase == .active { EffortModel.shared.refresh() }
             // F5-01: and for the training block.
             if phase == .active { BlockModel.shared.reload() }
+            // F4-05: the block's runs on the watch; nothing until the switch was turned on.
+            if phase == .active { BlockModel.shared.syncRuns() }
         }
     }
 }
@@ -70,6 +72,7 @@ struct PhoneRootView: View {
         // A new day, or the clock or time zone changed.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.refreshTime()
+            BlockModel.shared.syncRuns()
         }
     }
 }

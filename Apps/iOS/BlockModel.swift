@@ -26,21 +26,34 @@ final class BlockModel: ObservableObject {
     @Published private(set) var read: BlockStoreRead?
     /// `BlockSheetHost` shows it above the tabs, so no screen that goes away takes a draft along.
     @Published var sheet: BlockSheet?
+    /// F4-05: `Runs on the watch`, and which runs the Workout app holds.
+    @Published private(set) var plannedRuns: PlannedRunsSwitch
+    private let syncer: PlannedRunSyncer?
 
     private init() {
+        let store = ProbeModel.shared.store
+        let setting = try? store?.plannedRunSetting()
+        plannedRuns = PlannedRunsSwitch(isOn: setting?.isOn ?? false)
+        syncer = store.map { store in PlannedRunSyncer(store: store, scheduler: WorkoutAppScheduler()) }
         ProbeModel.shared.addListener { [weak self] in self?.reload() }
         reload()
     }
 
     func reload() {
         let next = try? ProbeModel.shared.store?.trainingBlocks()
-        if next != read { read = next }
+        if next != read {
+            read = next
+            // F4-05: approved, changed or ended, or something was trained.
+            syncRuns()
+        }
     }
 
     /// The active block as of `model`'s time.
     func block(_ model: PhoneModel) -> PhoneBlock? {
         guard let read else { return nil }
-        return PhoneBlock.make(read, library: PlanModel.shared.library, nowMs: model.nowMs, clock: model.clock)
+        return PhoneBlock.make(
+            read, library: PlanModel.shared.library, onWatch: plannedRuns.onWatch, nowMs: model.nowMs,
+            clock: model.clock)
     }
 
     func openSetup() {
@@ -69,5 +82,37 @@ final class BlockModel: ObservableObject {
         let outcome = BlockEndOutcome.end(blockID, on: ProbeModel.shared.store)
         reload()
         return outcome
+    }
+
+    // MARK: F4-05
+
+    /// Brings the Workout app in step with the block. No screen waits for it. Does nothing until the switch was
+    /// turned on once.
+    func syncRuns() {
+        guard let syncer else { return }
+        Task { @MainActor in
+            let outcome = await syncer.sync()
+            var next = plannedRuns
+            next.synced(outcome)
+            if next != plannedRuns { plannedRuns = next }
+            // A run may be linked to its plan now. `reload` syncs again only if that changed something.
+            if case .done = outcome { reload() }
+        }
+    }
+
+    /// The only call that can show Apple's question.
+    func turnRuns(on isOn: Bool) {
+        guard let syncer, !plannedRuns.isAsking else { return }
+        guard isOn else {
+            plannedRuns.turnedOff(isSaved: (try? syncer.turnOff()) != nil)
+            syncRuns()
+            return
+        }
+        plannedRuns.ask()
+        Task { @MainActor in
+            let access = try? await syncer.turnOn()
+            plannedRuns.answered(access)
+            syncRuns()
+        }
     }
 }

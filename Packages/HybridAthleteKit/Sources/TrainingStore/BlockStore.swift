@@ -13,12 +13,15 @@ public struct BlockRecord: Hashable, Sendable {
     public let startedAtMs: Int64
     /// The library workout a gym workout was started from, whichever version of it.
     public let libraryWorkoutID: UUID?
+    /// F4-05: the plan Apple says a run was started from.
+    public let plan: RunPlanLink?
 
-    public init(id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil) {
+    public init(id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil, plan: RunPlanLink? = nil) {
         self.id = id
         self.sport = sport
         self.startedAtMs = startedAtMs
         self.libraryWorkoutID = libraryWorkoutID
+        self.plan = plan
     }
 }
 
@@ -267,8 +270,10 @@ enum BlockRecords {
                 libraryWorkoutID: library.flatMap { text -> UUID? in UUID(uuidString: text) })
         }
         let runs = try AppDatabase.healthRunsRead(db)
+        let plans = try AppDatabase.runPlans(db)
         for run in RunLedger(runs: runs.runs, decisions: runs.decisions).countedRuns {
-            records.append(BlockRecord(id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs))
+            records.append(BlockRecord(
+                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID]))
         }
         for row in try Row.fetchAll(
             db, sql: """
