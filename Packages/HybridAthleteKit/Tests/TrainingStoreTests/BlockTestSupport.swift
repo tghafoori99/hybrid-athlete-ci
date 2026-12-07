@@ -83,3 +83,44 @@ func blockProblem(_ command: () throws -> Void) -> BlockProblem? {
         return error as? BlockProblem
     }
 }
+
+/// F5-02, all as of noon UTC, `day` days after the first Monday.
+extension AppDatabase {
+    func facts(day: Int) throws -> BlockFacts {
+        try XCTUnwrap(try blockFacts(timeZone: BlockSample.utc, nowMs: BlockSample.noon(day)), "no active block")
+    }
+
+    func suggestion(day: Int) throws -> BlockSuggestion? { BlockSuggestions.next(try facts(day: day)) }
+
+    func mark(_ day: Int, _ mark: BlockDayMark?, on today: Int) throws {
+        try markBlockDay(
+            BlockSample.monday.adding(day), as: mark, timeZone: BlockSample.utc, nowMs: BlockSample.noon(today))
+    }
+
+    @discardableResult
+    func approve(_ suggestion: BlockSuggestion, day: Int) throws -> Bool {
+        try approveBlock(
+            suggestion.draft, from: suggestion, timeZone: BlockSample.utc, nowMs: BlockSample.noon(day))
+    }
+
+    func trainBJJ(atMs: Int64) throws {
+        _ = try logBJJSession(
+            UUID(), BJJEntry(startedAtMs: atMs, style: .gi, classMinutes: 60, sparringMinutes: 0), nowMs: atMs + 3_600_000)
+    }
+
+    @discardableResult
+    func addRun(atMs: Int64, minutes: Double?) throws -> UUID {
+        let run = HealthRunSample(
+            healthUUID: UUID(), activity: .running, sourceName: "Source", sourceBundle: "com.example.one", device: nil,
+            startedAtMs: atMs, endedAtMs: atMs + 3_600_000, durationSeconds: minutes.map { value -> Double in value * 60 },
+            distanceMeters: nil, averageHeartRate: nil, activeEnergyKilocalories: nil, isIndoor: nil)
+        try commitHealthRuns(HealthRunPage(added: [run], deleted: [], anchor: Data([1])), nowMs: atMs)
+        return run.healthUUID
+    }
+
+    /// Runs are connected and were read to the end.
+    func readRuns(day: Int) throws {
+        try recordHealthRunsConnected(nowMs: BlockSample.noon(day))
+        try recordHealthRunImport(nowMs: BlockSample.noon(day))
+    }
+}

@@ -16,7 +16,7 @@ extension LinkEvent {
             return false
         case .committedPing, .acknowledged, .refused, .ingestedOperation, .operationSettled:
             return false
-        case .startRequested, .healthAccessReported, .introduced:
+        case .startRequested, .healthAccessReported:
             return false
         }
     }
@@ -36,7 +36,7 @@ extension LinkEvent {
             return false
         case .committedPing, .peerDidNotCommit, .refused, .transportFailed, .ingestedOperation, .queuedTransferFailed:
             return false
-        case .startRequested, .healthAccessReported, .introduced:
+        case .startRequested, .healthAccessReported:
             return false
         }
     }
@@ -118,7 +118,7 @@ public struct LinkErrorLog: Equatable, Sendable {
             note("refused by the peer: shown as blocked", nowMs: nowMs)
         case .operationSettled(.deferred), .committedPing, .ingestedOperation:
             break
-        case .startRequested, .healthAccessReported, .introduced:
+        case .startRequested, .healthAccessReported:
             break
         case .peerDidNotCommit:
             note("peer answered without committing", nowMs: nowMs)
@@ -140,39 +140,26 @@ public struct LinkErrorLog: Equatable, Sendable {
 
 /// The retry timer with its flush wired in. The app only sleeps until `dueAtMs` and then calls
 /// `fire`; everything else, including that a due timer flushes, is here and tested on a host.
-///
-/// F3-05: it also wakes for the next introduction of a restored phone, with nothing pending too. The
-/// engine decides when that is and how often; such a wake leaves the back-off as it is.
 public final class RetryDriver {
     public private(set) var timer = RetryTimer()
     private let flush: () -> Void
     private let hasPending: () -> Bool
-    private let msUntilIntroduction: () -> Int64?
-    private var introductionAtMs: Int64?
 
-    public init(
-        flush: @escaping () -> Void, hasPending: @escaping () -> Bool,
-        msUntilIntroduction: @escaping () -> Int64? = { nil }
-    ) {
+    public init(flush: @escaping () -> Void, hasPending: @escaping () -> Bool) {
         self.flush = flush
         self.hasPending = hasPending
-        self.msUntilIntroduction = msUntilIntroduction
     }
 
-    /// When the app should call `fire` next. Nil while there is nothing to wait for.
-    public var dueAtMs: Int64? {
-        guard let introductionAtMs else { return timer.dueAtMs }
-        return min(introductionAtMs, timer.dueAtMs ?? introductionAtMs)
-    }
+    /// When the app should call `fire` next. Nil while the timer is stopped.
+    public var dueAtMs: Int64? { timer.dueAtMs }
 
-    private func update(isActive: Bool, nowMs: Int64) {
+    public func setActive(_ isActive: Bool, nowMs: Int64) {
         timer.update(isActive: isActive, hasPending: hasPending(), nowMs: nowMs)
-        introductionAtMs = isActive ? msUntilIntroduction().map { wait -> Int64 in nowMs + wait } : nil
     }
 
-    public func setActive(_ isActive: Bool, nowMs: Int64) { update(isActive: isActive, nowMs: nowMs) }
-
-    public func pendingMayHaveChanged(nowMs: Int64) { update(isActive: timer.isActive, nowMs: nowMs) }
+    public func pendingMayHaveChanged(nowMs: Int64) {
+        timer.update(isActive: timer.isActive, hasPending: hasPending(), nowMs: nowMs)
+    }
 
     public func note(_ event: LinkEvent, nowMs: Int64) {
         timer.update(isActive: timer.isActive, hasPending: hasPending(), nowMs: nowMs)
@@ -181,15 +168,14 @@ public final class RetryDriver {
         } else if event.isFailure {
             timer.failed(nowMs: nowMs)
         }
-        update(isActive: timer.isActive, nowMs: nowMs)
+        timer.update(isActive: timer.isActive, hasPending: hasPending(), nowMs: nowMs)
     }
 
-    /// The wait for `dueAtMs` ended: flushes if the timer or an introduction is due, then schedules the next one.
+    /// The wait for `dueAtMs` ended: flushes if the timer is due, then schedules the next one.
     public func fire(nowMs: Int64) {
-        let isIntroductionDue = introductionAtMs.map { dueAtMs -> Bool in nowMs >= dueAtMs } ?? false
-        if timer.fire(nowMs: nowMs) || isIntroductionDue {
+        if timer.fire(nowMs: nowMs) {
             flush()
         }
-        update(isActive: timer.isActive, nowMs: nowMs)
+        timer.update(isActive: timer.isActive, hasPending: hasPending(), nowMs: nowMs)
     }
 }

@@ -75,6 +75,7 @@ public enum BlockText {
         case .changesEarlierDays: return changed
         case .anotherBlockIsActive: return "End the current block first."
         case .overlapsEndedBlock: return "Choose a later start."
+        case .factsChanged: return "Something changed. Look again."
         }
     }
 

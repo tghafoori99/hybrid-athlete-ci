@@ -28,6 +28,8 @@ final class BlockModel: ObservableObject {
     @Published var sheet: BlockSheet?
     /// F4-05: `Runs on the watch`, and which runs the Workout app holds.
     @Published private(set) var plannedRuns: PlannedRunsSwitch
+    /// F5-02: the suggestion and the marks. Nil without an active block.
+    @Published private(set) var latestSuggestions: PhoneSuggestions?
     private let syncer: PlannedRunSyncer?
 
     private init() {
@@ -46,6 +48,9 @@ final class BlockModel: ObservableObject {
             // F4-05: approved, changed or ended, or something was trained.
             syncRuns()
         }
+        // F5-02: made again only when a fact changed.
+        let facts = try? ProbeModel.shared.store?.blockFacts()
+        if facts != latestSuggestions?.facts { latestSuggestions = facts.map { facts in PhoneSuggestions(facts) } }
     }
 
     /// The active block as of `model`'s time.
@@ -82,6 +87,31 @@ final class BlockModel: ObservableObject {
         let outcome = BlockEndOutcome.end(blockID, on: ProbeModel.shared.store)
         reload()
         return outcome
+    }
+
+    // MARK: F5-02
+
+    /// As of `model`'s time: nothing is shown that was made for another day.
+    func suggestions(_ model: PhoneModel) -> PhoneSuggestions? {
+        guard let latest = latestSuggestions,
+              latest.isCurrent(nowMs: model.nowMs, timeZone: model.clock.calendar.timeZone)
+        else { return nil }
+        return latest
+    }
+
+    /// Opens it in the editor. Nothing is stored before `Approve` or `Not now`.
+    func open(_ suggestion: BlockSuggestion) { sheet = .edit(BlockEditor(suggestion)) }
+
+    func decline(_ suggestion: BlockSuggestion) -> String? {
+        let problem = SuggestionAnswer.decline(suggestion, on: ProbeModel.shared.store)
+        reload()
+        return problem
+    }
+
+    func mark(_ day: TrainingDay, as mark: BlockDayMark?) -> String? {
+        let problem = SuggestionAnswer.mark(day, as: mark, on: ProbeModel.shared.store)
+        reload()
+        return problem
     }
 
     // MARK: F4-05

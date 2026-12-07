@@ -7,7 +7,7 @@
 # CI cost (owner, 3 Dec; docs/engineering-workflow.md "CI cost change"):
 # - A push (any branch, main included) runs only `kit-linux`: toolchain, the shard tests, `swift test`
 #   and the GRDB pin check.
-# - workflow_dispatch also runs the mutations, as 40 parallel Linux shards (`kit-mutations`).
+# - workflow_dispatch also runs the mutations, as 28 parallel Linux shards (`kit-mutations`).
 # - `apps-macos` (macOS minutes bill 10x) runs only on workflow_dispatch, and only when `changes`
 #   finds that the branch, against its merge base with origin/main, touches Apps/**, project.yml,
 #   Packages/**/Sources/**, Packages/**/Package.swift or Package.resolved, or this workflow. A run on
@@ -88,13 +88,13 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && !inputs.skip_mutations
     runs-on: ubuntu-latest
     container: swift:6.2
-    # 305 mutations took over 100 minutes in one job on 3 Dec; on 7 Dec 2 of 4 shards of 107 1 of 10 of 55 and 3 of 16 of 46 ran past 60. 841 tests take 2 to 3 minutes.
-    timeout-minutes: 120
+    # 305 mutations took over 100 minutes in one job on 3 Dec; on 7 Dec 2 of 4 shards of 107 1 of 10 of 55 and 3 of 16 of 46 ran past 60.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         # n is the number of shards in this list (strategy.job-total); keep it 1..n.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
     steps:
       - uses: actions/checkout@v4
 

@@ -73,12 +73,10 @@ struct LinkedPair {
 
     init(
         _ watch: AppDatabase, _ phone: AppDatabase,
-        monotonicMs: @escaping @Sendable () -> Int64 = { MonotonicClock.nowMs() },
-        onPhoneEvent: @escaping @Sendable (LinkEvent) -> Void = { _ in }
+        monotonicMs: @escaping @Sendable () -> Int64 = { MonotonicClock.nowMs() }
     ) {
         self.watch = LinkEngine(store: watch, transport: toPhone, nowMs: { 500 }, monotonicMs: monotonicMs)
-        self.phone = LinkEngine(
-            store: phone, transport: toWatch, nowMs: { 400 }, monotonicMs: monotonicMs, onEvent: onPhoneEvent)
+        self.phone = LinkEngine(store: phone, transport: toWatch, nowMs: { 400 }, monotonicMs: monotonicMs)
         toPhone.peer = self.phone
         toWatch.peer = self.watch
         toPhone.peerLink = toWatch
@@ -316,144 +314,6 @@ final class ReplacementLinkTests: XCTestCase {
             XCTAssertLessThanOrEqual(sentAt.count, 11)
             pair.phone.reconnected()
             XCTAssertEqual(introductions(), isRestored ? 1 : 0, "a new connection starts again")
-        }
-    }
-
-    /// The phone's app in front: its retry driver, with the events the engine gives it.
-    private final class PhoneInFront {
-        private final class Events: @unchecked Sendable {
-            private let lock = NSLock()
-            private var list: [LinkEvent] = []
-
-            func add(_ event: LinkEvent) {
-                lock.lock()
-                list.append(event)
-                lock.unlock()
-            }
-
-            func take() -> [LinkEvent] {
-                lock.lock()
-                defer { lock.unlock() }
-                let taken = list
-                list = []
-                return taken
-            }
-        }
-
-        let clock: Clock
-        let pair: LinkedPair
-        let driver: RetryDriver
-        private let events: Events
-
-        init(_ watch: AppDatabase, _ phone: AppDatabase) {
-            let clock = Clock()
-            let events = Events()
-            self.clock = clock
-            self.events = events
-            let pair = LinkedPair(
-                watch, phone, monotonicMs: { clock.nowMs }, onPhoneEvent: { event in events.add(event) })
-            self.pair = pair
-            driver = RetryDriver(
-                flush: { pair.phone.flush() }, hasPending: { pair.phone.hasPendingWork() },
-                msUntilIntroduction: { pair.phone.msUntilIntroduction() })
-            driver.setActive(true, nowMs: clock.nowMs)
-        }
-
-        /// As the app does: each event goes to the driver after the engine is done.
-        func hear() {
-            for event in events.take() { driver.note(event, nowMs: clock.nowMs) }
-        }
-
-        /// Sleeps until the driver is due. Nil when it is not before `endMs`; otherwise the second.
-        func wake(before endMs: Int64) -> Int64? {
-            guard let dueMs = driver.dueAtMs, dueMs < endMs else { return nil }
-            clock.advance(max(0, dueMs - clock.nowMs))
-            driver.fire(nowMs: clock.nowMs)
-            hear()
-            return clock.nowMs / 1_000
-        }
-    }
-
-    /// Build 14, fix round 1. The watch was updated first: its change waits for a phone that takes changes, so it
-    /// offers nothing. Then the phone was updated and restored, and three introductions are lost. Both stay connected,
-    /// with no other set, finish or reconnection.
-    func testALostIntroductionGoesAgainWithNothingElseToSend() throws {
-        let phone = try BackupPhone(dir.url.appendingPathComponent("phone"))
-        let watch = try dir.open("watch", .watch)
-        for exercise in [PlanSample.press, PlanSample.squat] { try phone.store.saveExercise(exercise) }
-        try phone.store.saveWorkout(
-            WorkoutDetails(name: "Day 1", lines: [WorkoutLine(PlanSample.press), WorkoutLine(PlanSample.squat)]))
-        try deliverPlan(phone.store, watch)
-        try watch.recordPhoneSupport(
-            PhoneSupport(senderInstallationID: phone.store.identity.installationID, kinds: ["sessionFigures"]), nowMs: 12)
-        let started = try startNext(watch)
-        try syncOperations(watch, phone.store)
-        let shown = started.exercises[0].performedExerciseID
-        _ = try watch.changeWorkout(
-            token: UUID(), workoutID: started.workoutID, .skip(exerciseID: shown), shownExerciseID: shown, nowMs: 2_000)
-        let waiting = "SELECT COUNT(*) FROM operation_outbox WHERE status = 'pending'"
-        XCTAssertEqual(try watch.pendingOperations().count, 0, "nothing this phone takes")
-        XCTAssertEqual(try watch.rawCount(waiting), 1)
-        try phone.restore(try phone.backup())
-
-        let front = PhoneInFront(watch, phone.store)
-        let pair = front.pair
-        pair.activate()
-        front.hear()
-        func lose() -> Int { pair.toWatch.lose { payload -> Bool in isIntroduction(payload) } }
-        XCTAssertEqual(lose(), 1)
-        pair.settle()
-        front.hear()
-        var sentAt: [Int64] = []
-        for _ in 0..<40 where sentAt.count < 3 {
-            guard let second = front.wake(before: 600_000) else { break }
-            guard pair.toWatch.queuedPayloads.contains(where: { payload -> Bool in isIntroduction(payload) }) else { continue }
-            sentAt.append(second)
-            if sentAt.count < 3 {
-                XCTAssertEqual(lose(), 1)
-                pair.settle()
-                front.hear()
-                XCTAssertEqual(try watch.rawCount(waiting), 1)
-            }
-        }
-        XCTAssertEqual(sentAt, [30, 90, 210], "the waits of F3-05")
-        pair.settle()
-        XCTAssertEqual(try watch.rawCount(waiting), 0)
-        XCTAssertEqual(
-            try phone.store.summary(workoutID: started.workoutID), try watch.summary(workoutID: started.workoutID))
-        XCTAssertTrue(try phone.store.summary(workoutID: started.workoutID).exercises.contains { item -> Bool in
-            item.change.isSkipped
-        })
-    }
-
-    /// Only a restored phone wakes for this, only in front, and no more often than before.
-    func testThePhoneWakesForItsIntroductionsWithinTheBound() throws {
-        for isRestored in [true, false] {
-            let phone = try BackupPhone(dir.url.appendingPathComponent("phone \(isRestored)"))
-            if isRestored { try phone.restore(try phone.backup()) }
-            let front = PhoneInFront(try dir.open("watch \(isRestored)", .watch), phone.store)
-            XCTAssertNil(front.driver.dueAtMs, "nothing was sent yet")
-            front.pair.phone.activated()
-            front.hear()
-            XCTAssertEqual(front.driver.dueAtMs, isRestored ? 30_000 : nil)
-            _ = front.pair.toWatch.take()
-            var wakes: [Int64] = []
-            var sent = 0
-            for _ in 0..<40 {
-                guard let second = front.wake(before: 3_600_000) else { break }
-                wakes.append(second)
-                sent += front.pair.toWatch.take().count
-            }
-            XCTAssertEqual(wakes, isRestored ? [30, 90, 210, 450, 930, 1_890] : [])
-            XCTAssertEqual(sent, wakes.count, "one introduction each time and nothing else")
-            front.driver.setActive(false, nowMs: front.clock.nowMs)
-            XCTAssertNil(front.driver.dueAtMs, "not in the background")
-
-            // The store cannot be read when the next one is due: it stays due, after the next wait.
-            try phone.store.closeForGood()
-            front.clock.advance(3_600_000)
-            front.pair.phone.flush()
-            XCTAssertEqual(front.pair.phone.msUntilIntroduction() != nil, isRestored)
         }
     }
 

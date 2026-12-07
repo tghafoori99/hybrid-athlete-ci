@@ -4,17 +4,14 @@ import TrainingSync
 
 /// Sleeps until `RetryDriver.dueAtMs` and calls `fire`. When to flush, and that a due timer
 /// flushes, are decided by `RetryDriver`, which is tested on a host; this class only waits. It
-/// runs while the app is in front and something is pending or a restored phone is to introduce itself again,
-/// never in the background.
+/// runs while the app is in front and something is pending, never in the background.
 @MainActor
 final class RetryLoop {
     private let driver: RetryDriver
     private var task: Task<Void, Never>?
 
-    init(
-        flush: @escaping () -> Void, hasPending: @escaping () -> Bool, msUntilIntroduction: @escaping () -> Int64?
-    ) {
-        driver = RetryDriver(flush: flush, hasPending: hasPending, msUntilIntroduction: msUntilIntroduction)
+    init(flush: @escaping () -> Void, hasPending: @escaping () -> Bool) {
+        driver = RetryDriver(flush: flush, hasPending: hasPending)
     }
 
     func setActive(_ isActive: Bool) {

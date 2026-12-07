@@ -55,8 +55,7 @@ final class ProbeModel: ObservableObject {
             self.engine = engine
             retry = RetryLoop(
                 flush: { [weak engine] in engine?.flush() },
-                hasPending: { [weak engine] in engine?.hasPendingWork() ?? false },
-                msUntilIntroduction: { [weak engine] in engine?.msUntilIntroduction() })
+                hasPending: { [weak engine] in engine?.hasPendingWork() ?? false })
             link.start(engine: engine)
         } catch {
             snapshot.problem = "Store did not open: \(error)"

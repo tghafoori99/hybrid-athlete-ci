@@ -31,7 +31,7 @@ struct BlockSection: View {
                 NavigationLink {
                     BlockWeekView(blocks: blocks, model: model, week: block.currentWeek)
                 } label: {
-                    BlockCardLabel(block: block)
+                    BlockCardLabel(block: block, question: blocks.suggestions(model)?.question)
                 }
             } else {
                 Button { blocks.openSetup() } label: {
@@ -47,12 +47,20 @@ struct BlockSection: View {
 /// Name, week, and one column of marks per day.
 struct BlockCardLabel: View {
     let block: PhoneBlock
+    /// F5-02: only a small mark here; VoiceOver reads it.
+    let question: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(block.name).font(Theme.button).foregroundStyle(Theme.yours)
-                Text(block.line).font(Theme.supporting).foregroundStyle(Theme.quiet)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(block.name).font(Theme.button).foregroundStyle(Theme.yours)
+                    Text(block.line).font(Theme.supporting).foregroundStyle(Theme.quiet)
+                }
+                if question != nil {
+                    Spacer(minLength: Theme.space8)
+                    Image(systemName: SuggestionCard.symbol).foregroundStyle(Theme.suggested)
+                }
             }
             HStack(alignment: .top, spacing: 0) {
                 ForEach(block.cardWeek.days) { day in
@@ -72,7 +80,12 @@ struct BlockCardLabel: View {
         }
         .padding(.vertical, Theme.space4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(block.cardAccessibilityText)
+        .accessibilityLabel(spoken)
+    }
+
+    private var spoken: String {
+        guard let question else { return block.cardAccessibilityText }
+        return "\(block.cardAccessibilityText), \(SuggestionText.title): \(question)"
     }
 }
 
@@ -161,12 +174,17 @@ struct BlockWeekView: View {
     }
 
     private func content(_ block: PhoneBlock) -> some View {
-        VStack(spacing: 0) {
+        let suggestions = blocks.suggestions(model)
+        return VStack(spacing: 0) {
             BlockWeekHeader(week: block.weeks[shown(block) - 1], count: block.weeks.count, selection: $week)
                 .padding(.horizontal, Theme.sideMargin)
+            if let suggestions, let next = suggestions.next, let question = suggestions.question {
+                SuggestionCard(question: question) { blocks.open(next) }
+            }
             TabView(selection: $week) {
                 ForEach(block.weeks) { item in
-                    page(item, hasRuns: block.hasRuns).tag(item.number)
+                    page(item, hasRuns: block.hasRuns, suggestions: suggestions, isCurrent: item.number == block.currentWeek)
+                        .tag(item.number)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -197,16 +215,34 @@ struct BlockWeekView: View {
     /// A new block can have fewer weeks than the one this view opened with.
     private func shown(_ block: PhoneBlock) -> Int { min(max(week, 1), block.weeks.count) }
 
-    private func page(_ week: PhoneBlockWeek, hasRuns: Bool) -> some View {
+    private func page(
+        _ week: PhoneBlockWeek, hasRuns: Bool, suggestions: PhoneSuggestions?, isCurrent: Bool
+    ) -> some View {
         List {
             Section {
-                ForEach(week.days) { day in BlockDayRow(day: day) }
+                ForEach(week.days) { day in
+                    if let suggestions, suggestions.canMark(day.day) {
+                        MarkableDayRow(day: day, mark: suggestions.mark(on: day.day)) { mark in
+                            problem = blocks.mark(day.day, as: mark)
+                        }
+                    } else {
+                        BlockDayRow(day: day)
+                    }
+                }
             } footer: {
                 Label("Gym: \(week.effort)", systemImage: Sport.gym.symbol)
                     .font(Theme.footnote)
                     .foregroundStyle(Theme.quiet)
             }
             .listRowBackground(Theme.surface)
+            if isCurrent, let easier = suggestions?.easier {
+                Section {
+                    Button { blocks.open(easier) } label: {
+                        Label(SuggestionText.easier, systemImage: "leaf").foregroundStyle(Theme.suggested)
+                    }
+                }
+                .listRowBackground(Theme.surface)
+            }
             if hasRuns { PlannedRunsSection(blocks: blocks) }
         }
         .planList()

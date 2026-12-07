@@ -59,13 +59,14 @@ public struct BlockStoreRead: Equatable, Sendable {
 extension AppDatabase {
     /// Stores the draft as the block's next version, and returns whether it did: the same approval again
     /// stores nothing (B1). Throws with nothing stored:
-    /// - a `BlockProblem`, for a hard limit (B4) or a first day that is over;
+    /// - a `BlockProblem`, for a hard limit (B4), a first day that is over, or a `suggestion` whose facts changed (F5-02);
     /// - `StoreError.invalid` with the short reason, for a name or a workout that cannot be stored;
     /// - `StoreError.conflict` when the draft was made from a version that is no longer the current one (B5),
     ///   or the block has ended.
     @discardableResult
     public func approveBlock(
-        _ draft: BlockDraft, timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs()
+        _ draft: BlockDraft, from suggestion: BlockSuggestion? = nil, timeZone: TimeZone = .current,
+        nowMs: Int64 = WallClock.nowMs()
     ) throws -> Bool {
         let words = try draft.plan.checkedWords()
         let today = TrainingDay(nowMs, timeZone: timeZone)
@@ -79,6 +80,9 @@ extension AppDatabase {
                 }
                 return
             }
+            if let suggestion {
+                try SuggestionRecords.requireSameFacts(db, suggestion, today: today, timeZone: timeZone)
+            }
             try BlockRecords.checkPlace(draft, among: blocks, today: today)
             try BlockRecords.checkFirstDay(draft, among: blocks)
             try BlockRecords.addWorkouts(db, draft)
@@ -89,6 +93,9 @@ extension AppDatabase {
                 draft.plan, from: draft.effectiveDay, seconds: { id -> Int64? in estimates[id] })
             if let problem = problems.first { throw problem }
             try BlockRecords.insert(db, draft, words: words, nowMs: nowMs)
+            if let suggestion {
+                try SuggestionRecords.insert(db, suggestion, versionID: draft.versionID, nowMs: nowMs)
+            }
             isStored = true
         }
         return isStored
@@ -354,7 +361,7 @@ enum BlockRecords {
             db, sql: "SELECT EXISTS (SELECT 1 FROM library_workout WHERE id = ?)", arguments: [workoutID.uuidString]) ?? false
     }
 
-    private static func makeVersion(_ draft: BlockDraft, words: Words, approvedAtMs: Int64) -> BlockVersion {
+    static func makeVersion(_ draft: BlockDraft, words: Words, approvedAtMs: Int64) -> BlockVersion {
         let first = draft.effectiveDay.days(since: draft.plan.startDay)
         return BlockVersion(
             id: draft.versionID, number: draft.basedOn + 1, effectiveDay: draft.effectiveDay, name: words.name,
