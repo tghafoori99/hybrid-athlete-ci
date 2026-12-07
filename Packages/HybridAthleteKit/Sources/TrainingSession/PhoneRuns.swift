@@ -284,6 +284,40 @@ public struct PhoneRunDetail: Equatable, Sendable {
 
 // MARK: P6. Settings, Runs
 
+/// What `To check` opens: the run itself, or a list when there are several.
+public enum PhoneRunsToCheck: Hashable, Sendable {
+    case run(UUID)
+    case list
+
+    /// Nil when no run needs an answer.
+    public static func make(_ runs: PhoneRuns) -> PhoneRunsToCheck? {
+        let open = runIDs(runs)
+        guard let first = open.first else { return nil }
+        return open.count == 1 ? .run(first) : .list
+    }
+
+    /// The runs that need an answer, in History's order and as its rows.
+    public static func rows(_ runs: PhoneRuns, clock: PhoneClock) -> [PhoneRunRow] {
+        let open = Set(runIDs(runs))
+        return runs.ledger.runs
+            .filter { run -> Bool in open.contains(run.healthUUID) }
+            .map { run -> PhoneRunRow in PhoneRunRow.make(run, ledger: runs.ledger, clock: clock) }
+    }
+
+    /// One recording for each open question: the run screen shows both, so the other recording is
+    /// left out unless it has a question of its own.
+    private static func runIDs(_ runs: PhoneRuns) -> [UUID] {
+        var asked: [UUID] = []
+        for run in runs.ledger.runs {
+            let isOpen = runs.ledger.matches(run.healthUUID).contains { match -> Bool in
+                (match.state == .possible || match.state == .conflicting) && !asked.contains(match.otherID)
+            }
+            if isOpen { asked.append(run.healthUUID) }
+        }
+        return asked
+    }
+}
+
 public struct PhoneRunFacts: Equatable, Sendable {
     /// "Not connected", "Connected", "No runs found".
     public let connection: String

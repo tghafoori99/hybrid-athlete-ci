@@ -172,11 +172,13 @@ struct RunsSettingsRow: View {
 struct RunsSettingsView: View {
     @ObservedObject var model: RunsModel
     let clock: PhoneClock
+    /// What `To check` opened. Kept here, so the screen stays when the answer removes the row.
+    @State private var checking: PhoneRunsToCheck? = nil
 
     var body: some View {
         List {
             if let runs = model.runs {
-                facts(PhoneRunFacts.make(runs, clock: clock))
+                facts(PhoneRunFacts.make(runs, clock: clock), toCheck: PhoneRunsToCheck.make(runs))
                 Section {
                     if runs.isConnected {
                         Button("Read all again") { model.readEverythingAgain() }
@@ -206,9 +208,15 @@ struct RunsSettingsView: View {
         .background(Theme.ground)
         .navigationTitle("Runs")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $checking) { target in
+            switch target {
+            case .run(let runID): RunDetailView(model: model, runID: runID, clock: clock)
+            case .list: RunsToCheckView(model: model, clock: clock)
+            }
+        }
     }
 
-    private func facts(_ facts: PhoneRunFacts) -> some View {
+    private func facts(_ facts: PhoneRunFacts, toCheck target: PhoneRunsToCheck?) -> some View {
         Section {
             LabeledContent("Health", value: facts.connection)
             LabeledContent("Last import", value: facts.lastImport)
@@ -217,9 +225,67 @@ struct RunsSettingsView: View {
                 LabeledContent("Duplicates, not counted", value: notCounted)
             }
             if let toCheck = facts.toCheck {
-                LabeledContent("To check", value: toCheck)
+                Button { checking = target } label: {
+                    OpensRow { LabeledContent("To check", value: toCheck) }
+                }
+                .buttonStyle(.plain)
             }
         }
         .listRowBackground(Theme.surface)
+    }
+}
+
+/// A row that opens a screen from a button, with the chevron of a link.
+private struct OpensRow<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: Theme.space8) {
+            content
+            Image(systemName: "chevron.right")
+                .font(Theme.footnote)
+                .foregroundStyle(Theme.quiet)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// Only the runs that need an answer. A row goes once its run is answered.
+struct RunsToCheckView: View {
+    @ObservedObject var model: RunsModel
+    let clock: PhoneClock
+    @State private var openRunID: UUID? = nil
+
+    var body: some View {
+        let rows = model.runs.map { runs -> [PhoneRunRow] in PhoneRunsToCheck.rows(runs, clock: clock) }
+        List {
+            if let rows {
+                if rows.isEmpty {
+                    Label("All checked", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.saved)
+                        .listRowBackground(Theme.surface)
+                }
+                ForEach(rows, id: \.runID) { row in
+                    Button { openRunID = row.runID } label: {
+                        OpensRow { RunRowLabel(row: row) }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listRowBackground(Theme.surface)
+            } else {
+                Text("Could not read the store")
+                    .foregroundStyle(Theme.failed)
+                    .listRowBackground(Theme.surface)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.ground)
+        .navigationTitle("To check")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $openRunID) { runID in
+            RunDetailView(model: model, runID: runID, clock: clock)
+        }
     }
 }

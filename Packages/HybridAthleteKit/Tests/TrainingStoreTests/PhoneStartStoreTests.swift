@@ -1,7 +1,30 @@
 import Foundation
 import GRDB
+import TrainingSync
 import XCTest
 @testable import TrainingStore
+
+/// Keeps what the phone sends at once; nothing answers.
+private final class OfferTransport: LinkTransport, @unchecked Sendable {
+    var isActivated = true
+    var isReachable = true
+    private(set) var queuedPayloads: [Data] = []
+    private(set) var sent: [Data] = []
+
+    func send(_ payload: Data, reply: (@Sendable (Data?) -> Void)?, failure: @escaping @Sendable (any Error) -> Void) {
+        sent.append(payload)
+    }
+
+    func enqueue(_ payload: Data) { queuedPayloads.append(payload) }
+
+    /// The start requests among everything handed over, sent or queued.
+    var requests: [StartRequest] {
+        (sent + queuedPayloads).compactMap { payload -> StartRequest? in
+            guard case .startRequest(let request)? = try? LinkWire.decode(payload) else { return nil }
+            return request
+        }
+    }
+}
 
 /// F3-07b host tests for the store: the session's figures, the answered start requests and the
 /// watch's Health access. Synthetic numbers. Linux and macOS; no device.
@@ -347,7 +370,6 @@ final class PhoneStartStoreTests: XCTestCase {
 
         let request = try phone.makeStartRequest(plannedSessionID: after, nowMs: 100_000)
         XCTAssertEqual(try watch.declineStartRequest(request, busy: false, nowMs: 101_000), .unknownWorkout)
-        XCTAssertEqual(try watch.declineStartRequest(request, busy: true, nowMs: 101_000), .unknownWorkout)
         XCTAssertEqual(try watch.answerStartRequest(request, nowMs: 101_000), .refused(.unknownWorkout))
         XCTAssertNil(try watch.activeWorkoutID())
         XCTAssertEqual(try watch.rawCount("SELECT COUNT(*) FROM start_request"), 0, "not answered yet")
@@ -368,6 +390,120 @@ final class PhoneStartStoreTests: XCTestCase {
         try deliverPlan(phone, watch)
         XCTAssertEqual(try watch.answerStartRequest(late, nowMs: 260_001), .refused(.stale))
         XCTAssertEqual(try watch.rawCount("SELECT COUNT(*) FROM workout"), 1)
+    }
+
+    // Build 12 fix round 1, 4: a set was open for editing. Closing it and receiving the plan start
+    // nothing; `Try again` does.
+    func testABusyWatchRefusesForGoodAlsoAVersionItDoesNotHoldYet() throws {
+        let folder = try PlanFolder()
+        let (phone, _) = try folder.phoneWithPlan()
+        let watch = try folder.open("watch", .watch)
+        let request = try phone.makeStartRequest(plannedSessionID: try shown(phone), nowMs: 100_000)
+        XCTAssertEqual(try watch.declineStartRequest(request, busy: true, nowMs: 101_000), .busy)
+        try deliverPlan(phone, watch)
+        XCTAssertEqual(try watch.declineStartRequest(request, busy: false, nowMs: 102_000), .repeated)
+        XCTAssertEqual(try watch.answerStartRequest(request, nowMs: 102_000), .refused(.repeated))
+        XCTAssertNil(try watch.activeWorkoutID())
+
+        let again = try phone.makeStartRequest(plannedSessionID: request.plannedSessionID, nowMs: 103_000)
+        XCTAssertEqual(again.askID, request.askID)
+        // The other refusals stay before `busy`.
+        XCTAssertEqual(try watch.declineStartRequest(request, busy: true, nowMs: 103_500), .repeated)
+        let old = StartRequest(plannedSessionID: request.plannedSessionID, madeAtMs: 1)
+        XCTAssertEqual(try watch.declineStartRequest(old, busy: true, nowMs: 103_500), .stale)
+        _ = try started(try watch.answerStartRequest(again, nowMs: 104_000))
+        let open = StartRequest(plannedSessionID: request.plannedSessionID, madeAtMs: 105_000)
+        XCTAssertEqual(try watch.declineStartRequest(open, busy: true, nowMs: 105_000), .workoutOpen)
+    }
+
+    // MARK: What the phone still offers (build 12 fix round 1, 2 and 3)
+
+    private func engine(_ phone: AppDatabase, _ transport: OfferTransport) -> LinkEngine {
+        LinkEngine(store: phone, transport: transport, nowMs: { 100_000 }, monotonicMs: { 0 })
+    }
+
+    // Asked of one watch, never sent to the next one, also when the new pairing cannot be stored.
+    func testAChangeOfWatchWithdrawsTheRequest() throws {
+        for fails in [false, true] {
+            let folder = try PlanFolder()
+            let fault = FaultSwitch(on: false)
+            let phone = try folder.failing("phone", .phone, command: "renewPairing", fault: fault)
+            try phone.saveExercise(PlanSample.press, nowMs: 10)
+            try phone.saveWorkout(WorkoutDetails(name: "Day 1", lines: [WorkoutLine(PlanSample.press)]), nowMs: 11)
+            let transport = OfferTransport()
+            let link = engine(phone, transport)
+            let request = try phone.makeStartRequest(plannedSessionID: try shown(phone), nowMs: 100_000)
+            link.ask(request)
+            XCTAssertEqual(transport.requests, [request])
+
+            transport.isActivated = false
+            fault.set(fails)
+            link.watchMayHaveChanged()
+            transport.isActivated = true
+            link.activated()
+            link.reconnected()
+            link.receiveState(Data("a state".utf8))
+            link.flush()
+            XCTAssertEqual(transport.requests, [request], "the pairing could not be stored: \(fails)")
+
+            // An explicit new tap is asked of the watch that is there now (accepted limit).
+            let again = try phone.makeStartRequest(plannedSessionID: request.plannedSessionID, nowMs: 100_500)
+            link.ask(again)
+            XCTAssertEqual(transport.requests, [request, again])
+        }
+    }
+
+    // Out of reach, then edited or archived: the version asked for is never sent.
+    func testAVersionThatLeftThePlanIsNotOfferedAndNotAgainLater() throws {
+        for archives in [false, true] {
+            let folder = try PlanFolder()
+            let (phone, workout) = try folder.phoneWithPlan()
+            let transport = OfferTransport()
+            transport.isReachable = false
+            let link = engine(phone, transport)
+            let request = try phone.makeStartRequest(plannedSessionID: try shown(phone), nowMs: 100_000)
+            link.ask(request)
+            if archives {
+                try phone.setWorkoutArchived(workout.id, true)
+            } else {
+                var edited = workout
+                edited.name = "Day 1 edited"
+                try phone.saveWorkout(edited)
+            }
+            transport.isReachable = true
+            link.flush()
+            link.receiveState(Data("a state".utf8))
+            XCTAssertEqual(transport.requests, [], "archived: \(archives)")
+            if archives {
+                try phone.setWorkoutArchived(workout.id, false)
+                XCTAssertEqual(try shown(phone), request.plannedSessionID, "the same version again")
+                link.flush()
+                XCTAssertEqual(transport.requests, [], "withdrawn, not waiting")
+            }
+        }
+    }
+
+    // Another workout's edit leaves the request alone. A read that fails sends nothing and keeps it.
+    func testAnotherEditKeepsTheRequestAndAFailedReadOffersNothingThisTime() throws {
+        let folder = try PlanFolder()
+        let (phone, _) = try folder.phoneWithPlan()
+        let transport = OfferTransport()
+        transport.isReachable = false
+        let link = engine(phone, transport)
+        let request = try phone.makeStartRequest(plannedSessionID: try shown(phone), nowMs: 100_000)
+        link.ask(request)
+        try phone.saveWorkout(WorkoutDetails(name: "Day 2", lines: [WorkoutLine(PlanSample.squat)]))
+        let plan = try XCTUnwrap(try phone.dbQueue.read { db -> Data? in
+            try Data.fetchOne(db, sql: "SELECT body FROM plan_outgoing")
+        })
+        try phone.rawWrite("UPDATE plan_outgoing SET revision = revision + 1, body = x'00'")
+        XCTAssertThrowsError(try phone.mayAskToStart(request.plannedSessionID))
+        transport.isReachable = true
+        link.flush()
+        XCTAssertEqual(transport.requests, [])
+        try phone.rawWrite("UPDATE plan_outgoing SET revision = revision + 1, body = ?", [plan])
+        link.flush()
+        XCTAssertEqual(transport.requests, [request])
     }
 
     func testBeforeAnyPlanOnlyTheNewestBuiltInVersionStarts() throws {

@@ -332,6 +332,20 @@ public enum DisplayText {
         }
     }
 
+    /// The same for the watch's summary: one line.
+    static func shortProgression(_ code: String) -> String {
+        switch code {
+        case "INCOMPLETE_SESSION": return "Not all sets logged"
+        case "REVIEW_MIXED_LOAD": return "Mixed weights: check"
+        case "NO_REP_TARGET": return "No rep target"
+        case "REP_RANGE_TOP_NOT_MET": return "Keep the weight"
+        case "CHECK_EFFORT_BEFORE_PROGRESSION": return "Check effort first"
+        case "HOLD_REVIEW_EFFORT": return "Near failure: hold"
+        case "REVIEW_CANDIDATE_INCREASE": return "Maybe more weight"
+        default: return code
+        }
+    }
+
     /// "1:30" for 90 seconds; minutes are not padded, seconds are.
     public static func clock(_ seconds: Int64) -> String {
         let value = max(0, seconds)

@@ -535,7 +535,7 @@ final class WatchFixRoundTests: XCTestCase {
             for (index, exercise) in summary.exercises.enumerated() {
                 let volume = exercise.volumeGramReps.map(DisplayText.volume) ?? "no volume for this load"
                 XCTAssertEqual(rows[index].facts, "\(exercise.totalReps) reps · \(volume)", "its own reps and volume")
-                XCTAssertEqual(rows[index].progression, DisplayText.progression(exercise.progression))
+                XCTAssertEqual(rows[index].progression, DisplayText.shortProgression(exercise.progression))
             }
             // Never summed across exercises.
             if let total = summary.volumeGramReps {

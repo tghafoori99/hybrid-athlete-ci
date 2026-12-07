@@ -79,7 +79,8 @@ public final class LinkEngine: @unchecked Sendable {
     /// F3-07b, the phone: the start request being asked, and when on the monotonic clock. Sent
     /// only live, and only while it is less than 60 s old.
     private var startAsk: (request: StartRequest, askedAtMs: Int64)?
-    /// F3-07b, the phone: it told the watch what it takes, in this process and since the last finish.
+    /// F3-07b, the phone: it told the watch what it takes, since the last activation, reconnection or
+    /// finish.
     private var supportSent = false
     /// F3-07b, the watch: its Health access as last reported in this process, and whether the
     /// report was handed to the transport's queue.
@@ -120,6 +121,7 @@ public final class LinkEngine: @unchecked Sendable {
     /// it goes again, after the operations it depends on.
     public func flush() {
         guard transport.isActivated else { return }
+        planState.publish(again: false)
         offerStartRequest()
         offerHealthReport()
         offerSupport()
@@ -139,7 +141,6 @@ public final class LinkEngine: @unchecked Sendable {
         for entry in operations {
             offer(entry.wire, id: entry.operation.operationID)
         }
-        planState.publish(again: false)
     }
 
     /// The transport reports that a queued transfer finished with an error, so the payload was
@@ -172,28 +173,57 @@ public final class LinkEngine: @unchecked Sendable {
         offerStartRequest()
     }
 
-    /// The workout started, or nobody waits for an answer: the request is not offered again.
+    /// The workout started, nobody waits for an answer, or the next watch may be another one: the
+    /// request is not offered again.
     public func withdrawStartRequest() {
         lock.lock()
         startAsk = nil
         lock.unlock()
     }
 
-    func offerStartRequest() {
+    /// The request being asked while it is fresh.
+    private func liveStartRequest() -> StartRequest? {
         let checkedAtMs = monotonicMs()
         lock.lock()
+        defer { lock.unlock() }
         if let held = startAsk, checkedAtMs - held.askedAtMs >= StartRequest.freshMs { startAsk = nil }
-        let request = startAsk?.request
-        lock.unlock()
+        return startAsk?.request
+    }
+
+    func offerStartRequest() {
+        let request = liveStartRequest()
         guard let request, transport.isActivated, transport.isReachable,
               let payload = try? LinkWire.encode(.startRequest(request))
         else { return }
+        // The workout was edited or archived since: the watch may still hold the version asked for,
+        // and must not start it. A store that cannot be read decides nothing: the next offer reads again.
+        guard let isCurrent = try? store.mayAskToStart(request.plannedSessionID) else { return }
+        guard isCurrent else {
+            withdrawStartRequest(request)
+            return
+        }
+        // Withdrawn during the read: not sent.
+        guard liveStartRequest() == request else { return }
         // A message that fails is not queued either: the next flush sends it again in time.
         transport.send(payload, reply: nil, failure: { _ in })
     }
 
+    private func withdrawStartRequest(_ request: StartRequest) {
+        lock.lock()
+        if startAsk?.request == request { startAsk = nil }
+        lock.unlock()
+    }
+
+    /// The next flush says again what the phone takes.
+    func renewSupport() {
+        lock.lock()
+        supportSent = false
+        lock.unlock()
+    }
+
     /// The phone tells the watch that it takes figures: at the first flush of a process (so after
-    /// an update) and after every finish it receives (so a watch updated later hears it too).
+    /// an update), and after every activation, reconnection and finish it receives (so a watch
+    /// updated later hears it too). A copy already in the queue is not queued again.
     private func offerSupport() {
         guard store.identity.role == .phone, transport.isActivated else { return }
         lock.lock()
@@ -344,9 +374,7 @@ public final class LinkEngine: @unchecked Sendable {
                 // In the version the operation came in, so a build-5 watch can read it.
                 let receiptPayload = try LinkWire.encodeReceipt(receipt, answering: version)
                 if operation.kind == .finishWorkout {
-                    lock.lock()
-                    supportSent = false
-                    lock.unlock()
+                    renewSupport()
                     offerSupport()
                 }
                 onEvent(.ingestedOperation(receipt.disposition))

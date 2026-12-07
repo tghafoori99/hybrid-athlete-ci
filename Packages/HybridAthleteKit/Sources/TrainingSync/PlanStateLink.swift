@@ -127,12 +127,14 @@ extension LinkEngine {
     /// The session is active: reads the last state received, publishes this device's state again,
     /// and offers everything pending.
     public func activated() {
+        renewSupport()
         planState.connected(readingLast: true)
         flush()
     }
 
     /// The other device came into reach.
     public func reconnected() {
+        renewSupport()
         planState.connected(readingLast: false)
         flush()
     }
@@ -146,8 +148,10 @@ extension LinkEngine {
     }
 
     /// The phone's session with its watch ended; the next one may be another watch. What the last
-    /// one held no longer counts. Called before the session is activated again.
+    /// one held no longer counts, and a start asked of it is not asked of the next (F3-07b). Called
+    /// before the session is activated again.
     public func watchMayHaveChanged() {
+        withdrawStartRequest()
         do {
             try store.renewPairing()
         } catch {

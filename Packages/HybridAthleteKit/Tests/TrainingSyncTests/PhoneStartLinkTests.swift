@@ -98,9 +98,12 @@ final class PhoneStartLinkTests: XCTestCase {
         if let dir { try? FileManager.default.removeItem(at: dir) }
     }
 
+    /// Two new stores, in a folder of their own.
     private func makePair() throws -> Pair {
-        let watch = try AppDatabase(path: dir.appendingPathComponent("watch.sqlite").path, role: .watch, nowMs: 1)
-        let phone = try AppDatabase(path: dir.appendingPathComponent("phone.sqlite").path, role: .phone, nowMs: 1)
+        let folder = dir.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let watch = try AppDatabase(path: folder.appendingPathComponent("watch.sqlite").path, role: .watch, nowMs: 1)
+        let phone = try AppDatabase(path: folder.appendingPathComponent("phone.sqlite").path, role: .phone, nowMs: 1)
         let toPhone = Transport()
         let toWatch = Transport()
         let watchEvents = Events()
@@ -245,6 +248,58 @@ final class PhoneStartLinkTests: XCTestCase {
         XCTAssertEqual(try pair.phone.sessionFigures(workoutID: workout.workoutID), figures)
         XCTAssertTrue(try pair.watch.pendingOperations().isEmpty)
         XCTAssertEqual(try pair.phone.syncStatus().missingCount, 0)
+    }
+
+    private func supports(_ payloads: [Data]) -> Int {
+        payloads.filter { payload -> Bool in
+            if case .phoneSupport? = try? LinkWire.decode(payload) { return true }
+            return false
+        }.count
+    }
+
+    // Build 12 fix round 1, 6: the watch was updated second, after the phone had said it and with every
+    // finish acknowledged. The figures it stored go at the next activation or reconnection.
+    func testAWatchUpdatedSecondHearsThatThePhoneTakesFiguresWhenTheyMeetAgain() throws {
+        for activates in [false, true] {
+            let pair = try makePair()
+            pair.toWatch.isReachable = false
+            pair.phoneEngine.flush()
+            pair.toWatch.dropQueued()
+            pair.toWatch.isReachable = true
+            let plan = try pair.watch.seedSyntheticPlan(token: UUID())
+            let workout = try pair.watch.startWorkout(token: UUID(), plannedSessionID: plan.plannedSessionID, nowMs: 90_000)
+            _ = try pair.watch.finishWorkout(token: UUID(), workoutID: workout.workoutID, nowMs: 95_000)
+            for entry in try pair.watch.pendingOperations() {
+                try pair.watch.acknowledge(try pair.phone.ingest(entry.operation, nowMs: 96_000), nowMs: 96_000)
+            }
+            let figures = SessionFigures(durationSeconds: 5, averageHeartRate: 120, activeKilocalories: nil)
+            try pair.watch.recordSessionFigures(workoutID: workout.workoutID, figures, nowMs: 97_000)
+            pair.phoneEngine.flush()
+            pair.watchEngine.flush()
+            XCTAssertNil(try pair.phone.sessionFigures(workoutID: workout.workoutID))
+
+            if activates { pair.phoneEngine.activated() } else { pair.phoneEngine.reconnected() }
+            XCTAssertEqual(try pair.phone.sessionFigures(workoutID: workout.workoutID), figures, "activated: \(activates)")
+            XCTAssertTrue(try pair.watch.pendingOperations().isEmpty)
+            XCTAssertTrue(try pair.watch.blockedOperations().isEmpty)
+            pair.phoneEngine.flush()
+            pair.watchEngine.flush()
+            XCTAssertEqual(supports(pair.toWatch.sent), 1, "once, and neither figures nor receipts bring another")
+            XCTAssertTrue(pair.toWatch.queuedPayloads.isEmpty)
+        }
+    }
+
+    func testOutOfReachTheSupportWaitsInTheQueueOnce() throws {
+        let pair = try makePair()
+        pair.toWatch.isReachable = false
+        for _ in 0..<3 {
+            pair.phoneEngine.activated()
+            pair.phoneEngine.reconnected()
+            pair.phoneEngine.flush()
+        }
+        XCTAssertEqual(pair.toWatch.queuedPayloads.count, 1)
+        XCTAssertEqual(supports(pair.toWatch.queuedPayloads), 1)
+        XCTAssertTrue(pair.toWatch.sent.isEmpty)
     }
 
     func testSupportLostWithAFailedTransferIsQueuedAgain() throws {

@@ -424,9 +424,12 @@ final class RunImportTests: XCTestCase {
         XCTAssertEqual(facts, PhoneRunFacts(
             connection: "Connected", lastImport: "Wed 2 Dec, 12:02", count: "1", notCounted: "1", toCheck: "1",
             rowDetail: "Connected · Wed 2 Dec, 12:02"))
+        XCTAssertEqual(PhoneRunsToCheck.make(runs), .run(copy.healthUUID), "one question: the run itself")
 
         try phone.settleRunPair(match.pair, as: .same, nowMs: noon)
         runs = PhoneRuns(try phone.healthRunsRead())
+        XCTAssertNil(PhoneRunsToCheck.make(runs))
+        XCTAssertEqual(PhoneRunsToCheck.rows(runs, clock: utc), [])
         XCTAssertEqual(try rows().map(\.trailing), [.notCounted, .chevron])
         detail = try XCTUnwrap(PhoneRunDetail.make(copy.healthUUID, runs: runs, clock: utc))
         XCTAssertNil(detail.banner)
@@ -467,6 +470,30 @@ final class RunImportTests: XCTestCase {
         XCTAssertEqual(facts.count, "1")
         XCTAssertEqual(facts.notCounted, "2")
         XCTAssertEqual(facts.toCheck, "1")
+        XCTAssertEqual(PhoneRunsToCheck.make(runs), .run(c.healthUUID))
+    }
+
+    // Build 12 fix round 1, A: several questions open a list of only those runs, one row for each.
+    func testSeveralRunsToCheckOpenAListThatShrinksWithEachAnswer() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        let nextDay = mondayRun + 1_440 * minute
+        let a = sample(at: mondayRun)
+        let b = sample(from: "Runner", at: mondayRun + minute)
+        let c = sample(at: nextDay)
+        let d = sample(from: "Runner", at: nextDay + minute)
+        let alone = sample(at: nextDay + 120 * minute)
+        var runs = try phoneRuns(phone, [a, b, c, d, alone])
+        XCTAssertEqual(PhoneRunFacts.make(runs, clock: utc).toCheck, "2")
+        XCTAssertEqual(PhoneRunsToCheck.make(runs), .list)
+        let rows = PhoneRunsToCheck.rows(runs, clock: utc)
+        XCTAssertEqual(rows.map(\.runID), [d.healthUUID, b.healthUUID], "newest first, each question once")
+        XCTAssertEqual(rows.map(\.trailing), [.possibleDuplicate, .possibleDuplicate])
+
+        try phone.settleRunPair(RunPair(c.healthUUID, d.healthUUID), as: .separate, nowMs: noon)
+        runs = PhoneRuns(try phone.healthRunsRead())
+        XCTAssertEqual(PhoneRunsToCheck.rows(runs, clock: utc).map(\.runID), [b.healthUUID])
+        XCTAssertEqual(PhoneRunsToCheck.make(runs), .run(b.healthUUID))
     }
 
     func testHistoryMixesWorkoutsAndRunsAndFiltersThem() throws {

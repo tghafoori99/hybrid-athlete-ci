@@ -1531,6 +1531,9 @@ public final class WorkoutSessionController {
         finishWhenStarted = nil
         savesInFlight.remove(workoutID)
         finishWithoutSession(workoutID, saveFor(workoutID, nowMs: nowMs), nowMs: nowMs)
+        // F3-07b: a workout started meanwhile waited for this session. `workoutID` is finished, so the
+        // open one is another. After `failed` the phase is still ending, and `ended` checks again.
+        startOpenWorkout(nowMs: nowMs)
     }
 
     private struct ReadFailed: Error {}

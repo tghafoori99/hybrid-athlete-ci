@@ -135,4 +135,19 @@ final class PhoneDisplayTests: XCTestCase {
         XCTAssertEqual(DisplayText.exerciseName("db-bench-press"), "Dumbbell bench press")
         XCTAssertEqual(DisplayText.progression("SOMETHING_NEW"), "SOMETHING_NEW")
     }
+
+    // Build 12 fix round 1, B: the watch's summary has a short text of its own for each reason.
+    func testEachReasonHasAShortTextForTheWatch() {
+        let codes = [
+            "INCOMPLETE_SESSION", "REVIEW_MIXED_LOAD", "NO_REP_TARGET", "REP_RANGE_TOP_NOT_MET",
+            "CHECK_EFFORT_BEFORE_PROGRESSION", "HOLD_REVIEW_EFFORT", "REVIEW_CANDIDATE_INCREASE",
+        ]
+        let texts = codes.map { code -> String in DisplayText.shortProgression(code) }
+        XCTAssertEqual(texts, [
+            "Not all sets logged", "Mixed weights: check", "No rep target", "Keep the weight", "Check effort first",
+            "Near failure: hold", "Maybe more weight",
+        ])
+        XCTAssertTrue(texts.allSatisfy { text -> Bool in text.count <= 20 })
+        XCTAssertEqual(DisplayText.shortProgression("SOMETHING_NEW"), "SOMETHING_NEW")
+    }
 }

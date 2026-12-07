@@ -104,14 +104,15 @@ extension AppDatabase {
     }
 
     /// Why `request` would start nothing now, recorded as its answer; nil when it may start. With
-    /// `busy`, the screen cannot start one now, whatever the store says.
+    /// `busy`, the screen cannot start one now, whatever the store says: also for a version that is
+    /// not here yet, so closing an editor never starts a workout later.
     public func declineStartRequest(
         _ request: StartRequest, busy: Bool, nowMs: Int64 = WallClock.nowMs()
     ) throws -> StartRefusal? {
         try requireWatch()
         return try transaction("declineStartRequest") { db -> StartRefusal? in
             var refusal = try Self.startRefusal(db, request, nowMs: nowMs)
-            if refusal == nil, busy { refusal = StartRefusal.busy }
+            if busy, refusal == nil || refusal == .unknownWorkout { refusal = .busy }
             guard let refusal else { return nil }
             try Self.recordAnswer(db, request, refusal.rawValue, workoutID: nil, nowMs: nowMs)
             return refusal
@@ -184,7 +185,8 @@ extension AppDatabase {
     /// `Start on watch` or `Try again`: the request to send, stored before it is returned (B2). It
     /// continues the last wish if that was for the same workout, edited since or not, and no start
     /// for it has arrived, however long ago that was; otherwise it is a new wish, and the earlier
-    /// one has ended.
+    /// one has ended. A start this phone refused has arrived too: the watch would answer that wish
+    /// with nothing for good.
     public func makeStartRequest(plannedSessionID: UUID, nowMs: Int64 = WallClock.nowMs()) throws -> StartRequest {
         guard identity.role == .phone else { throw StoreError.invalid("only the phone asks for a start") }
         return try transaction("makeStartRequest") { db -> StartRequest in
@@ -194,7 +196,8 @@ extension AppDatabase {
             {
                 let wish = try uuid(last, "ask_id")
                 let sameWorkout = try Self.isSameWorkout(db, try uuid(last, "planned_session_id"), plannedSessionID)
-                if sameWorkout, try !Self.hasCommittedStart(db, askID: wish) { askID = wish }
+                let refused = try Self.hasRefusedStart(db, askID: wish)
+                if sameWorkout, !refused, try !Self.hasCommittedStart(db, askID: wish) { askID = wish }
             }
             let request = StartRequest(askID: askID, plannedSessionID: plannedSessionID, madeAtMs: nowMs)
             try db.execute(
@@ -206,6 +209,15 @@ extension AppDatabase {
                     request.requestID.uuidString, request.askID.uuidString, plannedSessionID.uuidString, nowMs,
                 ])
             return request
+        }
+    }
+
+    /// The phone's plan still holds this version, so a request for it may be sent. Before the phone
+    /// has a plan of its own, every workout it shows came from the watch.
+    public func mayAskToStart(_ plannedSessionID: UUID) throws -> Bool {
+        try dbQueue.read { db -> Bool in
+            guard let plan = try PlanPublishing.current(db) else { return true }
+            return plan.workouts.contains { item -> Bool in item.plan.session.id == plannedSessionID }
         }
     }
 
@@ -230,6 +242,17 @@ extension AppDatabase {
             db, sql: """
                 SELECT EXISTS (SELECT 1 FROM start_wish_request r JOIN operation_inbox i ON i.operation_id = r.request_id
                     WHERE r.ask_id = ? AND i.kind = 'startWorkout' AND i.disposition = 'applied')
+                """,
+            arguments: [askID.uuidString]) ?? false
+    }
+
+    /// This phone refused the watch's start for one of this wish's requests, for good: not one that
+    /// is missing or deferred.
+    private static func hasRefusedStart(_ db: Database, askID: UUID) throws -> Bool {
+        try Bool.fetchOne(
+            db, sql: """
+                SELECT EXISTS (SELECT 1 FROM start_wish_request r JOIN operation_inbox i ON i.operation_id = r.request_id
+                    WHERE r.ask_id = ? AND i.kind = 'startWorkout' AND i.disposition = 'refused')
                 """,
             arguments: [askID.uuidString]) ?? false
     }

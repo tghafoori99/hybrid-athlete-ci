@@ -538,6 +538,12 @@ final class PlanLinkTests: XCTestCase {
         pair.toPhone.deliverQueued()
         pair.toWatch.deliverQueued()
         XCTAssertTrue(try pair.watch.pendingOperations().isEmpty)
+        XCTAssertEqual(try pair.watch.blockedOperations().count, 0, "applied, not refused")
+        let received = try XCTUnwrap(try pair.phone.summary(workoutID: started.workoutID).exercises.first)
+        let sets = received.warmups + received.sets
+        XCTAssertEqual(sets.map(\.occurrenceID), [started.exercises[0].slots[0].occurrenceID])
+        XCTAssertEqual(sets.map(\.weightGrams), [28_000])
+        XCTAssertEqual(sets.map(\.reps), [8])
         XCTAssertNil(try pair.watch.watchPlan())
         XCTAssertEqual(pair.watchEvents.requests, [])
 
@@ -548,6 +554,7 @@ final class PlanLinkTests: XCTestCase {
         XCTAssertEqual(pair.watchEvents.requests, [request])
         pair.toWatch.failPublishing = false
         pair.phoneLink.flush()
+        XCTAssertEqual(pair.toWatch.statesBeforeRequest, [1, 2], "once it can, the plan goes before the request")
         pair.settle()
         XCTAssertEqual(try pair.watch.watchPlan()?.choices.map(\.name), ["Day 1"])
         XCTAssertEqual(try pair.waiting(), 0)

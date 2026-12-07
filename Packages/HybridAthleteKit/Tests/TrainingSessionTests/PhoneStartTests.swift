@@ -99,6 +99,52 @@ final class PhoneStartTests: XCTestCase {
         XCTAssertEqual(ask.phase, .ready, "Today shows the finished workout")
     }
 
+    // Build 12 fix round 1, 5: the number of the watch's start was already used, as on 7 December, so
+    // the phone refuses the record for good. It never says started, and the next tap is a new wish.
+    func testAStartThePhoneRefusedIsNotShownAsStartedAndTheNextTapCanStartAgain() throws {
+        let watch = try folder.open("watch", .watch)
+        let phone = try folder.open("phone", .phone)
+        let planned = try seeded(watch)
+        var ask = PhoneStartAsk()
+        let first = try XCTUnwrap(try ask.begin(plannedSessionID: planned, store: phone, wallMs: 100_000, monotonicMs: 0))
+        guard case .started(let workout) = try watch.answerStartRequest(first, nowMs: 101_000) else {
+            return XCTFail("the request was refused")
+        }
+        let start = try XCTUnwrap(try watch.pendingOperations().first).operation
+        let holder = WorkoutOperation(
+            operationID: UUID(), senderInstallationID: start.senderInstallationID, senderEpoch: start.senderEpoch,
+            sequence: start.sequence, writerGeneration: start.writerGeneration, workoutID: start.workoutID,
+            kind: .confirmSet, body: Data("x".utf8))
+        XCTAssertEqual(try phone.ingest(holder, nowMs: 102_000).disposition, .refused)
+        let receipt = try phone.ingest(start, nowMs: 103_000)
+        XCTAssertEqual(receipt.reason, .sequenceReused)
+        try watch.acknowledge(receipt, nowMs: 104_000)
+
+        XCTAssertFalse(try ask.settle(with: phone))
+        XCTAssertEqual(ask.phase, .asking)
+        XCTAssertTrue(ask.checkAnswer(monotonicMs: 10_000))
+        XCTAssertFalse(try ask.settle(with: phone))
+        XCTAssertEqual(ask.phase, .noAnswer, "as any request without an answer")
+
+        // While that workout is open a new wish changes nothing on the watch (B3).
+        let second = try XCTUnwrap(try ask.begin(plannedSessionID: planned, store: phone, wallMs: 111_000, monotonicMs: 11_000))
+        XCTAssertEqual(second.askID, second.requestID, "a new wish")
+        XCTAssertEqual(try watch.answerStartRequest(second, nowMs: 112_000), .refused(.workoutOpen))
+        _ = try watch.finishWorkout(token: UUID(), workoutID: workout.workoutID, nowMs: 113_000)
+        try sync(watch, phone)
+        XCTAssertFalse(try ask.settle(with: phone))
+        XCTAssertTrue(ask.checkAnswer(monotonicMs: 21_000))
+
+        let third = try XCTUnwrap(try ask.begin(plannedSessionID: planned, store: phone, wallMs: 122_000, monotonicMs: 22_000))
+        XCTAssertEqual(third.askID, second.askID, "no start record for this wish yet, so it goes on")
+        guard case .started = try watch.answerStartRequest(third, nowMs: 123_000) else {
+            return XCTFail("the new wish was refused")
+        }
+        try sync(watch, phone)
+        XCTAssertTrue(try ask.settle(with: phone))
+        XCTAssertEqual(ask.phase, .started)
+    }
+
     /// The phone app asks at 100 s and is gone: its store is closed with the request in it.
     private func askThenQuit(_ planned: UUID) throws -> StartRequest {
         let phone = try folder.open("phone", .phone)
@@ -419,6 +465,98 @@ final class PhoneStartTests: XCTestCase {
         XCTAssertEqual(rig.controller.status.phase, .running(workoutID, handle))
         XCTAssertEqual(rig.driver.starts.count, 1)
         XCTAssertEqual(rig.driver.mostLive, 1)
+    }
+
+    private enum StartEnd: CaseIterable {
+        case startFailed, takenOver, ended
+    }
+
+    private func report(_ end: StartEnd, _ handle: SessionHandle, on rig: SessionRig, nowMs: Int64) {
+        let error = SessionError(domain: "com.apple.healthkit", code: 3, message: "No session.", isAnotherWorkout: false)
+        switch end {
+        case .startFailed, .takenOver:
+            rig.driver.drop(handle)
+            rig.controller.handle(.startFailed(handle, end == .takenOver ? another : error), nowMs: nowMs)
+        case .ended:
+            rig.ended(handle, nowMs: nowMs)
+        }
+    }
+
+    /// The first workout is finished while its session still starts, and the next one is started.
+    private func finishedWhileStarting(
+        thenFromPhone fromPhone: Bool
+    ) throws -> (rig: SessionRig, first: UUID, handle: SessionHandle, second: UUID) {
+        let rig = try SessionRig()
+        let first = try rig.start()
+        let handle = try XCTUnwrap(rig.driver.starts.first?.handle)
+        try rig.finish(nowMs: 5_000)
+        let second: UUID
+        if fromPhone {
+            second = try phoneStart(rig, nowMs: 10_000).workoutID
+        } else {
+            rig.session.closeSummary(nowMs: 9_000)
+            second = try rig.start(nowMs: 10_000)
+        }
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(rig.driver.starts.count, 1, "one session at a time")
+        return (rig, first, handle, second)
+    }
+
+    // Build 12 fix round 1, 1: the first workout's session never ran. The open one gets its own.
+    func testAWorkoutStartedWhileTheLastSessionStillStartsGetsItsSessionWhenThatOneNeverRuns() throws {
+        for fromPhone in [false, true] {
+            for end in StartEnd.allCases {
+                let name = "\(end), from the phone: \(fromPhone)"
+                let (rig, first, handle, second) = try finishedWhileStarting(thenFromPhone: fromPhone)
+                report(end, handle, on: rig, nowMs: 11_000)
+                XCTAssertEqual(rig.driver.starts.map(\.identity.workoutID), [first, second], name)
+                XCTAssertEqual(sessionLog(rig).last, "2 start (recheck)", name)
+                XCTAssertTrue(rig.driver.saves.isEmpty, "the first one had no session to save: \(name)")
+                let next = try XCTUnwrap(rig.driver.starts.last?.handle)
+                rig.controller.handle(.started(next), nowMs: 12_000)
+                XCTAssertEqual(rig.controller.status.phase, .running(second, next), name)
+                try rig.finish(nowMs: 20_000)
+                rig.saved(second, next, nowMs: 21_000)
+                XCTAssertEqual(rig.driver.saves.map(\.identity.workoutID), [second], name)
+                XCTAssertEqual(rig.driver.starts.count, 2, name)
+                XCTAssertEqual(rig.driver.mostLive, 1, name)
+            }
+        }
+    }
+
+    func testAWorkoutStartedWhileTheLastSessionStillStartsGetsItsSessionAfterThatOnesSave() throws {
+        for fromPhone in [false, true] {
+            let (rig, first, handle, second) = try finishedWhileStarting(thenFromPhone: fromPhone)
+            rig.controller.handle(.started(handle), nowMs: 11_000)
+            XCTAssertEqual(rig.controller.status.phase, .ending(first, handle), "its finish waited")
+            XCTAssertEqual(rig.driver.starts.count, 1)
+            rig.saved(first, handle, nowMs: 12_000)
+            XCTAssertEqual(rig.driver.starts.map(\.identity.workoutID), [first, second])
+            XCTAssertEqual(rig.driver.saves.map(\.identity.workoutID), [first])
+            XCTAssertEqual(rig.driver.mostLive, 1)
+        }
+    }
+
+    func testASessionThatNeverRanStartsNothingBehindTheWatchFaceAndNeverItsOwnWorkoutAgain() throws {
+        for end in StartEnd.allCases {
+            let (rig, first, handle, second) = try finishedWhileStarting(thenFromPhone: true)
+            rig.controller.isFrontmost = false
+            report(end, handle, on: rig, nowMs: 11_000)
+            XCTAssertEqual(rig.driver.starts.count, 1, "\(end)")
+            rig.controller.isFrontmost = true
+            XCTAssertTrue(rig.controller.resume(second, nowMs: 12_000), "\(end)")
+            XCTAssertEqual(rig.driver.starts.map(\.identity.workoutID), [first, second], "\(end)")
+
+            // Finished or still open, a workout whose session did not run starts none by itself.
+            for isFinished in [true, false] {
+                let alone = try SessionRig()
+                try alone.start()
+                let only = try XCTUnwrap(alone.driver.starts.first?.handle)
+                if isFinished { try alone.finish(nowMs: 5_000) }
+                report(end, only, on: alone, nowMs: 6_000)
+                XCTAssertEqual(alone.driver.starts.count, 1, "\(end), finished: \(isFinished)")
+            }
+        }
     }
 
     func testTheHealthAnswerAfterAPhoneStartKeepsItsReason() throws {

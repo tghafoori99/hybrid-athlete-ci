@@ -639,7 +639,7 @@ extension WatchScreen {
             facts += " · " + (item.volumeGramReps.map(DisplayText.volume) ?? "no volume for this load")
             return SummaryRow(
                 exerciseID: item.performedExerciseID, name: item.name, sets: text, facts: facts,
-                progression: item.progression.map(DisplayText.progression))
+                progression: item.progression.map(DisplayText.shortProgression))
         }
     }
 
