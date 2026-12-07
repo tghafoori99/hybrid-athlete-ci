@@ -67,10 +67,20 @@ extension AppDatabase {
     public func approveBlock(
         _ draft: BlockDraft, timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs()
     ) throws -> Bool {
+        try approveDraft(draft, now: { (ms: nowMs, timeZone: timeZone) })
+    }
+
+    /// `now` is read inside the transaction. F5-02: `shown` is the suggestion that `draft` belongs to.
+    func approveDraft(
+        _ draft: BlockDraft, as shown: BlockSuggestion? = nil, now: () -> (ms: Int64, timeZone: TimeZone)
+    ) throws -> Bool {
         let words = try draft.plan.checkedWords()
-        let today = TrainingDay(nowMs, timeZone: timeZone)
+        var nowMs: Int64 = 0
         var isStored = false
         try editPlan("approveBlock", nowMs: nowMs) { db -> Void in
+            let time = now()
+            nowMs = time.ms
+            let today = TrainingDay(time.ms, timeZone: time.timeZone)
             let blocks = try BlockRecords.blocks(db)
             for block in blocks {
                 guard let stored = block.versions.first(where: { item -> Bool in item.id == draft.versionID }) else { continue }
@@ -79,6 +89,7 @@ extension AppDatabase {
                 }
                 return
             }
+            if let shown { try SuggestionRecords.requireSame(db, shown, nowMs: time.ms, timeZone: time.timeZone) }
             try BlockRecords.checkPlace(draft, among: blocks, today: today)
             try BlockRecords.checkFirstDay(draft, among: blocks)
             try BlockRecords.addWorkouts(db, draft)
@@ -89,6 +100,7 @@ extension AppDatabase {
                 draft.plan, from: draft.effectiveDay, seconds: { id -> Int64? in estimates[id] })
             if let problem = problems.first { throw problem }
             try BlockRecords.insert(db, draft, words: words, nowMs: nowMs)
+            if let shown { try SuggestionRecords.insert(db, shown, versionID: draft.versionID, nowMs: nowMs) }
             isStored = true
         }
         return isStored
@@ -121,15 +133,9 @@ extension AppDatabase {
         return try dbQueue.read { db -> BlockStoreRead in
             let lastEnded = try Int64.fetchOne(db, sql: "SELECT MAX(last_day) FROM training_block_end")
             let lastEndedDay = lastEnded.map { day -> TrainingDay in TrainingDay(number: day) }
-            let activeID = try String.fetchOne(
-                db, sql: """
-                    SELECT b.block_id FROM training_block b
-                    WHERE b.start_day + 7 * b.weeks > ?
-                      AND NOT EXISTS (SELECT 1 FROM training_block_end e WHERE e.block_id = b.block_id)
-                    ORDER BY b.start_day LIMIT 1
-                    """,
-                arguments: [today.number])
-            guard let activeID, let block = try BlockRecords.blocks(db, only: activeID).first else {
+            guard let activeID = try BlockRecords.activeID(db, on: today),
+                  let block = try BlockRecords.blocks(db, only: activeID).first
+            else {
                 return BlockStoreRead(block: nil, lastEndedDay: lastEndedDay, records: [], startable: [:])
             }
             var startable: [UUID: UUID] = [:]
@@ -170,6 +176,18 @@ enum BlockRecords {
     typealias Words = (name: String, goal: String?)
 
     // MARK: Reading
+
+    /// The block that was not ended and is not over. Reads only dates and ends.
+    static func activeID(_ db: Database, on today: TrainingDay) throws -> String? {
+        try String.fetchOne(
+            db, sql: """
+                SELECT b.block_id FROM training_block b
+                WHERE b.start_day + 7 * b.weeks > ?
+                  AND NOT EXISTS (SELECT 1 FROM training_block_end e WHERE e.block_id = b.block_id)
+                ORDER BY b.start_day LIMIT 1
+                """,
+            arguments: [today.number])
+    }
 
     /// Earliest start first, ended ones included; or one of them.
     static func blocks(_ db: Database, only blockID: String? = nil) throws -> [TrainingBlock] {
@@ -354,7 +372,7 @@ enum BlockRecords {
             db, sql: "SELECT EXISTS (SELECT 1 FROM library_workout WHERE id = ?)", arguments: [workoutID.uuidString]) ?? false
     }
 
-    private static func makeVersion(_ draft: BlockDraft, words: Words, approvedAtMs: Int64) -> BlockVersion {
+    static func makeVersion(_ draft: BlockDraft, words: Words, approvedAtMs: Int64) -> BlockVersion {
         let first = draft.effectiveDay.days(since: draft.plan.startDay)
         return BlockVersion(
             id: draft.versionID, number: draft.basedOn + 1, effectiveDay: draft.effectiveDay, name: words.name,

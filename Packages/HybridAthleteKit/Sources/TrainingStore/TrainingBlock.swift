@@ -231,7 +231,7 @@ public struct TrainingBlock: Equatable, Sendable {
     public var endDay: TrainingDay { startDay.adding(7 * weekCount) }
 
     /// The last day that counts: its planned end, or the day it was ended.
-    var lastDay: TrainingDay { end?.lastDay ?? endDay.adding(-1) }
+    public var lastDay: TrainingDay { end?.lastDay ?? endDay.adding(-1) }
 
     /// Approved, not ended, and not over. It may still have to begin.
     public func isActive(on today: TrainingDay) -> Bool { end == nil && today < endDay }
@@ -303,4 +303,6 @@ public enum BlockProblem: Error, Hashable, Sendable {
     case changesEarlierDays
     case anotherBlockIsActive
     case overlapsEndedBlock
+    /// F5-02: what a suggestion was made from is no longer so (A2).
+    case factsChanged
 }

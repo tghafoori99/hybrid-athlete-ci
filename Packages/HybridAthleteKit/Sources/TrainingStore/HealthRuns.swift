@@ -188,7 +188,7 @@ extension AppDatabase {
 
     /// One answer from Health, in one transaction: its runs, its deletions and its anchor (R2).
     ///
-    /// The anchor moves only with rows: when the answer held a run, or a deletion of a stored run.
+    /// The anchor moves only with rows: when the answer held a run, or a deletion of a stored run or of its plan link.
     /// A phone that may not read gets an empty answer with a newer anchor; storing that anchor would
     /// skip every run saved until access is switched on.
     @discardableResult
@@ -205,11 +205,15 @@ extension AppDatabase {
                 try Self.upsertHealthRun(db, run, nowMs: nowMs)
             }
             var removed = 0
+            var removedLinks = 0
             for healthUUID in page.deleted {
                 try db.execute(sql: "DELETE FROM health_run WHERE health_uuid = ?", arguments: [healthUUID.uuidString])
                 removed += db.changesCount
+                // F5-02: its plan goes too. Otherwise a restore would wait for a run that is gone.
+                try db.execute(sql: "DELETE FROM health_run_plan WHERE health_uuid = ?", arguments: [healthUUID.uuidString])
+                removedLinks += db.changesCount
             }
-            if !runs.isEmpty || removed > 0 {
+            if !runs.isEmpty || removed > 0 || removedLinks > 0 {
                 try db.execute(sql: "UPDATE health_run_import SET anchor = ? WHERE id = 1", arguments: [page.anchor])
                 guard db.changesCount == 1 else { throw StoreError.corruptRecord("health_run_import") }
             }

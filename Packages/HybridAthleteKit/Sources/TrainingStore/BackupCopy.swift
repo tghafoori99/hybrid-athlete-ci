@@ -48,7 +48,10 @@ enum BackupTables {
         "health_run_decision", "bjj_session", "bjj_session_revision", "session_effort",
         "training_block", "training_block_end", "training_block_version", "training_block_gym_limit",
         "training_block_week", "training_block_session", "planned_run_setting",
+        // F5-02: the owner's own marks and answers. No value from Health: the minutes in an answer are planned ones.
+        "block_day_mark", "block_suggestion_answer",
         "workout_change", "swapped_exercise",
+        "block_review_line", "block_review_answer",
         // The watch's own; empty on the phone.
         "rest_extension", "watch_setting", "confirm_rest", "health_workout", "phone_support", "start_request",
         "heard_phone", "received_plan", "received_plan_workout", "phone_in_use", "received_alternatives",
@@ -67,9 +70,14 @@ extension AppDatabase {
 
     /// Removes from a copy what came from Health. The deleted bytes are still in the copy's freed pages, so
     /// the copy must be copied once more (`copy`) before it goes into a file.
+    ///
+    /// F5-02: the link of a run that this phone no longer has goes first. After a restore it would be waited for, and
+    /// it was deleted in Health. An empty link already waits for its run, so it stays.
     static func removeHealthValues(_ db: Database) throws {
         try withoutTriggers(db, of: ["session_figures", "operation_inbox"]) {
             try db.execute(sql: """
+                DELETE FROM health_run_plan
+                    WHERE plan_id <> '' AND health_uuid NOT IN (SELECT health_uuid FROM health_run);
                 DELETE FROM health_run;
                 UPDATE health_run_import SET connected_at_ms = NULL, anchor = NULL, last_import_at_ms = NULL;
                 DELETE FROM session_figures;

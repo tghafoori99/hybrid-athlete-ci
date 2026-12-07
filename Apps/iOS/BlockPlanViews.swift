@@ -15,6 +15,7 @@ struct BlockSheetHost: ViewModifier {
                 switch sheet {
                 case .setup(let setup): BlockSetupView(blocks: blocks, form: setup)
                 case .edit(let editor): BlockReviewView(blocks: blocks, editor: editor, back: nil)
+                case .suggestion(let shown): SuggestionReviewView(blocks: blocks, shown: shown)
                 }
             }
             // A swipe does not throw a draft away; Cancel does.
@@ -48,6 +49,7 @@ struct BlockSetupView: View {
     private var questions: some View {
         NavigationStack {
             List {
+                TryNextReminder()
                 blockSection
                 gymSection
                 runSection

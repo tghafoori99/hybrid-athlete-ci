@@ -269,28 +269,31 @@ extension AppDatabase {
 
     /// Every session that is not deleted, newest start first. Read-only and one read transaction.
     public func bjjSessions() throws -> [BJJSession] {
-        try dbQueue.read { db -> [BJJSession] in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT r.* FROM bjj_session_revision r JOIN bjj_session s ON s.session_id = r.session_id
-                WHERE s.deleted_at_ms IS NULL ORDER BY r.session_id, r.revision
-                """)
-            var sessions: [BJJSession] = []
-            for row in rows {
-                let sessionID = try uuid(row, "session_id")
-                let saved = try Self.bjjRevision(row)
-                if let last = sessions.last, last.sessionID == sessionID {
-                    sessions[sessions.count - 1] = BJJSession(
-                        sessionID: sessionID, current: saved, earlier: last.earlier + [last.current])
-                } else {
-                    sessions.append(BJJSession(sessionID: sessionID, current: saved, earlier: []))
-                }
+        try dbQueue.read { db -> [BJJSession] in try Self.bjjSessions(db) }
+    }
+
+    /// The same inside a transaction (F5-05).
+    static func bjjSessions(_ db: Database) throws -> [BJJSession] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT r.* FROM bjj_session_revision r JOIN bjj_session s ON s.session_id = r.session_id
+            WHERE s.deleted_at_ms IS NULL ORDER BY r.session_id, r.revision
+            """)
+        var sessions: [BJJSession] = []
+        for row in rows {
+            let sessionID = try uuid(row, "session_id")
+            let saved = try Self.bjjRevision(row)
+            if let last = sessions.last, last.sessionID == sessionID {
+                sessions[sessions.count - 1] = BJJSession(
+                    sessionID: sessionID, current: saved, earlier: last.earlier + [last.current])
+            } else {
+                sessions.append(BJJSession(sessionID: sessionID, current: saved, earlier: []))
             }
-            return sessions.sorted { first, second -> Bool in
-                if first.entry.startedAtMs != second.entry.startedAtMs {
-                    return first.entry.startedAtMs > second.entry.startedAtMs
-                }
-                return first.sessionID.uuidString < second.sessionID.uuidString
+        }
+        return sessions.sorted { first, second -> Bool in
+            if first.entry.startedAtMs != second.entry.startedAtMs {
+                return first.entry.startedAtMs > second.entry.startedAtMs
             }
+            return first.sessionID.uuidString < second.sessionID.uuidString
         }
     }
 }

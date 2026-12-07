@@ -131,7 +131,7 @@ extension AppDatabase {
         try dbQueue.read { db -> SessionEfforts in try Self.sessionEfforts(db) }
     }
 
-    private static func sessionEfforts(_ db: Database) throws -> SessionEfforts {
+    static func sessionEfforts(_ db: Database) throws -> SessionEfforts {
         var efforts = SessionEfforts()
         let rows = try Row.fetchAll(
             db, sql: "SELECT answer, sport, session_id, rated_id, effort FROM session_effort ORDER BY answer")
