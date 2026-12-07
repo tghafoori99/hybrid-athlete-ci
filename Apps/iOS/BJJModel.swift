@@ -40,7 +40,5 @@ final class BJJModel: ObservableObject {
     func refresh() {
         let next = try? store?.bjjSessions()
         if next != sessions { sessions = next }
-        // F5-01: a session can fulfil a planned one.
-        BlockModel.shared.reload()
     }
 }

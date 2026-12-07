@@ -52,7 +52,7 @@ public struct PhoneSupport: Codable, Equatable, Sendable {
     /// Raw `OperationKind` values. One this build does not know is stored and means nothing here.
     public let kinds: [String]
 
-    public init(senderInstallationID: UUID, kinds: [String] = [OperationKind.sessionFigures.rawValue]) {
+    public init(senderInstallationID: UUID, kinds: [String] = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue]) {
         self.senderInstallationID = senderInstallationID
         self.kinds = kinds
     }
@@ -99,6 +99,11 @@ extension AppDatabase {
                             advertised_at_ms = excluded.advertised_at_ms
                         """,
                     arguments: [kind, support.senderInstallationID.uuidString, nowMs])
+            }
+            // F3-03: changes it now takes are in the outbox already; the caller offers them too.
+            if try Self.changesWait(db) {
+                try Self.releaseSessionFigures(db, me, nowMs: nowMs)
+                return true
             }
             return try Self.releaseSessionFigures(db, me, nowMs: nowMs) > 0
         }

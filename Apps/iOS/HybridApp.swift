@@ -34,8 +34,6 @@ struct HybridApp: App {
             if phase == .active { BJJModel.shared.refresh() }
             // F4-04: the same for the effort of workouts and runs.
             if phase == .active { EffortModel.shared.refresh() }
-            // F5-01: and for the training block.
-            if phase == .active { BlockModel.shared.reload() }
         }
     }
 }
@@ -66,7 +64,6 @@ struct PhoneRootView: View {
             }
         }
         .modifier(BJJSheetHost(model: BJJModel.shared))
-        .modifier(BlockSheetHost(blocks: BlockModel.shared))
         // A new day, or the clock or time zone changed.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.refreshTime()

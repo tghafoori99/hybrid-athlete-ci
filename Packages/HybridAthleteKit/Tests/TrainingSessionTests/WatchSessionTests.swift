@@ -10,7 +10,8 @@ final class WatchSessionTests: XCTestCase {
         switch command.action {
         case .start(_, let token, _), .log(let token, _, _), .correct(let token, _, _, _), .remove(let token, _, _),
              .finish(let token, _), .addSet(let token, _, _), .extendRest(let token, _, _, _),
-             .addAndLog(_, let token, _, _, _), .effort(let token, _, _, _), .startPlanned(let token, _):
+             .addAndLog(_, let token, _, _, _), .effort(let token, _, _, _), .startPlanned(let token, _),
+             .change(let token, _, _, _):
             return token
         case .startRequested(let request):
             return request.requestID
@@ -426,7 +427,8 @@ final class WatchSessionTests: XCTestCase {
         try startWorkout(session, store, nowMs: 6_000)
         XCTAssertNotEqual(session.screen.workoutID, workoutID)
         XCTAssertEqual(session.screen.loggedSets, [])
-        XCTAssertEqual(session.screen.current?.entry.source, .planSuggestion)
+        // F3-03: the second time starts from the first, not from the plan.
+        XCTAssertEqual(session.screen.current?.entry.source, .lastTime)
     }
 
     // MARK: Fix round, 2 December

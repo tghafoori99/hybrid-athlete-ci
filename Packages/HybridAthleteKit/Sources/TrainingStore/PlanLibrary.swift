@@ -84,6 +84,7 @@ extension AppDatabase {
     public func saveGym(id: UUID, name: String) throws {
         try requirePhone()
         let checked = try PlanInput.name(name)
+        let me = identity
         try transaction("saveGym") { db -> Void in
             try db.execute(
                 sql: """
@@ -91,21 +92,25 @@ extension AppDatabase {
                     ON CONFLICT (id) DO UPDATE SET name = excluded.name
                     """,
                 arguments: [id.uuidString, checked])
+            try PlanPublishing.publish(db, me, nowMs: WallClock.nowMs())
         }
     }
 
     /// Removes the gym and what was confirmed there. No workout refers to a gym.
     public func deleteGym(id: UUID) throws {
         try requirePhone()
+        let me = identity
         try transaction("deleteGym") { db -> Void in
             try db.execute(sql: "DELETE FROM gym_exercise WHERE gym_id = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM gym WHERE id = ?", arguments: [id.uuidString])
+            try PlanPublishing.publish(db, me, nowMs: WallClock.nowMs())
         }
     }
 
     /// Records that the owner confirmed the exercise at the gym on that date, or nil: not checked.
     public func setConfirmed(gymID: UUID, exerciseID: String, atMs: Int64?) throws {
         try requirePhone()
+        let me = identity
         try transaction("setConfirmed") { db -> Void in
             let known = try Bool.fetchOne(
                 db, sql: """
@@ -126,6 +131,8 @@ extension AppDatabase {
                     sql: "DELETE FROM gym_exercise WHERE gym_id = ? AND exercise_id = ?",
                     arguments: [gymID.uuidString, exerciseID])
             }
+            // F3-03: what is confirmed orders the watch's alternatives.
+            try PlanPublishing.publish(db, me, nowMs: WallClock.nowMs())
         }
     }
 

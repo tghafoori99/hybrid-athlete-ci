@@ -127,6 +127,8 @@ extension LinkEngine {
     /// The session is active: reads the last state received, publishes this device's state again,
     /// and offers everything pending.
     public func activated() {
+        // F3-03: without them the plan still goes; the next connection tries again.
+        try? store.addAlternativesToPlan()
         renewSupport()
         planState.connected(readingLast: true)
         flush()
