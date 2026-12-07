@@ -46,6 +46,9 @@ public enum LinkEvent: Equatable, Sendable {
     case startRequested(StartRequest)
     /// F3-07b, the phone: the watch's Health access was stored.
     case healthAccessReported
+    /// F3-05, the phone: it introduced its restored store, and does so again after a wait
+    /// (`LinkEngine.msUntilIntroduction`).
+    case introduced
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -82,6 +85,9 @@ public final class LinkEngine: @unchecked Sendable {
     /// F3-07b, the phone: it told the watch what it takes, since the last activation, reconnection or
     /// finish.
     private var supportSent = false
+    /// F3-05, the phone: when it last introduced its restored store, and how long it then waits before it
+    /// does so again. Nil while there is nothing to introduce.
+    private var introduction: (sentMs: Int64, waitMs: Int64)?
     /// F3-07b, the watch: its Health access as last reported in this process, and whether the
     /// report was handed to the transport's queue.
     private var healthReport: (report: HealthAccessReport, queued: Bool)?
@@ -90,6 +96,9 @@ public final class LinkEngine: @unchecked Sendable {
     /// again on the queued path, once per period. Measured on the monotonic clock, so a wall clock
     /// set back cannot make the wait longer.
     public static let replyTimeoutMs: Int64 = 30_000
+
+    /// F3-05: the first wait before a restored store is introduced again. Each later one is twice as long.
+    static let introductionWaitMs: Int64 = 30_000
 
     /// `nowMs` is the wall clock written to the store. `monotonicMs` only measures the wait for an
     /// immediate answer; it must never go backwards.
@@ -125,6 +134,7 @@ public final class LinkEngine: @unchecked Sendable {
         offerStartRequest()
         offerHealthReport()
         offerSupport()
+        repeatHoldings()
         let pending: [ProbePing]
         let operations: [OutboxEntry]
         do {
@@ -231,9 +241,59 @@ public final class LinkEngine: @unchecked Sendable {
         supportSent = true
         lock.unlock()
         guard !sent else { return }
-        let support = PhoneSupport(senderInstallationID: store.identity.installationID)
-        guard let payload = try? LinkWire.encode(.phoneSupport(support)) else { return }
+        guard let support = try? store.phoneSupport(), let payload = try? LinkWire.encode(.phoneSupport(support)) else {
+            renewSupport()
+            return
+        }
         deliver(payload)
+        offerHoldings()
+    }
+
+    /// F3-05: a phone whose store was restored says so as often as it says what it takes, so a watch
+    /// that is updated later hears it at the next connection.
+    private func offerHoldings() { introduce(thenWaitMs: Self.introductionWaitMs) }
+
+    /// The introduction can be lost, and until it arrives the watch counts none of this phone's receipts. So
+    /// it goes again with an operation that arrives, and at a flush, once the wait is over. While the app is in
+    /// front, the retry driver flushes then: the watch may have nothing it offers to this phone. Nothing confirms
+    /// it, and a watch on build 11 or 12 never could; the wait therefore doubles each time: after one
+    /// connection at most 6 more in the first hour and 11 in the first day.
+    private func repeatHoldings() {
+        let askedMs = monotonicMs()
+        lock.lock()
+        let last = introduction
+        let isDue = last.map { last -> Bool in askedMs - last.sentMs >= last.waitMs } ?? false
+        // Taken here, so that two threads do not both send it. If the store cannot be read now, the next one is
+        // still due after the wait.
+        if isDue, let last { introduction = (sentMs: askedMs, waitMs: last.waitMs * 2) }
+        lock.unlock()
+        if isDue, let last { introduce(thenWaitMs: last.waitMs * 2) }
+    }
+
+    private func introduce(thenWaitMs waitMs: Int64) {
+        do {
+            guard let holdings = try store.phoneHoldings() else { return }
+            let payload = try LinkWire.encode(.phoneHoldings(holdings))
+            let sentMs = monotonicMs()
+            lock.lock()
+            introduction = (sentMs: sentMs, waitMs: waitMs)
+            lock.unlock()
+            deliver(payload)
+            onEvent(.introduced)
+        } catch {
+            renewSupport()
+            onEvent(.refused(Self.describe(error)))
+        }
+    }
+
+    /// How long until the next introduction is due; 0 when it is. Nil on the watch, on a phone whose store was
+    /// never restored, and while nothing can be sent: a new activation introduces it anew.
+    public func msUntilIntroduction() -> Int64? {
+        guard transport.isActivated else { return nil }
+        let askedMs = monotonicMs()
+        lock.lock()
+        defer { lock.unlock() }
+        return introduction.map { last -> Int64 in max(0, last.sentMs + last.waitMs - askedMs) }
     }
 
     /// The watch tells the phone its Health access: once per process and on every change. Always
@@ -377,6 +437,7 @@ public final class LinkEngine: @unchecked Sendable {
                     renewSupport()
                     offerSupport()
                 }
+                repeatHoldings()
                 onEvent(.ingestedOperation(receipt.disposition))
                 return receiptPayload
             case .operationReceipt(let receipt):
@@ -400,6 +461,13 @@ public final class LinkEngine: @unchecked Sendable {
             case .phoneSupport(let support):
                 // Figures that waited for this phone have their operations now.
                 if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
+                return nil
+            case .phoneHoldings(let holdings):
+                if try store.adoptPhone(holdings) {
+                    // The restored phone's plan may have arrived, and been refused, before this.
+                    planState.connected(readingLast: true)
+                    flush()
+                }
                 return nil
             }
         } catch {

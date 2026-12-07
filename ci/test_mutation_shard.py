@@ -42,8 +42,8 @@ class ShardPartition(unittest.TestCase):
         self.assertNotIn("V38", ids)
         self.assertIn("X17", ids)
 
-    def test_shards_partition_the_kit_set_for_n_1_to_28(self):
-        for n in range(1, 29):
+    def test_shards_partition_the_kit_set_for_n_1_to_40(self):
+        for n in range(1, 41):
             with self.subTest(n=n):
                 shards = [mc.shard(KIT, i, n) for i in range(1, n + 1)]
                 runs = Counter(m[0] for s in shards for m in s)

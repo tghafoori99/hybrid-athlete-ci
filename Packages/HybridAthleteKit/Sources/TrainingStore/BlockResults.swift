@@ -14,6 +14,9 @@ import Foundation
 //    A record that was extra stays extra. One that fulfilled a session the change replaces is free again: it
 //    can fulfil a session of the change, and otherwise it is extra.
 // 4. What is left over is extra work, never a fault. A session that was missed stays on its day.
+// 5. F4-05: if Apple links a run to the plan of one of the sessions it can fulfil by the rules above, that session
+//    goes before the nearest day. The link makes no run fit a session: any other link is ignored. An approval or
+//    an end is settled with the links stored before it.
 
 public enum BlockSessionState: Equatable, Sendable {
     case done
@@ -32,6 +35,8 @@ public struct BlockSessionResult: Equatable, Sendable {
     public let record: BlockRecord?
     /// The day of `record`, which can be another day of the week.
     public let recordDay: TrainingDay?
+    /// F4-05: its plan in the Workout app. Only for a run.
+    public let planID: UUID?
 }
 
 public struct BlockDayResult: Equatable, Sendable {
@@ -46,6 +51,8 @@ public enum BlockResults {
     private struct Slot {
         let day: TrainingDay
         let session: BlockSession
+        /// F4-05. Only for a run.
+        let planID: UUID?
         /// The index of the record that fulfils it.
         var record: Int?
         /// Only a record that started after this can still fulfil it (rule 3).
@@ -57,9 +64,12 @@ public enum BlockResults {
         let isOptional: Int
         let slot: Int
         let record: Int
+        /// 0 when Apple links the record to the slot, otherwise 1 (rule 5).
+        let link: Int
 
         static func precedes(_ one: Pair, _ other: Pair) -> Bool {
-            (one.days, one.isOptional, one.slot, one.record) < (other.days, other.isOptional, other.slot, other.record)
+            (one.link, one.days, one.isOptional, one.slot, one.record)
+                < (other.link, other.days, other.isOptional, other.slot, other.record)
         }
     }
 
@@ -79,24 +89,36 @@ public enum BlockResults {
 
         var slots: [Slot] = []
         var extra = Set<Int>()
-        func change(from firstDay: TrainingDay, atMs: Int64, to days: [[BlockSession]]) {
+        /// The approvals so far.
+        var changes = 0
+        func change(from firstDay: TrainingDay, atMs: Int64, to days: [[BlockSession]], versionID: UUID?) {
             // Before the first approval there was no block, so nothing was extra.
             if !slots.isEmpty {
-                match(&slots, ordered, recordDays, untilMs: atMs, except: extra)
+                match(&slots, ordered, recordDays, untilMs: atMs, changes: changes, except: extra)
                 let used = Set(slots.compactMap { slot -> Int? in slot.record })
                 for index in ordered.indices where ordered[index].startedAtMs <= atMs && !used.contains(index) {
                     extra.insert(index)
                 }
             }
+            changes += 1
             slots.removeAll { slot -> Bool in slot.day >= firstDay }
             for index in slots.indices { slots[index].afterMs = max(slots[index].afterMs, atMs) }
             for (offset, sessions) in days.enumerated() {
-                for session in sessions { slots.append(Slot(day: firstDay.adding(offset), session: session)) }
+                let day = firstDay.adding(offset)
+                for (place, session) in sessions.enumerated() {
+                    var planID: UUID?
+                    if let versionID, session.activity.sport == .running {
+                        planID = PlannedRun.planID(versionID: versionID, day: day, place: place)
+                    }
+                    slots.append(Slot(day: day, session: session, planID: planID))
+                }
             }
         }
-        for version in block.versions { change(from: version.effectiveDay, atMs: version.approvedAtMs, to: version.days) }
-        if let end = block.end { change(from: end.lastDay.adding(1), atMs: end.endedAtMs, to: []) }
-        match(&slots, ordered, recordDays, untilMs: .max, except: extra)
+        for version in block.versions {
+            change(from: version.effectiveDay, atMs: version.approvedAtMs, to: version.days, versionID: version.id)
+        }
+        if let end = block.end { change(from: end.lastDay.adding(1), atMs: end.endedAtMs, to: [], versionID: nil) }
+        match(&slots, ordered, recordDays, untilMs: .max, changes: .max, except: extra)
 
         let used = Set(slots.compactMap { slot -> Int? in slot.record })
         return (0..<(7 * block.weekCount)).map { offset -> BlockDayResult in
@@ -105,7 +127,7 @@ public enum BlockResults {
                 BlockSessionResult(
                     session: slot.session, state: state(slot, today: today),
                     record: slot.record.map { index -> BlockRecord in ordered[index] },
-                    recordDay: slot.record.map { index -> TrainingDay in recordDays[index] })
+                    recordDay: slot.record.map { index -> TrainingDay in recordDays[index] }, planID: slot.planID)
             }
             let extras = ordered.indices.filter { index -> Bool in recordDays[index] == day && !used.contains(index) }
             return BlockDayResult(day: day, sessions: sessions, extras: extras.map { index -> BlockRecord in ordered[index] })
@@ -118,20 +140,24 @@ public enum BlockResults {
         return slot.session.isCore ? .missed : .leftOut
     }
 
-    /// Gives the open slots the records that are free and started by `untilMs` (rule 2).
+    /// Gives the open slots the records that are free and started by `untilMs` (rule 2), with the links stored
+    /// after at most `changes` approvals (rule 5).
     private static func match(
-        _ slots: inout [Slot], _ records: [BlockRecord], _ days: [TrainingDay], untilMs: Int64, except extra: Set<Int>
+        _ slots: inout [Slot], _ records: [BlockRecord], _ days: [TrainingDay], untilMs: Int64, changes: Int,
+        except extra: Set<Int>
     ) {
         var used = extra.union(slots.compactMap { slot -> Int? in slot.record })
         var pairs: [Pair] = []
         for (place, slot) in slots.enumerated() where slot.record == nil {
             for (index, record) in records.enumerated() where !used.contains(index) {
+                var isLinked = false
+                if let link = record.plan, link.planID == slot.planID, link.changesBefore <= changes { isLinked = true }
                 guard days[index].monday == slot.day.monday, record.startedAtMs <= untilMs,
                       record.startedAtMs > slot.afterMs, fulfils(record, slot.session)
                 else { continue }
                 pairs.append(Pair(
                     days: abs(days[index].days(since: slot.day)), isOptional: slot.session.isCore ? 0 : 1, slot: place,
-                    record: index))
+                    record: index, link: isLinked ? 0 : 1))
             }
         }
         for pair in pairs.sorted(by: Pair.precedes) {

@@ -52,9 +52,16 @@ public struct PhoneSupport: Codable, Equatable, Sendable {
     /// Raw `OperationKind` values. One this build does not know is stored and means nothing here.
     public let kinds: [String]
 
-    public init(senderInstallationID: UUID, kinds: [String] = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue]) {
+    /// F3-05: a restored store names itself: its word counts only once the watch follows it. Nil, and then not
+    /// in the message, from any other.
+    public let restoredEpoch: UUID?
+
+    static let allKinds = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue]
+
+    public init(senderInstallationID: UUID, kinds: [String]? = nil, restoredEpoch: UUID? = nil) {
         self.senderInstallationID = senderInstallationID
-        self.kinds = kinds
+        self.kinds = kinds ?? Self.allKinds
+        self.restoredEpoch = restoredEpoch
     }
 }
 
@@ -81,8 +88,17 @@ extension AppDatabase {
         }
     }
 
+    /// The phone: what it tells the watch.
+    public func phoneSupport() throws -> PhoneSupport {
+        let me = identity
+        let isRestored = try dbQueue.read { db -> Bool? in try Self.isRestored(db) }
+        return PhoneSupport(
+            senderInstallationID: me.installationID, restoredEpoch: isRestored == true ? me.databaseEpoch : nil)
+    }
+
     /// The watch: the phone said what it takes. Figures that waited for it get their operations in
-    /// the same transaction. True when there were any, so the caller offers them.
+    /// the same transaction. True when there were any, so the caller offers them. Refused from a phone that
+    /// does not count (F3-05).
     @discardableResult
     public func recordPhoneSupport(_ support: PhoneSupport, nowMs: Int64 = WallClock.nowMs()) throws -> Bool {
         try requireWatch()
@@ -91,25 +107,33 @@ extension AppDatabase {
             throw StoreError.invalid("support came from this installation")
         }
         return try transaction("recordPhoneSupport") { db -> Bool in
-            for kind in support.kinds {
-                try db.execute(
-                    sql: """
-                        INSERT INTO phone_support (kind, phone_installation_id, advertised_at_ms) VALUES (?, ?, ?)
-                        ON CONFLICT (kind) DO UPDATE SET phone_installation_id = excluded.phone_installation_id,
-                            advertised_at_ms = excluded.advertised_at_ms
-                        """,
-                    arguments: [kind, support.senderInstallationID.uuidString, nowMs])
-            }
-            // F3-03: this phone is not sent changes on another one's word. What one installation
-            // takes only grows: a message from before its update can arrive after a newer one.
-            try Self.heard(db, phone: support.senderInstallationID)
-            // Changes it now takes are in the outbox already; the caller offers them too.
-            if try Self.changesWait(db) {
-                try Self.releaseSessionFigures(db, me, nowMs: nowMs)
-                return true
-            }
-            return try Self.releaseSessionFigures(db, me, nowMs: nowMs) > 0
+            try Self.requirePhoneInUse(db, support.restoredEpoch, isRestored: support.restoredEpoch == nil ? nil : true)
+            return try Self.takeSupport(db, me, support, nowMs: nowMs)
         }
+    }
+
+    /// The same inside a transaction, from a phone that counts.
+    static func takeSupport(
+        _ db: Database, _ me: InstallationIdentity, _ support: PhoneSupport, nowMs: Int64
+    ) throws -> Bool {
+        for kind in support.kinds {
+            try db.execute(
+                sql: """
+                    INSERT INTO phone_support (kind, phone_installation_id, advertised_at_ms) VALUES (?, ?, ?)
+                    ON CONFLICT (kind) DO UPDATE SET phone_installation_id = excluded.phone_installation_id,
+                        advertised_at_ms = excluded.advertised_at_ms
+                    """,
+                arguments: [kind, support.senderInstallationID.uuidString, nowMs])
+        }
+        // F3-03: this phone is not sent changes on another one's word. What one installation
+        // takes only grows: a message from before its update can arrive after a newer one.
+        try heard(db, phone: support.senderInstallationID)
+        // Changes it now takes are in the outbox already; the caller offers them too.
+        if try changesWait(db) {
+            try releaseSessionFigures(db, me, nowMs: nowMs)
+            return true
+        }
+        return try releaseSessionFigures(db, me, nowMs: nowMs) > 0
     }
 
     /// Gives every stored figures row without one its operation, oldest finish first, if the phone
@@ -162,7 +186,8 @@ extension AppDatabase {
         guard let figures = BodyCoding.decode(SessionFigures.self, operation), figures.isValid else { return .invalid }
         if let reason = try checkWriter(db, operation) { return reason }
         let stored = try sessionFigures(db, workoutID: operation.workoutID)
-        return stored == nil ? .committed : .staleOrCompeting
+        let isTaken = try stored != nil || areFiguresWithheld(db, from: operation)
+        return isTaken ? .staleOrCompeting : .committed
     }
 
     static func applySessionFigures(_ db: Database, _ operation: WorkoutOperation) throws {

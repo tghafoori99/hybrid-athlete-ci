@@ -353,9 +353,9 @@ final class PlanLibraryTests: XCTestCase {
 
             let migrated = try AppDatabase(path: path, role: role, nowMs: 3)
             XCTAssertEqual(
-                try lastMigrations(migrated.dbQueue, 7),
+                try lastMigrations(migrated.dbQueue, 9),
                 ["v6-session-figures", "v7-plan-library", "v8-health-runs", "v9-bjj-sessions", "v10-session-effort",
-                 "v11-training-block", "v12-workout-changes"], source)
+                 "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs"], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)
             try assertBuild10Summaries(migrated, done: done.workoutID, running: running.workoutID, source)
@@ -420,9 +420,9 @@ final class PlanLibraryTests: XCTestCase {
 
             let migrated = try AppDatabase(path: path, role: role, nowMs: 3)
             XCTAssertEqual(
-                try lastMigrations(migrated.dbQueue, 7),
+                try lastMigrations(migrated.dbQueue, 9),
                 ["v8-health-runs", "v6-session-figures", "v7-plan-library", "v9-bjj-sessions", "v10-session-effort",
-                 "v11-training-block", "v12-workout-changes"], source)
+                 "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs"], source)
             XCTAssertEqual(try migrated.bjjSessions(), [], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 and v8 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)
@@ -539,7 +539,7 @@ final class PlanLibraryTests: XCTestCase {
         return (path: path, tables: tables)
     }
 
-    private func rows(_ queue: DatabaseQueue, _ tables: [String]) throws -> [String: [DumpRow]] {
+    private func rows(_ queue: any StoreAccess, _ tables: [String]) throws -> [String: [DumpRow]] {
         try queue.read { db -> [String: [DumpRow]] in
             var rows: [String: [DumpRow]] = [:]
             for table in tables {
@@ -551,7 +551,7 @@ final class PlanLibraryTests: XCTestCase {
 
     /// The open workout, the finished one and the correction, as values written down here: what a
     /// build 10 store holds must not depend on what this build reads.
-    private func assertBuild10Values(_ queue: DatabaseQueue, _ order: String, role: DeviceRole = .watch) throws {
+    private func assertBuild10Values(_ queue: any StoreAccess, _ order: String, role: DeviceRole = .watch) throws {
         func texts(_ sql: String) throws -> [String] {
             try queue.read { db -> [String] in try String.fetchAll(db, sql: sql) }
         }

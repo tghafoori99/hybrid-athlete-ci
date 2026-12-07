@@ -114,8 +114,10 @@ func waitingSnapshot(_ phone: AppDatabase) throws -> PlanSnapshot {
 /// The watch takes in the phone's state.
 func tell(_ watch: AppDatabase, of phone: AppDatabase) throws {
     let state = try phoneState(phone)
-    try watch.receivePlan(state.plan, nowMs: 20)
-    try watch.hearPhone(state.pairingID)
+    try watch.receivePlan(state.plan, isRestored: state.isRestored, nowMs: 20)
+    try watch.hearPhone(
+        state.pairingID, of: state.plan.phoneEpoch, installationID: state.plan.phoneInstallationID,
+        isRestored: state.isRestored)
 }
 
 /// Brings the plan to the watch and the watch's state back.
@@ -140,7 +142,7 @@ func upgradeToBuild11(_ queue: DatabaseQueue, effort: Bool = false) throws {
 
 /// The last `count` migrations in the order in which they ran, which is not always the order of
 /// registration.
-func lastMigrations(_ queue: DatabaseQueue, _ count: Int) throws -> [String] {
+func lastMigrations(_ queue: any StoreAccess, _ count: Int) throws -> [String] {
     let all = try queue.read { db -> [String] in
         try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
     }
