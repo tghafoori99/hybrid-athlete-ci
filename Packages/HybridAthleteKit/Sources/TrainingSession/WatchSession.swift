@@ -488,6 +488,8 @@ public struct WatchCommand: Equatable, Sendable {
         case addAndLog(addToken: UUID, logToken: UUID, exerciseID: UUID, kind: SlotKind, values: SetValues)
         /// F3-01b: the effort answer (D4), a correction of the set's RIR alone.
         case effort(token: UUID, attemptID: UUID, expectedRevision: Int64, values: SetValues)
+        /// F3-07b: a start the phone asked for. The store answers it: it starts, or it does not.
+        case startRequested(StartRequest)
     }
 
     enum Origin: Equatable, Sendable {
@@ -510,6 +512,7 @@ public struct WatchCommand: Equatable, Sendable {
         switch action {
         case .log, .remove, .finish, .extendRest, .addAndLog: return true
         case .start, .correct, .addSet, .effort: return false
+        case .startRequested: return false
         }
     }
 
@@ -544,6 +547,11 @@ public struct WatchCommand: Equatable, Sendable {
             case .effort(let token, let attemptID, let expectedRevision, let values):
                 return .recorded(try store.correctSet(
                     token: token, attemptID: attemptID, expectedRevision: expectedRevision, values: values, nowMs: nowMs))
+            case .startRequested(let request):
+                switch try store.answerStartRequest(request, nowMs: nowMs) {
+                case .started(let started): return .started(started.workoutID)
+                case .refused(let refusal): return .notStarted(refusal)
+                }
             }
         } catch {
             return .failed(WatchSession.describe(error))
@@ -557,6 +565,8 @@ public enum WatchOutcome: Equatable, Sendable {
     case finished(UUID)
     case added(AddedSet)
     case restExtended(RestTimer)
+    /// F3-07b: the phone's request started nothing.
+    case notStarted(StartRefusal)
     case failed(String)
 }
 
@@ -1494,6 +1504,23 @@ public final class WatchSession {
             origin: .side))
     }
 
+    /// F3-07b: the phone asks to start a workout. Nil, with nothing on screen changed, when it may
+    /// not start: the request is old or was answered before, a workout is open, or the screen is in
+    /// the middle of something (a save, an open editor, an entry that did not save). The refusal is
+    /// recorded, so the same request never starts one later. Otherwise the command runs like a tap
+    /// on Start. A second copy of the request being answered now is ignored and records nothing.
+    public func beginRequestedStart(_ request: StartRequest, nowMs: Int64) -> WatchCommand? {
+        if case .startRequested(let running)? = inFlight?.action, running.requestID == request.requestID { return nil }
+        let busy = inFlight != nil || screen.phase == .logging || screen.editor != nil || pendingAdd != nil
+            || mainEntryFailed
+        do {
+            guard try store.declineStartRequest(request, busy: busy, nowMs: nowMs) == nil else { return nil }
+        } catch {
+            return nil
+        }
+        return launch(WatchCommand(action: .startRequested(request), origin: .main))
+    }
+
     private func launch(_ command: WatchCommand) -> WatchCommand {
         inFlight = command
         screen.isBusy = true
@@ -1530,6 +1557,16 @@ public final class WatchSession {
         self.inFlight = nil
         screen.isBusy = false
 
+        if case .startRequested = command.action {
+            // F3-07b: the phone says when nothing started; here the screen stays as it was.
+            guard case .started = outcome else {
+                screen.status = .idle
+                reload(nowMs: nowMs)
+                return .nothing
+            }
+            // From an earlier workout's summary, straight into the new workout.
+            if screen.phase == .summary { showStart() }
+        }
         if case .failed(let message) = outcome {
             switch command.action {
             case .log, .addAndLog: screen.current?.failure = message
@@ -1547,7 +1584,7 @@ public final class WatchSession {
 
         var ask = false
         switch (command.action, outcome) {
-        case (.start, .started):
+        case (.start, .started), (.startRequested, .started):
             startToken = UUID()
             screen.status = .idle
             ask = alerts.shouldAskForPermission()

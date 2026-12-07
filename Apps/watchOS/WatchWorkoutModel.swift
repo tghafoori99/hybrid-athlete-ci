@@ -45,6 +45,8 @@ final class WatchWorkoutModel: ObservableObject {
     private var isActive = false
     private var scene: AppScene = .background
     private var workoutSession: WorkoutSessionController?
+    /// F3-07b: sends a finished workout's figures to the phone.
+    private var figures: SessionFiguresReporter?
     /// The notification question waits while Health's question is open, so the two never collide.
     private var notificationAskWaiting = false
     private var tickTask: Task<Void, Never>?
@@ -82,6 +84,8 @@ final class WatchWorkoutModel: ObservableObject {
         // Not in front until the scene says so: watchOS starts a session only from the foreground.
         workoutSession.isFrontmost = false
         self.workoutSession = workoutSession
+        figures = SessionFiguresReporter(store: store)
+        probe.onStartRequest = { [weak self] request in self?.startRequested(request) }
         probe.addListener { [weak self] in self?.storeChanged() }
         settings = (try? store.watchSettings()) ?? .defaults
         // A session left by a process that was killed is recovered before any new one starts
@@ -98,6 +102,10 @@ final class WatchWorkoutModel: ObservableObject {
     // MARK: Commands. Each button passes the key of what it showed when it was drawn.
 
     func start() { run(session?.beginStart()) }
+    /// F3-07b: the phone's `Start on watch`. The session decides; a refused request changes nothing.
+    private func startRequested(_ request: StartRequest) {
+        run(session?.beginRequestedStart(request, nowMs: WallClock.nowMs()))
+    }
     func log(_ shown: ShownKey?) { run(session?.beginLog(shown)) }
     func finish(_ shown: ShownKey?) { run(session?.beginFinish(shown)) }
     func saveCorrection(_ shown: ShownKey?) { run(session?.beginCorrect(shown)) }
@@ -199,6 +207,8 @@ final class WatchWorkoutModel: ObservableObject {
         }
         if case .finished(let workoutID) = outcome {
             workoutSession?.workoutFinished(workoutID, nowMs: WallClock.nowMs())
+            figures?.workoutFinished(workoutID)
+            reportFigures()
         }
         if feedback.askForNotificationPermission {
             notificationAskWaiting = true
@@ -208,6 +218,10 @@ final class WatchWorkoutModel: ObservableObject {
             listDetail = nil
         }
         if case .start = command.action, session.screen.phase == .logging {
+            page = .now
+        }
+        if case .startRequested = command.action, session.screen.phase == .logging {
+            listDetail = nil
             page = .now
         }
         publish()
@@ -355,7 +369,17 @@ final class WatchWorkoutModel: ObservableObject {
         if case .accessAnswered = event {
             askForNotificationsIfFree()
         }
+        // F3-07b: a save that ended makes its workout's figures final.
+        if figures?.sessionEvent(event, workoutSession, nowMs: WallClock.nowMs()) == true {
+            ProbeModel.shared.commandCommitted()
+        }
         publish()
+    }
+
+    /// F3-07b: figures that are final now are stored and offered to the phone.
+    private func reportFigures() {
+        guard let workoutSession, let figures else { return }
+        if figures.report(workoutSession, nowMs: WallClock.nowMs()) { ProbeModel.shared.commandCommitted() }
     }
 
     /// The session started or stopped running: the rest buzz follows at once (S4), and the tick
@@ -524,6 +548,7 @@ final class WatchWorkoutModel: ObservableObject {
         session?.reload(nowMs: WallClock.nowMs())
         // Fix round 2 (N3, partial 7): a read or record that failed before is tried again.
         workoutSession?.reconcile(nowMs: WallClock.nowMs())
+        reportFigures()
         publish()
     }
 
@@ -533,6 +558,8 @@ final class WatchWorkoutModel: ObservableObject {
         if sessionStatus != workoutSession.status {
             sessionStatus = workoutSession.status
         }
+        // F3-07b: P6's Health row on the phone.
+        if let access = ReportedHealthAccess(sessionStatus.access) { ProbeModel.shared.reportHealthAccess(access) }
         let screen = session.screen
         guard screen.phase == .summary, let workoutID = screen.workoutID else {
             if !summaryMetrics.isEmpty { summaryMetrics = [] }

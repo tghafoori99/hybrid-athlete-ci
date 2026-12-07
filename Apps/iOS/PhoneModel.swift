@@ -42,6 +42,7 @@ final class PhoneModel: ObservableObject {
     func scenePhaseChanged(isActive active: Bool) {
         isActive = active
         haptics.sceneChanged(isActive: active)
+        if active { PhoneStartModel.shared.cameToFront() }
         // Leaving the front drops what is queued.
         if !active { _ = feedback.next(isActive: false) }
     }
@@ -70,7 +71,7 @@ final class PhoneModel: ObservableObject {
     }
 
     /// Queues a reload's feedback behind what is queued and starts the one player if it is idle.
-    private func play(_ items: [PhoneHaptic]) {
+    func play(_ items: [PhoneHaptic]) {
         guard !items.isEmpty else { return }
         feedback.enqueue(items)
         guard !pumping else { return }

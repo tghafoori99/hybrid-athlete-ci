@@ -32,6 +32,8 @@ final class ProbeModel: ObservableObject {
     private var engine: LinkEngine?
     private var retry: RetryLoop?
     private var listeners: [@MainActor () -> Void] = []
+    /// F3-07b, the watch: the phone asks to start a workout. Set before the first event arrives.
+    var onStartRequest: (@MainActor (StartRequest) -> Void)?
 
     private init(role: DeviceRole) {
         snapshot.build = Self.buildLabel()
@@ -110,8 +112,24 @@ final class ProbeModel: ObservableObject {
 
     private func handle(_ event: LinkEvent) {
         retry?.note(event)
+        if case .startRequested(let request) = event { onStartRequest?(request) }
         refresh()
     }
+
+    // MARK: F3-07b
+
+    /// The phone: sends the request to the watch, now or when it comes in reach within 60 s.
+    func askToStart(_ request: StartRequest) { engine?.ask(request) }
+
+    /// The phone: the start arrived; the request is not sent again.
+    func withdrawStartRequest() { engine?.withdrawStartRequest() }
+
+    /// The watch: its Health access, for the phone's Settings. The engine sends a change once.
+    func reportHealthAccess(_ access: ReportedHealthAccess) { engine?.reportHealthAccess(access) }
+
+    /// Offers what is pending again. The watch calls it when the system opened the app for the
+    /// phone (it starts nothing); the phone while it waits for the watch to start.
+    func offerPending() { engine?.flush() }
 
     private func refresh() {
         var next = snapshot

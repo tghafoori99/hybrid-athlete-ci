@@ -12,6 +12,8 @@ final class WatchSessionTests: XCTestCase {
              .finish(let token, _), .addSet(let token, _, _), .extendRest(let token, _, _, _),
              .addAndLog(_, let token, _, _, _), .effort(let token, _, _, _):
             return token
+        case .startRequested(let request):
+            return request.requestID
         }
     }
 

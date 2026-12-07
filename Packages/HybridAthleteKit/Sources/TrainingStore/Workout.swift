@@ -409,6 +409,15 @@ extension AppDatabase {
         try requireWatch()
         let me = identity
         return try transaction("startWorkout") { db -> StartedWorkout in
+            try Self.startWorkoutIn(db, me, token: token, plannedSessionID: plannedSessionID, nowMs: nowMs)
+        }
+    }
+
+    /// `startWorkout` inside a transaction the caller holds.
+    static func startWorkoutIn(
+        _ db: Database, _ me: InstallationIdentity, token: UUID, plannedSessionID: UUID, nowMs: Int64
+    ) throws -> StartedWorkout {
+        do {
             if let prior = try Self.outboxOperation(db, token) {
                 guard prior.kind == .startWorkout,
                       let body = BodyCoding.decode(StartWorkoutBody.self, prior),

@@ -365,7 +365,7 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
             PhoneMetric(label: "Duration", value: PhoneText.dash),
             PhoneMetric(label: "Avg heart rate", value: PhoneText.dash),
             PhoneMetric(label: "Energy", value: PhoneText.dash),
-        ]
+        ].received(workout)
         var blocks: [PhoneExerciseBlock] = []
         for exercise in workout.exercises {
             let summary = workout.summary.exercises.first { item -> Bool in
@@ -570,9 +570,6 @@ public struct PhoneFinishedCard: Equatable, Sendable {
 public struct PhoneNextUpCard: Equatable, Sendable {
     public static let caption = "Next up"
     public static let startTitle = "Start on watch"
-    /// Starting from the phone is F3-07; until then the button is shown and cannot act.
-    public static let startAvailable = false
-    public static let startNote = "Start it on the watch for now. Starting from the phone comes with a later update."
 
     public let plannedSessionID: UUID
     public let title: String
@@ -822,6 +819,8 @@ public struct PhoneWatchFacts: Equatable, Sendable {
     public let lastReceived: String
     /// "None known", or "3 updates".
     public let waitingToArrive: String
+    /// F3-07b: "Allowed", "Off", or "Not known" before the watch reported it.
+    public var healthAccess = ReportedHealthAccess.text(nil)
 
     public static func make(_ read: PhoneStoreRead, link: PhoneLinkState, clock: PhoneClock) -> PhoneWatchFacts {
         let linkText: String
@@ -835,7 +834,8 @@ public struct PhoneWatchFacts: Equatable, Sendable {
             link: linkText,
             lastReceived: read.lastAppliedAtMs.map { ms -> String in "\(clock.day(ms)), \(clock.timeWithSeconds(ms))" }
                 ?? PhoneText.dash,
-            waitingToArrive: waiting == 0 ? "None known" : PhoneWords.plural(waiting, "update", "updates"))
+            waitingToArrive: waiting == 0 ? "None known" : PhoneWords.plural(waiting, "update", "updates"),
+            healthAccess: ReportedHealthAccess.text(read.watchHealthAccess))
     }
 }
 
@@ -850,8 +850,10 @@ public enum PhoneHaptic: Hashable, Sendable {
     case finished(UUID)
     /// "Not complete yet" has appeared: warning.
     case notCompleteYet
+    /// F3-07b: "No answer from the watch" has appeared: warning.
+    case noAnswer
 
-    public var isWarning: Bool { self == .notCompleteYet }
+    public var isWarning: Bool { self == .notCompleteYet || self == .noAnswer }
 }
 
 /// The phone's haptics. Each reload returns what is new, in order (starts and finishes, oldest

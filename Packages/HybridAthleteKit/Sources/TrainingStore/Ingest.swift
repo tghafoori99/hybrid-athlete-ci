@@ -293,6 +293,8 @@ extension AppDatabase {
             guard let body = BodyCoding.decode(AddSetBody.self, operation), body.isValid else { return .invalid }
             if let reason = try checkWriter(db, operation) { return reason }
             return try decideAddSet(db, operation, body)
+        case .sessionFigures:
+            return try decideSessionFigures(db, operation)
         }
     }
 
@@ -336,7 +338,7 @@ extension AppDatabase {
             guard let body = BodyCoding.decode(VoidSetBody.self, operation) else { return }
             entityID = body.attemptID
             entity = "void"
-        case .startWorkout, .correctSet, .finishWorkout:
+        case .startWorkout, .correctSet, .finishWorkout, .sessionFigures:
             return
         }
         guard try checkWriter(db, operation) == nil else { return }
@@ -612,6 +614,8 @@ extension AppDatabase {
         case .addSet:
             guard let body = BodyCoding.decode(AddSetBody.self, operation) else { throw StoreError.invalid("malformed body") }
             try WorkoutRecords.applyAddSet(db, operation, body)
+        case .sessionFigures:
+            try applySessionFigures(db, operation)
         }
     }
 

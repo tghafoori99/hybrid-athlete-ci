@@ -104,7 +104,7 @@ final class AppDatabaseTests: XCTestCase {
         XCTAssertEqual(
             summary.appliedMigrations,
             ["v1-installation-launch-probe", "v2-workout-sets-operations", "v3-sessions-extra-sets-rest",
-             "v4-watch-settings-warmup-rest", "v5-watch-health-workout", "v8-health-runs"])
+             "v4-watch-settings-warmup-rest", "v5-watch-health-workout", "v6-session-figures"])
         XCTAssertEqual(try afterUpdate.launchSummary(), summary)
     }
 
