@@ -128,7 +128,7 @@ final class BackupRestoreTests: XCTestCase {
         }
         XCTAssertEqual(manifest.app, "1.0 (1)")
         XCTAssertEqual(manifest.createdAtMs, 5_000)
-        XCTAssertEqual(manifest.migrations.last, "v14-planned-runs")
+        XCTAssertEqual(manifest.migrations.last, "v15-adapting-plan")
         XCTAssertEqual(manifest.counts["workout"], 2)
         XCTAssertEqual(manifest.counts["health_run"], 0)
         let found = problem {

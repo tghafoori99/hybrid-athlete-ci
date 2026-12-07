@@ -1,0 +1,177 @@
+import Foundation
+import TrainingStore
+
+// F5-02: what the iPhone shows of suggestions, without SwiftUI: the card, the mark of a day, and the review. A
+// suggestion is approved as it is shown or not at all; whoever wants something else edits the block.
+
+public enum SuggestionText {
+    public static let easier = "Take it easier"
+    public static let notNow = "Not now"
+    public static let title = "Suggestion"
+    static let fixedTimes = "BJJ classes have fixed times, so BJJ is left out that day."
+
+    /// Nil: no mark.
+    public static func mark(_ mark: BlockDayMark?) -> String {
+        switch mark {
+        case nil: return "As planned"
+        case .cannotTrain?: return "Can't train"
+        case .gymTime(let minutes)?: return "Gym \(minutes) min"
+        }
+    }
+}
+
+/// "Fri 11 Dec", what was, what will be.
+public struct PhoneSuggestionLine: Equatable, Sendable {
+    public let title: String
+    public let before: String
+    public let after: String
+
+    public var accessibilityText: String { "\(title), was \(before), will be \(after)" }
+}
+
+/// One suggestion, for the card and for the review.
+public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
+    public let suggestion: BlockSuggestion
+    /// "Move Gym A to Fri?". A day of another week has its date.
+    public let question: String
+    public let reason: String
+    public let lines: [PhoneSuggestionLine]
+    /// A shorter workout that the library does not have yet.
+    public let newWorkouts: [BlockNewWorkoutLines]
+
+    public var id: UUID { suggestion.draft.versionID }
+
+    init(_ suggestion: BlockSuggestion, _ facts: BlockFacts) {
+        let workouts = BlockWorkouts(facts.library, new: suggestion.draft.newWorkouts)
+        self.suggestion = suggestion
+        question = Self.question(suggestion.change, workouts, today: facts.today)
+        lines = Self.lines(suggestion, workouts, today: facts.today)
+        newWorkouts = BlockEditor(new: suggestion.draft, library: facts.library).newWorkouts
+        var dropped: [BlockSession] = []
+        switch suggestion.change {
+        case .move(_, to: _, without: let sessions), .drop(let sessions, on: _): dropped = sessions
+        case .shorterGym, .holdRunning, .easier: break
+        }
+        let hasBJJ = dropped.contains { session -> Bool in session.activity.sport == .bjj }
+        reason = hasBJJ ? "\(suggestion.rule.reason) \(SuggestionText.fixedTimes)" : suggestion.rule.reason
+    }
+
+    private static func question(_ change: BlockSuggestionChange, _ workouts: BlockWorkouts, today: TrainingDay) -> String {
+        func what(_ sessions: [BlockSession]) -> String {
+            sessions.count == 1 ? workouts.title(sessions[0].activity) : "\(sessions.count) sessions"
+        }
+        func when(_ day: TrainingDay) -> String {
+            day.monday == today.monday ? BlockText.weekday(day.weekday) : BlockText.day(day)
+        }
+        switch change {
+        case .move(let sessions, to: let day, without: let dropped):
+            return "Move \(what(sessions)) to \(when(day))\(dropped.isEmpty ? "" : ", skip \(what(dropped))")?"
+        case .drop(let sessions, on: let day): return "Skip \(what(sessions)) on \(when(day))?"
+        case .shorterGym(on: let day): return "Shorter gym on \(when(day))?"
+        case .holdRunning(let weeks): return "Keep running at \(weeks.first?.after ?? 0) min?"
+        case .easier: return "\(SuggestionText.easier)?"
+        }
+    }
+
+    /// Everything that differs: by day, and with the week's total where running is held. Of the later weeks of
+    /// that one only the totals.
+    private static func lines(
+        _ suggestion: BlockSuggestion, _ workouts: BlockWorkouts, today: TrainingDay
+    ) -> [PhoneSuggestionLine] {
+        let before = suggestion.before
+        let after = suggestion.draft.plan
+        func text(_ sessions: [BlockSession]) -> String {
+            if sessions.isEmpty { return "Free" }
+            return sessions.map { session -> String in
+                "\(workouts.title(session.activity)) · \(workouts.detail(session.activity))"
+            }.joined(separator: ", ")
+        }
+        var weeks: [BlockWeekMinutes] = []
+        if case .holdRunning(let held) = suggestion.change { weeks = held }
+        var lines = weeks.map { item -> PhoneSuggestionLine in
+            PhoneSuggestionLine(title: "Week \(item.week), runs", before: "\(item.before) min", after: "\(item.after) min")
+        }
+        for index in before.days.indices where before.days[index] != after.days[index] {
+            let day = before.startDay.adding(index)
+            guard weeks.isEmpty || day.monday == today.monday else { continue }
+            lines.append(PhoneSuggestionLine(
+                title: BlockText.day(day), before: text(before.days[index]), after: text(after.days[index])))
+        }
+        for week in before.efforts.indices where before.efforts[week] != after.efforts[week] {
+            lines.append(PhoneSuggestionLine(
+                title: "Week \(week + 1), gym", before: BlockText.effort(before.efforts[week]),
+                after: BlockText.effort(after.efforts[week])))
+        }
+        return lines
+    }
+
+    /// As it is shown. The clock is read by the store.
+    public func approve(
+        to store: AppDatabase?,
+        now: () -> (ms: Int64, timeZone: TimeZone) = { (ms: WallClock.nowMs(), timeZone: TimeZone.current) }
+    ) -> BlockApproveOutcome {
+        guard let store else { return .refused(BlockText.notSaved) }
+        do {
+            try store.approveSuggestion(suggestion, now: now)
+            return .approved
+        } catch {
+            return .refused(BlockText.reason(error))
+        }
+    }
+
+    /// `Not now`. Nil once it is stored, otherwise the short reason.
+    public func decline(on store: AppDatabase?, nowMs: Int64 = WallClock.nowMs()) -> String? {
+        guard let store else { return BlockText.notSaved }
+        do {
+            try store.declineSuggestion(suggestion, nowMs: nowMs)
+            return nil
+        } catch {
+            return BlockText.reason(error)
+        }
+    }
+}
+
+/// The suggestion to show and the marks, made once from one read. Nothing in it is stored.
+public struct PhoneSuggestions: Equatable, Sendable {
+    public let facts: BlockFacts
+    /// At most one.
+    public let next: PhoneSuggestion?
+    /// What `Take it easier` opens. Nil: there is nothing to make easier.
+    public let easier: PhoneSuggestion?
+
+    public init(_ facts: BlockFacts) {
+        self.facts = facts
+        next = BlockSuggestions.next(facts).map { found -> PhoneSuggestion in PhoneSuggestion(found, facts) }
+        easier = BlockSuggestions.easier(facts).map { found -> PhoneSuggestion in PhoneSuggestion(found, facts) }
+    }
+
+    /// Made for the day it is now. Otherwise nothing is shown until the next read.
+    public func isCurrent(nowMs: Int64, timeZone: TimeZone) -> Bool {
+        facts.today == TrainingDay(nowMs, timeZone: timeZone)
+    }
+
+    public static let markChoices: [BlockDayMark?] =
+        [nil, .cannotTrain] + BlockDayMark.gymTimes.map { minutes -> BlockDayMark? in .gymTime(minutes) }
+
+    public func mark(on day: TrainingDay) -> BlockDayMark? {
+        facts.marks.first { item -> Bool in item.day == day }?.mark
+    }
+
+    public func canMark(_ day: TrainingDay) -> Bool {
+        day >= facts.today && day < facts.today.adding(BlockDayMark.dayCount)
+    }
+
+    /// Marks a day, or takes the mark back. Nil once it is stored, otherwise the short reason.
+    public static func mark(
+        _ day: TrainingDay, as mark: BlockDayMark?, on store: AppDatabase?, timeZone: TimeZone = .current,
+        nowMs: Int64 = WallClock.nowMs()
+    ) -> String? {
+        guard let store else { return BlockText.notSaved }
+        do {
+            try store.markBlockDay(day, as: mark, timeZone: timeZone, nowMs: nowMs)
+            return nil
+        } catch {
+            return BlockText.reason(error)
+        }
+    }
+}
