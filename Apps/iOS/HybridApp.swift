@@ -75,8 +75,6 @@ struct PhoneRootView: View {
         // A new day, or the clock or time zone changed.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.refreshTime()
-            // F5-02: a suggestion is for one day.
-            BlockModel.shared.reload()
             BlockModel.shared.syncRuns()
         }
     }

@@ -397,7 +397,6 @@ extension StoreFiles {
         _ = try store.healthRunsRead()
         _ = try store.bjjSessions()
         _ = try store.sessionEfforts()
-        _ = try store.blockReviewAnswers()
         let contents = try store.contents()
         store.closeForGood()
         return contents

@@ -11,14 +11,13 @@ extension AppDatabase {
         guard identity.role == .phone else { throw StoreError.invalid("only the phone edits the plan") }
     }
 
-    /// One edit that may change the plan: after `body`, the plan to send follows (`PlanPublishing`). `nowMs` is
-    /// read only then, so `body` can take the time itself.
-    func editPlan(_ operation: String, nowMs: @autoclosure () -> Int64, _ body: (Database) throws -> Void) throws {
+    /// One edit that may change the plan: after `body`, the plan to send follows (`PlanPublishing`).
+    func editPlan(_ operation: String, nowMs: Int64, _ body: (Database) throws -> Void) throws {
         try requirePhone()
         let me = identity
         try transaction(operation) { db -> Void in
             try body(db)
-            try PlanPublishing.publish(db, me, nowMs: nowMs())
+            try PlanPublishing.publish(db, me, nowMs: nowMs)
         }
     }
 

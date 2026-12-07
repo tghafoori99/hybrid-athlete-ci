@@ -11,7 +11,7 @@ extension LoadConvention {
     ]
 
     /// How many implements of the entered weight are lifted: both dumbbells, otherwise one load.
-    public var libraryImplementCount: Int64 { self == .perDumbbell ? 2 : 1 }
+    var libraryImplementCount: Int64 { self == .perDumbbell ? 2 : 1 }
 }
 
 public enum BodyArea: String, Codable, Sendable, CaseIterable {

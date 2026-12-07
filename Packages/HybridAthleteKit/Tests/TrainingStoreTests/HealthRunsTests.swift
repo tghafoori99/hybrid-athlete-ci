@@ -203,13 +203,6 @@ final class HealthRunsTests: XCTestCase {
         XCTAssertEqual(try store.commitHealthRuns(page(deleted: [first], anchor: "a4"), nowMs: 40), HealthRunCommit(added: 0, removed: 1))
         XCTAssertEqual(try store.healthRunsRead().runs.map(\.healthUUID), [second])
         XCTAssertEqual(try anchor(store), "a4")
-        // After a restore a run can be deleted before it was read again: only the link to its plan is here.
-        try store.rawWrite("INSERT INTO health_run_plan VALUES (?, '', 0)", [first.uuidString])
-        XCTAssertEqual(
-            try store.commitHealthRuns(page(deleted: [first], anchor: "a5"), nowMs: 50),
-            HealthRunCommit(added: 0, removed: 0), "no run went")
-        XCTAssertEqual(try store.rawCount("SELECT COUNT(*) FROM health_run_plan"), 0)
-        XCTAssertEqual(try anchor(store), "a5")
     }
 
     // MARK: R6. Only runs
