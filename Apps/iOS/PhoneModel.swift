@@ -46,6 +46,12 @@ final class PhoneModel: ObservableObject {
         if !active { _ = feedback.next(isActive: false) }
     }
 
+    /// The day may have changed since the last reload: "today" and the history's weeks follow. Reads
+    /// nothing.
+    func refreshTime() {
+        nowMs = WallClock.nowMs()
+    }
+
     func reload() {
         let now = WallClock.nowMs()
         if now != nowMs { nowMs = now }

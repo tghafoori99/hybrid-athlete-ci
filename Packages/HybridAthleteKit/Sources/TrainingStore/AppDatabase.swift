@@ -154,6 +154,11 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v8-health-runs") { db in
             try AppDatabase.createHealthRunsSchema(db)
         }
+        // F4-03. Additive and independent of v6 to v8: the BJJ sessions logged on the phone (see
+        // `createBJJSchema`); no row of an earlier migration changes.
+        migrator.registerMigration("v9-bjj-sessions") { db in
+            try AppDatabase.createBJJSchema(db)
+        }
         return migrator
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import TrainingStore
+import UIKit
 
 /// This target is the phone.
 let appRole = DeviceRole.phone
@@ -29,6 +30,8 @@ struct HybridApp: App {
             probe.scenePhaseChanged(isActive: phase == .active)
             // F4-01: read new runs when the app opens; nothing until runs are connected.
             if phase == .active { RunsModel.shared.appBecameActive() }
+            // F4-03: a BJJ read that failed is tried again.
+            if phase == .active { BJJModel.shared.refresh() }
         }
     }
 }
@@ -48,8 +51,13 @@ struct PhoneRootView: View {
                 NavigationStack { PlanView(model: model, probe: probe) }
             }
             Tab("History", systemImage: "clock.arrow.circlepath") {
-                NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared) }
+                NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared) }
             }
+        }
+        .modifier(BJJSheetHost(model: BJJModel.shared))
+        // A new day, or the clock or time zone changed.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            model.refreshTime()
         }
     }
 }
