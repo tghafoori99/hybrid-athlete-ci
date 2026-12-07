@@ -178,7 +178,10 @@ final class PlanLibraryTests: XCTestCase {
         XCTAssertEqual(StarterLibrary.builtInExerciseIDs, ["db-bench-press", "db-row", "db-shoulder-press"])
         for id in StarterLibrary.builtInExerciseIDs {
             XCTAssertEqual(refusal { try phone.deleteExercise(id) }, "Used by a workout. Archive it instead.", id)
-            XCTAssertThrowsError(try phone.rawWrite("DELETE FROM library_exercise WHERE id = ?", [id]), id)
+            // By its own rule: the alternatives that name it would also stop the delete.
+            XCTAssertThrowsError(try phone.rawWrite("DELETE FROM library_exercise WHERE id = ?", [id]), id) { error in
+                XCTAssertTrue("\(error)".contains("archived, never deleted"), "\(id): \(error)")
+            }
             XCTAssertEqual(try phone.planLibrary().exercise(id)?.isUsed, true)
         }
         try phone.deleteExercise("face-pull")
@@ -338,7 +341,7 @@ final class PlanLibraryTests: XCTestCase {
         }
     }
 
-    /// The upgrade from build 10 runs `v7` to `v10`, on the watch and on the phone.
+    /// The upgrade from build 10 runs `v7`, `v8` and `v9`, on the watch and on the phone.
     func testAV5StoreGoesThroughV7V8AndV9TogetherAndReadsTheSame() throws {
         let (watch, done, running) = try seedBuild10Watch()
         try seedBuild10Phone(from: watch)
@@ -351,8 +354,7 @@ final class PlanLibraryTests: XCTestCase {
 
             let migrated = try AppDatabase(path: path, role: role, nowMs: 3)
             XCTAssertEqual(
-                try lastFourMigrations(migrated.dbQueue),
-                ["v7-plan-library", "v8-health-runs", "v9-bjj-sessions", "v10-session-effort"], source)
+                try lastThreeMigrations(migrated.dbQueue), ["v7-plan-library", "v8-health-runs", "v9-bjj-sessions"], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)
             try assertBuild10Summaries(migrated, done: done.workoutID, running: running.workoutID, source)
@@ -382,7 +384,7 @@ final class PlanLibraryTests: XCTestCase {
     }
 
     /// A store that a build with the runs but without the library upgraded first: `v7` runs after `v8`,
-    /// then `v9` and `v10`.
+    /// then `v9`.
     func testAStoreThatAlreadyHasV8GetsV7AndV9AndReadsTheSame() throws {
         let (watch, done, running) = try seedBuild10Watch()
         try seedBuild10Phone(from: watch)
@@ -417,8 +419,7 @@ final class PlanLibraryTests: XCTestCase {
 
             let migrated = try AppDatabase(path: path, role: role, nowMs: 3)
             XCTAssertEqual(
-                try lastFourMigrations(migrated.dbQueue),
-                ["v8-health-runs", "v7-plan-library", "v9-bjj-sessions", "v10-session-effort"], source)
+                try lastThreeMigrations(migrated.dbQueue), ["v8-health-runs", "v7-plan-library", "v9-bjj-sessions"], source)
             XCTAssertEqual(try migrated.bjjSessions(), [], source)
             XCTAssertEqual(try rows(migrated.dbQueue, tables), before, "every v5 and v8 row and rowid, unchanged: \(source)")
             try assertBuild10Values(migrated.dbQueue, source, role: role)
@@ -470,13 +471,13 @@ final class PlanLibraryTests: XCTestCase {
         }
     }
 
-    /// The last four migrations in the order in which they ran, which is not always the order of
+    /// The last three migrations in the order in which they ran, which is not always the order of
     /// registration.
-    private func lastFourMigrations(_ queue: DatabaseQueue) throws -> [String] {
+    private func lastThreeMigrations(_ queue: DatabaseQueue) throws -> [String] {
         let all = try queue.read { db -> [String] in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
         }
-        return Array(all.suffix(4))
+        return Array(all.suffix(3))
     }
 
     /// Both workouts as the app reads them, as values written down here.

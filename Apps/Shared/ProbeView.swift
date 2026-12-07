@@ -41,8 +41,14 @@ struct ProbeView: View {
                 if let pending = state.pendingOperations, let blocked = state.blockedOperations {
                     row("Workout operations", "\(pending) pending · \(blocked) blocked")
                 }
+                ForEach(Array(state.lastBlocked.enumerated()), id: \.offset) { _, operation in
+                    row("Blocked", operation.line(time: ProbeModel.dayAndTime))
+                }
                 if let commit = state.lastCommitMs {
                     row("Last commit", String(format: "%.1f ms", commit))
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    row("Last flush", model.flushStatus?.line ?? "none")
                 }
 
                 row("Link", "\(state.link.activation) · \(state.link.reachable ? "reachable" : "not reachable")")

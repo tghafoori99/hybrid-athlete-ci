@@ -17,6 +17,7 @@ final class FakeSessionDriver: WorkoutSessionDriver {
     private(set) var builderSaves: [(handle: SessionHandle, save: HealthSave)] = []
     private(set) var plainSaves: [HealthSave] = []
     private(set) var releases: [SessionHandle] = []
+    private(set) var forgotten: [SessionHandle] = []
     private(set) var recoveries = 0
     private(set) var live = Set<SessionHandle>()
     private(set) var mostLive = 0
@@ -38,6 +39,7 @@ final class FakeSessionDriver: WorkoutSessionDriver {
     func saveWithBuilder(_ handle: SessionHandle, _ save: HealthSave) { builderSaves.append((handle, save)) }
     func savePlainWorkout(_ save: HealthSave) { plainSaves.append(save) }
     func releaseBuilder(_ handle: SessionHandle) { releases.append(handle) }
+    func forgetBuilder(_ handle: SessionHandle) { forgotten.append(handle) }
     func recoverSession() { recoveries += 1 }
 
     /// The system holds a session this process did not start (a recovery).
@@ -337,13 +339,17 @@ final class WorkoutSessionTests: XCTestCase {
         rig.controller.handle(.metrics(handle, heartRate: 131, activeKilocalories: 40), nowMs: 800)
         rig.controller.handle(.failed(handle, anotherWorkout()), nowMs: 900)
         rig.ended(handle, nowMs: 950)
+        XCTAssertEqual(rig.controller.status.phase, .recovering, "F3-07c (R1): recovery is asked once")
+        rig.controller.handle(.nothingToRecover, nowMs: 960)
         XCTAssertEqual(rig.controller.status.phase, .idle)
         XCTAssertEqual(rig.controller.status.heartRateText, "– –", "no stale reading (S6)")
         XCTAssertNil(rig.controller.status.heartRate)
         XCTAssertNil(rig.controller.status.activeKilocalories)
         XCTAssertEqual(rig.controller.status.energyText, "– –")
         let notice = try XCTUnwrap(rig.controller.status.workoutNotice(for: workoutID))
-        XCTAssertEqual(notice.text, "Health stopped · keep logging")
+        XCTAssertEqual(notice.text, "Restart heart rate", "F3-07c (R2): a button")
+        XCTAssertEqual(notice.icon, "arrow.clockwise")
+        XCTAssertTrue(notice.restartsHeartRate)
         XCTAssertTrue(notice.spoken.contains("Another workout session started."), notice.spoken)
         XCTAssertTrue(notice.spoken.hasSuffix("Logging goes on."))
         XCTAssertNil(rig.controller.status.workoutNotice(for: UUID()))
@@ -1345,7 +1351,7 @@ final class WorkoutSessionTests: XCTestCase {
         XCTAssertFalse(rig.controller.resume(workoutID, nowMs: 2_200))
         XCTAssertEqual(rig.driver.starts.count, 1, "our app started one session")
         let lines = rig.controller.status.diagnosticsLines(nowMs: 3_000)
-        XCTAssertEqual(lines.first, "Session: none · recovered no · starts 1")
+        XCTAssertEqual(lines.first, "Session: recovering · recovered no · starts 1", "F3-07c (R1): recovery is asked")
         XCTAssertTrue(lines.contains("– system recovery call, followed · 1 s ago"), "\(lines)")
         XCTAssertTrue(lines.contains("#1 failed com.apple.healthkit 8 · 1 s ago"), "\(lines)")
     }
@@ -1523,7 +1529,7 @@ final class WorkoutSessionTests: XCTestCase {
         XCTAssertTrue(rule.mayRecover)
     }
 
-    func testTheSessionLogKeepsTheLastEightEventsAndWhyEachStartWasAsked() throws {
+    func testTheSessionLogKeepsTheLastTwelveEventsAndWhyEachStartWasAsked() throws {
         let rig = try SessionRig()
         let (workoutID, handle) = try rig.startRunning()
         rig.controller.handle(.failed(handle, SessionError(
@@ -1539,6 +1545,7 @@ final class WorkoutSessionTests: XCTestCase {
         for index in 0..<10 {
             rig.controller.handle(.ended(SessionHandle()), nowMs: 3_000 + Int64(index))
         }
+        XCTAssertEqual(WorkoutSessionStatus.logLimit, 12)
         XCTAssertEqual(rig.controller.status.sessionLog.count, WorkoutSessionStatus.logLimit)
         XCTAssertEqual(rig.controller.status.sessionLog.last?.atMs, 3_009, "the newest kept, oldest first")
     }
