@@ -1,0 +1,124 @@
+# F1-01. Runs the F0 host reference (19 XCTest cases and the demo) on Linux and on a GitHub Mac,
+# then checks on Linux that the tests fail when an invariant is deliberately broken.
+# This is host evidence only: nothing here proves behaviour on an iPhone or an Apple Watch.
+#
+# CI cost (owner, 3 Dec; docs/engineering-workflow.md "CI cost change"): `linux` runs on every push
+# and dispatch; a push runs only its `swift test`, and the demo and the mutations run on dispatch.
+# The `macos` job (10x minutes) runs only on workflow_dispatch, and only when `changes`
+# finds that the branch, against its merge base with origin/main, touches the reference code (root
+# Package.swift or Package.resolved, Sources/**, Tests/**) or this workflow. A run on main itself
+# (merge base = HEAD) counts as changed. The input force_all runs every job.
+# Before landing, the coordinator dispatches this workflow on the branch head.
+name: reference
+
+on:
+  push:
+    paths:
+      - Package.swift
+      - Sources/**
+      - Tests/**
+      - ci/mutation_check.py
+      - .github/workflows/reference.yml
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: Run every job, whatever the branch changes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq libsqlite3-dev pkg-config python3 sqlite3 > /dev/null
+          { swift --version; uname -srm; echo "sqlite3 $(sqlite3 --version)"; } 2>&1 | tee toolchain-linux.txt
+
+      - name: swift test
+        run: set -o pipefail; swift test 2>&1 | tee swift-test-linux.txt
+
+      - name: swift run foundation-demo
+        if: github.event_name == 'workflow_dispatch'
+        run: set -o pipefail; swift run foundation-demo 2>&1 | tee demo-linux.txt
+
+      - name: Tests must fail when an invariant is broken
+        if: github.event_name == 'workflow_dispatch'
+        run: set -o pipefail; python3 ci/mutation_check.py 2>&1 | tee mutation-linux.txt
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-linux
+          path: "*-linux.txt"
+          if-no-files-found: ignore
+
+  changes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reference: ${{ steps.diff.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Does the branch touch the reference code?
+        id: diff
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base origin/main HEAD || true)
+          if [ -z "$base" ] || [ "$base" = "$head" ]; then
+            echo "merge base with origin/main is HEAD or missing (a run on main): counts as changed"
+            reference=true
+          else
+            echo "changed since merge base $base:"
+            # Git matches the pathspecs itself, so no path quoting can hide a change (Codex, 4 Dec);
+            # --no-renames counts both sides of a move. Exit 0: no change; 1: changed; any other: fail safe.
+            git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD | tee changed.txt
+            rc=0
+            git diff --no-renames --quiet "$base" HEAD -- 'Package.swift' 'Package.resolved' 'Sources/' 'Tests/' '.github/workflows/reference.yml' || rc=$?
+            if [ "$rc" = 0 ]; then reference=false; else reference=true; fi
+          fi
+          echo "reference=$reference" | tee -a "$GITHUB_OUTPUT"
+
+  macos:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' && (inputs.force_all || needs.changes.outputs.reference == 'true')
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          { sw_vers; uname -m; xcodebuild -version; swift --version; echo "sqlite3 $(sqlite3 --version)"; } 2>&1 | tee toolchain-macos.txt
+
+      - name: swift test
+        run: set -o pipefail; swift test 2>&1 | tee swift-test-macos.txt
+
+      - name: swift run foundation-demo
+        run: set -o pipefail; swift run foundation-demo 2>&1 | tee demo-macos.txt
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-macos
+          path: "*-macos.txt"
+          if-no-files-found: ignore

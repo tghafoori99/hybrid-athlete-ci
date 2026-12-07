@@ -1,0 +1,288 @@
+import Foundation
+import GRDB
+
+// F3-01b: what the iPhone's screens read, in one read transaction, so Today, History, a workout and
+// the Plan tab never mix two states of the store. Nothing here writes, and no schema changes.
+//
+// Every number comes from rows this store holds. A slot with no live attempt is reported without
+// values; the plan's suggested weight and reps are not read at all, so a screen cannot show a
+// suggestion as a set.
+
+/// One set slot of a received workout and its live attempt, if the phone holds one.
+public struct PhoneSlot: Equatable, Sendable {
+    public let occurrenceID: UUID
+    public let ordinal: Int64
+    public let kind: SlotKind
+    /// The slot's number among its exercise's slots of the same kind.
+    public let number: Int64
+    /// Added beyond the plan (`addSet`).
+    public let isExtra: Bool
+    /// Nil when the phone holds no live attempt on the slot: not logged, voided, or not received.
+    public let live: SummarySet?
+    /// The live set follows a removed one on the same slot: it was logged again.
+    public let followsRemovedSet: Bool
+    /// A correction applied to the live set changed its weight or reps. A correction of the
+    /// effort (RIR) alone does not count.
+    public let valuesCorrected: Bool
+}
+
+/// One performed exercise of a received workout, with every slot the phone knows of.
+public struct PhoneExerciseRead: Equatable, Sendable {
+    public let performedExerciseID: UUID
+    public let exerciseKey: String
+    public let equipmentKey: String
+    public let loadConvention: LoadConvention
+    public let implementCount: Int64
+    /// In slot order (ordinal).
+    public let slots: [PhoneSlot]
+}
+
+/// One workout as the phone holds it.
+public struct PhoneWorkoutRead: Equatable, Sendable {
+    public let workoutID: UUID
+    /// The name of the plan the start carried, if it carried one.
+    public let planName: String?
+    public let startedAtMs: Int64
+    public let finishedAtMs: Int64?
+    /// The same summary function the watch uses.
+    public let summary: WorkoutSummary
+    public let exercises: [PhoneExerciseRead]
+    /// When this store last applied an operation to the workout.
+    public let lastUpdatedAtMs: Int64?
+    /// Operations from this workout's writer that this store knows it has not got yet.
+    public let missingCount: Int64
+    /// Operations from this workout's writer that arrived but wait for something they depend on.
+    public let deferredCount: Int64
+    /// Operations for this workout that this store refused: they will never be applied here.
+    public let refusedCount: Int64
+}
+
+/// One exercise of a plan the phone received with a start.
+public struct PhonePlannedExercise: Equatable, Sendable {
+    public let plannedExerciseID: UUID
+    public let position: Int64
+    public let exerciseKey: String
+    public let equipmentKey: String
+    public let loadConvention: LoadConvention
+    public let implementCount: Int64
+    public let warmupSets: Int64
+    public let workingSets: Int64
+    public let repTargetLow: Int64
+    public let repTargetHigh: Int64
+    public let restSeconds: Int64
+}
+
+/// A plan the phone received with a start. The phone does not write plans in F3-01b.
+public struct PhonePlannedSession: Equatable, Sendable {
+    public let plannedSessionID: UUID
+    public let name: String
+    public let programmeVersion: Int64
+    /// In plan order.
+    public let exercises: [PhonePlannedExercise]
+}
+
+/// Everything the phone's screens show, read in one transaction.
+public struct PhoneStoreRead: Equatable, Sendable {
+    /// Every workout this store holds, newest start first.
+    public let workouts: [PhoneWorkoutRead]
+    /// Every plan this store holds, newest programme version first: the order Start on the watch
+    /// uses to choose a plan.
+    public let plans: [PhonePlannedSession]
+    public let sync: SyncStatus
+    /// When this store last applied any operation. Nil when nothing has been applied.
+    public let lastAppliedAtMs: Int64?
+}
+
+extension AppDatabase {
+    /// The phone's screens' read. Read-only and one read transaction.
+    public func phoneStoreRead() throws -> PhoneStoreRead {
+        try dbQueue.read { db -> PhoneStoreRead in
+            let sync = try Self.syncStatus(db)
+            let workoutRows = try Row.fetchAll(
+                db, sql: """
+                    SELECT w.id, w.writer_installation_id, w.writer_epoch, w.started_at_ms, w.finished_at_ms,
+                           s.name AS plan_name
+                    FROM workout w
+                    LEFT JOIN planned_session s ON s.id = w.planned_session_id
+                    ORDER BY w.started_at_ms DESC, w.rowid DESC
+                    """)
+            var workouts: [PhoneWorkoutRead] = []
+            for row in workoutRows {
+                let workoutID = try uuid(row, "id")
+                let writer: String = row["writer_installation_id"]
+                let epoch: String = row["writer_epoch"]
+                let startedAtMs: Int64 = row["started_at_ms"]
+                let finishedAtMs: Int64? = row["finished_at_ms"]
+                let planName: String? = row["plan_name"]
+                let lastUpdated = try Int64.fetchOne(
+                    db, sql: """
+                        SELECT MAX(decided_at_ms) FROM operation_inbox
+                        WHERE workout_id = ? AND disposition = 'applied'
+                        """,
+                    arguments: [workoutID.uuidString])
+                var missing: Int64 = 0
+                for sender in sync.senders
+                where sender.installationID.uuidString == writer && sender.epoch.uuidString == epoch {
+                    missing += sender.missingCount
+                }
+                let deferred = try Int64.fetchOne(
+                    db, sql: """
+                        SELECT COUNT(*) FROM operation_inbox
+                        WHERE sender_installation_id = ? AND sender_epoch = ? AND disposition = 'deferred'
+                        """,
+                    arguments: [writer, epoch]) ?? 0
+                let refused = try Int64.fetchOne(
+                    db, sql: "SELECT COUNT(*) FROM operation_inbox WHERE workout_id = ? AND disposition = 'refused'",
+                    arguments: [workoutID.uuidString]) ?? 0
+                workouts.append(PhoneWorkoutRead(
+                    workoutID: workoutID, planName: planName, startedAtMs: startedAtMs, finishedAtMs: finishedAtMs,
+                    summary: try Self.summary(db, workoutID: workoutID),
+                    exercises: try Self.phoneExercises(db, workoutID: workoutID),
+                    lastUpdatedAtMs: lastUpdated, missingCount: missing, deferredCount: deferred,
+                    refusedCount: refused))
+            }
+            let lastApplied = try Int64.fetchOne(
+                db, sql: "SELECT MAX(decided_at_ms) FROM operation_inbox WHERE disposition = 'applied'")
+            return PhoneStoreRead(
+                workouts: workouts, plans: try Self.phonePlans(db), sync: sync, lastAppliedAtMs: lastApplied)
+        }
+    }
+
+    /// The sets of the workout whose weight or reps an applied correction changed from the values
+    /// they were confirmed with, read from the operations this store applied (no history table).
+    static func valuesChanged(_ db: Database, workoutID: UUID) throws -> Set<UUID> {
+        let rows = try Row.fetchAll(
+            db, sql: """
+                SELECT kind, body FROM operation_inbox
+                WHERE workout_id = ? AND kind IN ('confirmSet', 'correctSet') AND disposition = 'applied'
+                """,
+            arguments: [workoutID.uuidString])
+        var confirmed: [UUID: SetValues] = [:]
+        var corrections: [(UUID, SetValues)] = []
+        let decoder = JSONDecoder()
+        for row in rows {
+            let kind: String = row["kind"]
+            let body: Data = row["body"]
+            if kind == OperationKind.confirmSet.rawValue {
+                guard let set = try? decoder.decode(ConfirmSetBody.self, from: body) else {
+                    throw StoreError.corruptRecord("operation_inbox.body")
+                }
+                confirmed[set.attemptID] = set.values
+            } else {
+                guard let correction = try? decoder.decode(CorrectSetBody.self, from: body) else {
+                    throw StoreError.corruptRecord("operation_inbox.body")
+                }
+                corrections.append((correction.attemptID, correction.values))
+            }
+        }
+        var changed = Set<UUID>()
+        for (attemptID, values) in corrections {
+            guard let original = confirmed[attemptID] else { continue }
+            if values.weightGrams != original.weightGrams || values.reps != original.reps { changed.insert(attemptID) }
+        }
+        return changed
+    }
+
+    static func phoneExercises(_ db: Database, workoutID: UUID) throws -> [PhoneExerciseRead] {
+        let rows = try Row.fetchAll(
+            db, sql: """
+                SELECT id, exercise_key, equipment_key, load_convention, implement_count
+                FROM performed_exercise WHERE workout_id = ? ORDER BY position
+                """,
+            arguments: [workoutID.uuidString])
+        let changed = try valuesChanged(db, workoutID: workoutID)
+        var exercises: [PhoneExerciseRead] = []
+        for row in rows {
+            let exerciseID = try uuid(row, "id")
+            let conventionText: String = row["load_convention"]
+            guard let convention = LoadConvention(rawValue: conventionText) else {
+                throw StoreError.corruptRecord("performed_exercise.load_convention")
+            }
+            let slots = try Row.fetchAll(
+                db, sql: """
+                    SELECT o.id, o.ordinal, o.kind, \(Self.slotNumberColumn), \(Self.slotAddedColumn),
+                           a.id AS attempt_id, a.revision, a.weight_grams, a.reps, a.rir, a.prior_attempt_id
+                    FROM set_occurrence o
+                    LEFT JOIN set_attempt a ON a.occurrence_id = o.id AND a.status = 'live'
+                    WHERE o.performed_exercise_id = ?
+                    ORDER BY o.ordinal
+                    """,
+                arguments: [exerciseID.uuidString]
+            ).map { slotRow -> PhoneSlot in
+                let occurrenceID = try uuid(slotRow, "id")
+                let ordinal: Int64 = slotRow["ordinal"]
+                let kindText: String = slotRow["kind"]
+                guard let kind = SlotKind(rawValue: kindText) else { throw StoreError.corruptRecord("set_occurrence.kind") }
+                let number: Int64 = slotRow["slot_number"]
+                let added: Bool = slotRow["slot_added"]
+                let attemptText: String? = slotRow["attempt_id"]
+                let priorText: String? = slotRow["prior_attempt_id"]
+                var live: SummarySet?
+                if let attemptText {
+                    guard let attemptID = UUID(uuidString: attemptText) else {
+                        throw StoreError.corruptRecord("set_attempt.id")
+                    }
+                    let revision: Int64 = slotRow["revision"]
+                    let weightGrams: Int64 = slotRow["weight_grams"]
+                    let reps: Int64 = slotRow["reps"]
+                    let rir: Int64? = slotRow["rir"]
+                    live = SummarySet(
+                        attemptID: attemptID, occurrenceID: occurrenceID, ordinal: ordinal, number: number,
+                        isExtra: added, revision: revision, weightGrams: weightGrams, reps: reps, rir: rir)
+                }
+                return PhoneSlot(
+                    occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added, live: live,
+                    followsRemovedSet: live != nil && priorText != nil,
+                    valuesCorrected: live.map { set -> Bool in changed.contains(set.attemptID) } ?? false)
+            }
+            let exerciseKey: String = row["exercise_key"]
+            let equipmentKey: String = row["equipment_key"]
+            let implementCount: Int64 = row["implement_count"]
+            exercises.append(PhoneExerciseRead(
+                performedExerciseID: exerciseID, exerciseKey: exerciseKey, equipmentKey: equipmentKey,
+                loadConvention: convention, implementCount: implementCount, slots: slots))
+        }
+        return exercises
+    }
+
+    static func phonePlans(_ db: Database) throws -> [PhonePlannedSession] {
+        let sessions = try Row.fetchAll(
+            db, sql: "SELECT id, name, programme_version FROM planned_session ORDER BY programme_version DESC, rowid DESC")
+        var plans: [PhonePlannedSession] = []
+        for session in sessions {
+            let sessionID = try uuid(session, "id")
+            let exercises = try Row.fetchAll(
+                db, sql: """
+                    SELECT id, position, exercise_key, equipment_key, load_convention, implement_count, warmup_sets,
+                           working_sets, rep_target_low, rep_target_high, rest_seconds
+                    FROM planned_exercise WHERE planned_session_id = ? ORDER BY position
+                    """,
+                arguments: [sessionID.uuidString]
+            ).map { row -> PhonePlannedExercise in
+                let conventionText: String = row["load_convention"]
+                guard let convention = LoadConvention(rawValue: conventionText) else {
+                    throw StoreError.corruptRecord("planned_exercise.load_convention")
+                }
+                let position: Int64 = row["position"]
+                let exerciseKey: String = row["exercise_key"]
+                let equipmentKey: String = row["equipment_key"]
+                let implementCount: Int64 = row["implement_count"]
+                let warmupSets: Int64 = row["warmup_sets"]
+                let workingSets: Int64 = row["working_sets"]
+                let repTargetLow: Int64 = row["rep_target_low"]
+                let repTargetHigh: Int64 = row["rep_target_high"]
+                let restSeconds: Int64 = row["rest_seconds"]
+                return PhonePlannedExercise(
+                    plannedExerciseID: try uuid(row, "id"), position: position, exerciseKey: exerciseKey,
+                    equipmentKey: equipmentKey, loadConvention: convention, implementCount: implementCount,
+                    warmupSets: warmupSets, workingSets: workingSets, repTargetLow: repTargetLow,
+                    repTargetHigh: repTargetHigh, restSeconds: restSeconds)
+            }
+            let name: String = session["name"]
+            let programmeVersion: Int64 = session["programme_version"]
+            plans.append(PhonePlannedSession(
+                plannedSessionID: sessionID, name: name, programmeVersion: programmeVersion, exercises: exercises))
+        }
+        return plans
+    }
+}

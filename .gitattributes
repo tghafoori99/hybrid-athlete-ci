@@ -1,0 +1,2 @@
+# Keep every file byte-for-byte as committed (the handover manifest checks sha256).
+* -text

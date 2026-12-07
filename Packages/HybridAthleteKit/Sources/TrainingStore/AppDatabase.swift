@@ -1,0 +1,221 @@
+import Foundation
+import GRDB
+
+/// What the open connection reports about durability. Shown on the diagnostic screen and pinned by tests.
+public struct DurabilitySettings: Equatable, Sendable {
+    public let journalMode: String
+    /// SQLite's numeric value: 2 is FULL.
+    public let synchronous: Int
+    public let fullFsync: Int
+    public let checkpointFullFsync: Int
+    public let foreignKeys: Int
+    public let sqliteVersion: String
+}
+
+public struct LaunchSummary: Equatable, Sendable {
+    public let launchCount: Int
+    /// Each build that has opened this database, in the order first seen.
+    public let builds: [String]
+    public let appliedMigrations: [String]
+}
+
+/// The app's durable store. One serial connection: every write is one SQLite transaction, and a
+/// method returns only after its transaction has committed.
+public final class AppDatabase: Sendable {
+    /// Test seam. Runs inside a write transaction after its statements and just before COMMIT,
+    /// with the name of the operation. The apps never set it.
+    typealias BeforeCommit = @Sendable (Database, String) throws -> Void
+
+    let dbQueue: DatabaseQueue
+    private let beforeCommit: BeforeCommit?
+    public let identity: InstallationIdentity
+
+    /// Opens or creates the database at `path` for `role`.
+    /// Throws `StoreError.roleMismatch` if the file belongs to the other role.
+    public convenience init(path: String, role: DeviceRole, nowMs: Int64 = WallClock.nowMs()) throws {
+        try self.init(path: path, role: role, nowMs: nowMs, beforeCommit: nil)
+    }
+
+    init(path: String, role: DeviceRole, nowMs: Int64, beforeCommit: BeforeCommit?) throws {
+        self.beforeCommit = beforeCommit
+        var configuration = Configuration()
+        configuration.label = "hybrid.store"
+        let queue = try DatabaseQueue(path: path, configuration: configuration)
+
+        // GRDB's own WAL option (Configuration.journalMode = .wal) also lowers `synchronous` to
+        // NORMAL, under which the newest commits can be lost on power failure. A confirmed set
+        // must be durable before the watch says "saved", so WAL is switched on here with
+        // synchronous FULL, and with F_FULLFSYNC on Apple platforms. The values are read back and
+        // the open fails rather than run with weaker settings.
+        try queue.writeWithoutTransaction { db in
+            let mode = try String.fetchOne(db, sql: "PRAGMA journal_mode = WAL")
+            guard mode?.lowercased() == "wal" else {
+                throw StoreError.storage("WAL journal mode is unavailable")
+            }
+            try db.execute(sql: """
+                PRAGMA synchronous = FULL;
+                PRAGMA fullfsync = ON;
+                PRAGMA checkpoint_fullfsync = ON;
+                """)
+            guard try Int.fetchOne(db, sql: "PRAGMA synchronous") == 2 else {
+                throw StoreError.storage("synchronous is not FULL")
+            }
+        }
+
+        try Self.migrator.migrate(queue)
+        identity = try queue.write { db -> InstallationIdentity in
+            try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
+        }
+        dbQueue = queue
+    }
+
+    /// One write transaction. It returns only after COMMIT succeeded; if the body, the seam or
+    /// COMMIT itself throws, nothing is kept and the error reaches the caller.
+    func transaction<T>(_ operation: String, _ body: (Database) throws -> T) throws -> T {
+        try dbQueue.write { db -> T in
+            let value = try body(db)
+            try beforeCommit?(db, operation)
+            return value
+        }
+    }
+
+    /// Forward-only migrations. Never erase the database on a schema change.
+    static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("v1-installation-launch-probe") { db in
+            try db.execute(sql: """
+                CREATE TABLE installation (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    installation_id TEXT NOT NULL,
+                    database_epoch TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('watch', 'phone')),
+                    created_at_ms INTEGER NOT NULL
+                ) STRICT;
+
+                CREATE TABLE launch (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    build TEXT NOT NULL,
+                    launched_at_ms INTEGER NOT NULL
+                ) STRICT;
+
+                CREATE TABLE probe_outbound (
+                    ping_id TEXT PRIMARY KEY,
+                    sequence INTEGER NOT NULL UNIQUE CHECK (sequence > 0),
+                    sent_at_ms INTEGER NOT NULL,
+                    acked_at_ms INTEGER,
+                    receiver_installation_id TEXT,
+                    receiver_epoch TEXT,
+                    receiver_sequence INTEGER,
+                    CHECK (
+                        (acked_at_ms IS NULL AND receiver_installation_id IS NULL
+                            AND receiver_epoch IS NULL AND receiver_sequence IS NULL)
+                        OR (acked_at_ms IS NOT NULL AND receiver_installation_id IS NOT NULL
+                            AND receiver_epoch IS NOT NULL AND receiver_sequence IS NOT NULL)
+                    )
+                ) STRICT;
+
+                CREATE TABLE probe_inbound (
+                    ping_id TEXT PRIMARY KEY,
+                    sender_installation_id TEXT NOT NULL,
+                    sender_epoch TEXT NOT NULL,
+                    sender_sequence INTEGER NOT NULL CHECK (sender_sequence > 0),
+                    sent_at_ms INTEGER NOT NULL,
+                    receiver_sequence INTEGER NOT NULL UNIQUE CHECK (receiver_sequence > 0),
+                    committed_at_ms INTEGER NOT NULL,
+                    UNIQUE (sender_installation_id, sender_epoch, sender_sequence)
+                ) STRICT;
+                """)
+        }
+        // F2. Additive: the v1 tables and their rows are not touched.
+        migrator.registerMigration("v2-workout-sets-operations") { db in
+            try AppDatabase.createWorkoutSchema(db)
+        }
+        // F3-01a. Additive: no v1 or v2 row changes (see `createSessionsSchema`).
+        migrator.registerMigration("v3-sessions-extra-sets-rest") { db in
+            try AppDatabase.createSessionsSchema(db)
+        }
+        // F3-01b. Additive: the watch's settings and the warm-up rest (see
+        // `createWatchSettingsSchema`); no row of v1 to v3 changes.
+        migrator.registerMigration("v4-watch-settings-warmup-rest") { db in
+            try AppDatabase.createWatchSettingsSchema(db)
+        }
+        // F3-07a. Additive: the watch's Health save record (see `createWatchHealthSchema`); no
+        // row of v1 to v4 changes.
+        migrator.registerMigration("v5-watch-health-workout") { db in
+            try AppDatabase.createWatchHealthSchema(db)
+        }
+        return migrator
+    }
+
+    private static func loadOrCreateIdentity(_ db: Database, role: DeviceRole, nowMs: Int64) throws -> InstallationIdentity {
+        let existing = try Row.fetchOne(db, sql: """
+            SELECT installation_id, database_epoch, role, created_at_ms FROM installation WHERE id = 1
+            """)
+        if let existing {
+            let storedRole: String = existing["role"]
+            guard storedRole == role.rawValue else {
+                throw StoreError.roleMismatch(expected: role, found: storedRole)
+            }
+            let createdAtMs: Int64 = existing["created_at_ms"]
+            return InstallationIdentity(
+                installationID: try uuid(existing, "installation_id"),
+                databaseEpoch: try uuid(existing, "database_epoch"),
+                role: role,
+                createdAtMs: createdAtMs)
+        }
+        let created = InstallationIdentity(
+            installationID: UUID(), databaseEpoch: UUID(), role: role, createdAtMs: nowMs)
+        try db.execute(
+            sql: """
+                INSERT INTO installation (id, installation_id, database_epoch, role, created_at_ms)
+                VALUES (1, ?, ?, ?, ?)
+                """,
+            arguments: [created.installationID.uuidString, created.databaseEpoch.uuidString, role.rawValue, nowMs])
+        return created
+    }
+
+    // MARK: Launch log (evidence that data survives an app update)
+
+    /// Records one process launch and returns the totals including it.
+    @discardableResult
+    public func recordLaunch(build: String, nowMs: Int64 = WallClock.nowMs()) throws -> LaunchSummary {
+        try transaction("recordLaunch") { db -> LaunchSummary in
+            try db.execute(
+                sql: "INSERT INTO launch (build, launched_at_ms) VALUES (?, ?)",
+                arguments: [build, nowMs])
+            return try Self.launchSummary(db)
+        }
+    }
+
+    public func launchSummary() throws -> LaunchSummary {
+        try dbQueue.read { db -> LaunchSummary in try Self.launchSummary(db) }
+    }
+
+    private static func launchSummary(_ db: Database) throws -> LaunchSummary {
+        LaunchSummary(
+            launchCount: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM launch") ?? 0,
+            builds: try String.fetchAll(db, sql: "SELECT build FROM launch GROUP BY build ORDER BY MIN(sequence)"),
+            appliedMigrations: try migrator.appliedMigrations(db))
+    }
+
+    // MARK: Diagnostics
+
+    public func durabilitySettings() throws -> DurabilitySettings {
+        try dbQueue.read { db -> DurabilitySettings in
+            DurabilitySettings(
+                journalMode: try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? "",
+                synchronous: try Int.fetchOne(db, sql: "PRAGMA synchronous") ?? -1,
+                fullFsync: try Int.fetchOne(db, sql: "PRAGMA fullfsync") ?? -1,
+                checkpointFullFsync: try Int.fetchOne(db, sql: "PRAGMA checkpoint_fullfsync") ?? -1,
+                foreignKeys: try Int.fetchOne(db, sql: "PRAGMA foreign_keys") ?? -1,
+                sqliteVersion: try String.fetchOne(db, sql: "SELECT sqlite_version()") ?? "")
+        }
+    }
+}
+
+/// Reads a UUID stored as text. Identifiers are stored as uppercase UUID strings throughout.
+func uuid(_ row: Row, _ column: String) throws -> UUID {
+    let text: String = row[column]
+    guard let value = UUID(uuidString: text) else { throw StoreError.corruptRecord(column) }
+    return value
+}

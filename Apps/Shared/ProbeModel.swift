@@ -1,0 +1,143 @@
+import Foundation
+import SwiftUI
+import TrainingStore
+import TrainingSync
+#if os(watchOS)
+import WatchKit
+#endif
+
+/// Owns the store, the link and the retry timer for the whole app, and the F1 diagnostic screen's
+/// state. One instance per process, created at launch so the link is live even when the system
+/// starts the app in the background. The workout screens use its store and are told of changes.
+@MainActor
+final class ProbeModel: ObservableObject {
+    struct Snapshot: Equatable {
+        var build = ""
+        var identity: InstallationIdentity?
+        var launches: LaunchSummary?
+        var durability: DurabilitySettings?
+        var probe: ProbeSnapshot?
+        var pendingOperations: Int?
+        var blockedOperations: Int?
+        var link = WatchLink.Status()
+        var lastCommitMs: Double?
+        var problem: String?
+    }
+
+    static let shared = ProbeModel(role: appRole)
+
+    @Published private(set) var snapshot = Snapshot()
+    private(set) var store: AppDatabase?
+    private var link: WatchLink?
+    private var engine: LinkEngine?
+    private var retry: RetryLoop?
+    private var listeners: [@MainActor () -> Void] = []
+
+    private init(role: DeviceRole) {
+        snapshot.build = Self.buildLabel()
+        do {
+            let store = try AppDatabase(path: StoreLocation.databasePath(), role: role)
+            self.store = store
+            try store.recordLaunch(build: snapshot.build)
+            let link = WatchLink { [weak self] in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+            let engine = LinkEngine(store: store, transport: link, onEvent: { [weak self, weak link] event in
+                link?.record(event)
+                Task { @MainActor [weak self] in self?.handle(event) }
+            })
+            self.link = link
+            self.engine = engine
+            retry = RetryLoop(
+                flush: { [weak engine] in engine?.flush() },
+                hasPending: { [weak engine] in engine?.hasPendingWork() ?? false })
+            link.start(engine: engine)
+        } catch {
+            snapshot.problem = "Store did not open: \(error)"
+        }
+        refresh()
+    }
+
+    /// `listener` runs on the main actor whenever the store or the link may have changed.
+    func addListener(_ listener: @escaping @MainActor () -> Void) {
+        listeners.append(listener)
+    }
+
+    /// The app came to the front or left it. The retry timer runs only while it is in front.
+    func scenePhaseChanged(isActive: Bool) {
+        if isActive { engine?.flush() }
+        retry?.setActive(isActive)
+        refresh()
+    }
+
+    /// A workout command committed: offer its operation to the phone now.
+    func commandCommitted() {
+        engine?.flush()
+        retry?.pendingMayHaveChanged()
+        refresh()
+    }
+
+    /// Called when the system wakes the watch app in the background for the link.
+    func backgroundWake() async {
+        engine?.flush()
+        await link?.waitForPendingContent()
+        refresh()
+    }
+
+    /// Writes one synthetic ping, then offers it to the peer. The success haptic plays only after
+    /// the write has committed.
+    func sendPing() {
+        guard let store else { return }
+        do {
+            let started = DispatchTime.now().uptimeNanoseconds
+            _ = try store.createPing(nowMs: WallClock.nowMs())
+            let finished = DispatchTime.now().uptimeNanoseconds
+            snapshot.lastCommitMs = Double(finished - started) / 1_000_000
+            snapshot.problem = nil
+            #if os(watchOS)
+            WKInterfaceDevice.current().play(.success)
+            #endif
+            engine?.flush()
+            retry?.pendingMayHaveChanged()
+        } catch {
+            snapshot.problem = "Ping was not saved: \(error)"
+            #if os(watchOS)
+            WKInterfaceDevice.current().play(.failure)
+            #endif
+        }
+        refresh()
+    }
+
+    private func handle(_ event: LinkEvent) {
+        retry?.note(event)
+        refresh()
+    }
+
+    private func refresh() {
+        var next = snapshot
+        if let store {
+            next.identity = store.identity
+            next.launches = try? store.launchSummary()
+            next.durability = try? store.durabilitySettings()
+            next.probe = try? store.probeSnapshot()
+            next.pendingOperations = (try? store.pendingOperations())?.count
+            next.blockedOperations = (try? store.blockedOperations())?.count
+        }
+        if let link {
+            next.link = link.status
+        }
+        if next != snapshot {
+            snapshot = next
+        }
+        for listener in listeners {
+            listener()
+        }
+    }
+
+    private static func buildLabel() -> String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+}

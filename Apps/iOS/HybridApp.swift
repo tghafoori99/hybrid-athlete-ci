@@ -1,0 +1,53 @@
+import SwiftUI
+import TrainingStore
+
+/// This target is the phone.
+let appRole = DeviceRole.phone
+
+@main
+struct HybridApp: App {
+    @StateObject private var probe = ProbeModel.shared
+    @StateObject private var phone = PhoneModel.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        // Create the shared models at process start. iOS can launch the app in the background to
+        // hand over a queued transfer before any window exists, and the link must be live then.
+        _ = ProbeModel.shared
+        _ = PhoneModel.shared
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            PhoneRootView(model: phone, probe: probe)
+                // Decision D1: dark only, one palette with the watch.
+                .preferredColorScheme(.dark)
+                .tint(Theme.suggested)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            phone.scenePhaseChanged(isActive: phase == .active)
+            probe.scenePhaseChanged(isActive: phase == .active)
+        }
+    }
+}
+
+/// The tab bar of `docs/design/screens-v1.md` 5.2: Today, Plan, History. Progress (F4) and Coach
+/// (F5) join to the right, so no tab moves. Settings is the gear on Today.
+struct PhoneRootView: View {
+    @ObservedObject var model: PhoneModel
+    @ObservedObject var probe: ProbeModel
+
+    var body: some View {
+        TabView {
+            Tab("Today", systemImage: "sun.max") {
+                NavigationStack { TodayView(model: model, probe: probe) }
+            }
+            Tab("Plan", systemImage: "list.bullet.rectangle") {
+                NavigationStack { PlanView(model: model, probe: probe) }
+            }
+            Tab("History", systemImage: "clock.arrow.circlepath") {
+                NavigationStack { HistoryView(model: model, probe: probe) }
+            }
+        }
+    }
+}

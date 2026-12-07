@@ -1,0 +1,228 @@
+# F1-02 and F1-03. Tests the shared package on Linux, checks on Linux that the tests fail when a
+# rule is deliberately broken, and on a GitHub Mac generates the Xcode project and builds the iPhone
+# app with its embedded watch app, unsigned, for the simulators and for the real device architectures.
+# A green run proves the code compiles and the host tests pass. It does not prove anything about
+# a physical iPhone or Apple Watch: that needs the signed release and a person holding the devices.
+#
+# CI cost (owner, 3 Dec; docs/engineering-workflow.md "CI cost change"):
+# - A push (any branch, main included) runs only `kit-linux`: toolchain, the shard tests, `swift test`
+#   and the GRDB pin check.
+# - workflow_dispatch also runs the mutations, as 4 parallel Linux shards (`kit-mutations`).
+# - `apps-macos` (macOS minutes bill 10x) runs only on workflow_dispatch, and only when `changes`
+#   finds that the branch, against its merge base with origin/main, touches Apps/**, project.yml,
+#   Packages/**/Sources/**, Packages/**/Package.swift or Package.resolved, or this workflow. A run on
+#   main itself (merge base = HEAD) counts as changed. The input force_all runs every job.
+# Before landing, the coordinator dispatches this workflow on the branch head.
+name: native
+
+on:
+  push:
+    paths:
+      - project.yml
+      - Apps/**
+      - Packages/**
+      - ci/mutation_check.py
+      - ci/test_mutation_shard.py
+      - .github/workflows/native.yml
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: Run every job, whatever the branch changes
+        type: boolean
+        default: false
+      mac_runner:
+        description: GitHub macOS runner image for the app builds
+        type: choice
+        options: [macos-26, macos-27, macos-latest]
+        default: macos-26
+      skip_mutations:
+        description: Skip the kit mutations (a toolchain or runner probe only; never for landing)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kit-linux:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    # swift test and the pin check only; the mutations run in kit-mutations.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq libsqlite3-dev sqlite3 python3 > /dev/null
+          { swift --version; uname -srm; echo "sqlite3 $(sqlite3 --version)"; } 2>&1 | tee toolchain-linux.txt
+
+      - name: Mutation shards partition the set (no Swift needed)
+        run: |
+          set -o pipefail
+          { python3 -I -B ci/test_mutation_shard.py; python3 -I -B ci/mutation_check.py --set kit --check; } 2>&1 | tee mutation-shards-linux.txt
+
+      - name: swift test (HybridAthleteKit)
+        run: set -o pipefail; swift test --package-path Packages/HybridAthleteKit 2>&1 | tee kit-test-linux.txt
+
+      - name: GRDB resolved to the pinned commit
+        run: |
+          cat Packages/HybridAthleteKit/Package.resolved | tee resolved-linux.txt
+          grep -q '"version" : "7.12.1"' Packages/HybridAthleteKit/Package.resolved
+          grep -q '"revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d"' Packages/HybridAthleteKit/Package.resolved
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux
+          path: "*-linux.txt"
+          if-no-files-found: ignore
+
+  kit-mutations:
+    if: github.event_name == 'workflow_dispatch' && !inputs.skip_mutations
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    # 305 mutations took over 100 minutes in one job on 3 Dec; a quarter of them per shard.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # n is the number of shards in this list (strategy.job-total); keep it 1..n.
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq libsqlite3-dev sqlite3 python3 > /dev/null
+          { swift --version; uname -srm; echo "sqlite3 $(sqlite3 --version)"; } 2>&1
+
+      - name: Tests must fail when a rule of the store or the link is broken (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          LOG: kit-mutation-linux-shard-${{ matrix.shard }}.txt
+        run: set -o pipefail; python3 ci/mutation_check.py --set kit --shard "$SHARD" 2>&1 | tee "$LOG"
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kit-mutation-linux-shard-${{ matrix.shard }}
+          path: kit-mutation-linux-shard-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+
+  changes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      apps: ${{ steps.diff.outputs.apps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Does the branch touch what the app build compiles?
+        id: diff
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base origin/main HEAD || true)
+          if [ -z "$base" ] || [ "$base" = "$head" ]; then
+            echo "merge base with origin/main is HEAD or missing (a run on main): counts as changed"
+            apps=true
+          else
+            echo "changed since merge base $base:"
+            # Git matches the pathspecs itself, so no path quoting can hide a change (Codex, 4 Dec);
+            # --no-renames counts both sides of a move. Exit 0: no change; 1: changed; any other: fail safe.
+            git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD | tee changed.txt
+            rc=0
+            git diff --no-renames --quiet "$base" HEAD -- 'Apps/' 'project.yml' ':(glob)Packages/**/Sources/**' ':(glob)Packages/**/Package.swift' ':(glob)Packages/**/Package.resolved' '.github/workflows/native.yml' || rc=$?
+            if [ "$rc" = 0 ]; then apps=false; else apps=true; fi
+          fi
+          echo "apps=$apps" | tee -a "$GITHUB_OUTPUT"
+
+  apps-macos:
+    needs: [kit-linux, changes]
+    if: github.event_name == 'workflow_dispatch' && (inputs.force_all || needs.changes.outputs.apps == 'true')
+    runs-on: ${{ inputs.mac_runner || 'macos-26' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same Xcode as the release: the newest released Xcode 26 or later on the runner (never a
+      # beta or preview). Lists every installed Xcode, so a dispatch shows what a runner image offers.
+      - name: Use the newest released Xcode (26 or later)
+        timeout-minutes: 5
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null | tee xcodes-macos.txt || true
+          X=$( { ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null || true; } | { grep -viE 'beta|release_candidate|_rc|preview' || true; } | sort -V | tail -1)
+          [ -n "$X" ] || { echo "::error::no released Xcode 26 or later on this runner"; exit 1; }
+          sudo xcode-select -s "$X"
+
+      - name: Toolchain
+        run: |
+          { sw_vers; uname -m; xcodebuild -version; swift --version; xcodebuild -showsdks | grep -E "iOS|watchOS"; } 2>&1 | tee toolchain-macos.txt
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          { xcodegen --version; xcodegen generate; xcodebuild -list -project Hybrid.xcodeproj; } 2>&1 | tee xcodegen-macos.txt
+
+      - name: Build for the simulators (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hybrid.xcodeproj \
+            -scheme Hybrid \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build-sim-macos.txt | grep -E "error:|warning: .*(Apps|HybridAthleteKit)/|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build-sim-macos.txt
+
+      - name: Build for the device architectures (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hybrid.xcodeproj \
+            -scheme Hybrid \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build-device-macos.txt | grep -E "error:|warning: .*(Apps|HybridAthleteKit)/|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build-device-macos.txt
+
+      - name: What was built
+        if: always()
+        run: |
+          {
+            echo "== products"
+            find build -name "*.app" -maxdepth 6 -not -path "*/PackageFrameworks/*" 2>/dev/null
+            echo "== watch app embedded in the iPhone app"
+            find build -path "*Hybrid.app/Watch/*.app" -maxdepth 8 2>/dev/null
+            echo "== architectures"
+            for b in build/device/Build/Products/Release-iphoneos/Hybrid.app/Hybrid \
+                     build/device/Build/Products/Release-iphoneos/Hybrid.app/Watch/HybridWatch.app/HybridWatch; do
+              [ -f "$b" ] && lipo -info "$b"
+            done
+            echo "== packages Xcode resolved"
+            cat Hybrid.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved 2>/dev/null || echo "(no resolved file in the generated project)"
+          } 2>&1 | tee products-macos.txt
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos
+          path: "*-macos.txt"
+          if-no-files-found: ignore

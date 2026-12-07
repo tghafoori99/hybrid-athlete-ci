@@ -1,0 +1,28 @@
+.build/
+.swiftpm/
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+
+# Local-only data and secrets; do not put real health data in this workspace.
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.p8
+*.xcuserstate
+xcuserdata/
+DerivedData/
+*.xcarchive
+*.ipa
+.local/
+private-data/
+HealthExport/
+
+# Generated on the build machine by XcodeGen from project.yml
+*.xcodeproj/
+Apps/iOS/Info.plist
+Apps/watchOS/Info.plist
+build/

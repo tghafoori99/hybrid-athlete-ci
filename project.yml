@@ -1,0 +1,119 @@
+# XcodeGen project for the hybrid athlete apps. A GitHub Mac turns this into Hybrid.xcodeproj;
+# nothing here is secret. DEVELOPMENT_TEAM is supplied by the release workflow, never stored here.
+#
+# Bundle identifiers are the apps' permanent identity: the data on the devices belongs to them,
+# so they must not change once a build has been installed.
+name: Hybrid
+options:
+  bundleIdPrefix: com.tghafoori
+  deploymentTarget:
+    # The Series 10 shipped with watchOS 11, which needs iOS 18 on the paired iPhone.
+    iOS: "18.0"
+    watchOS: "11.0"
+  createIntermediateGroups: true
+packages:
+  HybridAthleteKit:
+    path: Packages/HybridAthleteKit
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # The app targets use Swift 5 language mode; the shared package uses Swift 6 mode.
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+targets:
+  Hybrid:
+    type: application
+    platform: iOS
+    sources:
+      - Apps/iOS
+      - Apps/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tghafoori.hybridathlete
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Swift 5 language mode (decision D-F1-05) with complete concurrency checking: the apps
+        # run notification, timer and link callbacks on several threads.
+        SWIFT_STRICT_CONCURRENCY: complete
+        # F3-07a: HealthKit. Apple shows a watch app's Health permission with the paired phone's
+        # app record, so the phone carries the capability and the usage strings too; it requests
+        # nothing in F3-07a.
+        CODE_SIGN_ENTITLEMENTS: Apps/Entitlements/Hybrid.entitlements
+    attributes:
+      SystemCapabilities:
+        com.apple.HealthKit:
+          enabled: 1
+    info:
+      path: Apps/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Hybrid
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        ITSAppUsesNonExemptEncryption: false
+        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch.
+        NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.
+    dependencies:
+      - package: HybridAthleteKit
+        product: TrainingStore
+      - package: HybridAthleteKit
+        product: TrainingSync
+      - package: HybridAthleteKit
+        product: TrainingSession
+      # The watch app travels inside the iPhone app, so one TestFlight build carries both.
+      - target: HybridWatch
+        embed: true
+        copy:
+          destination: productsDirectory
+          subpath: $(CONTENTS_FOLDER_PATH)/Watch
+    scheme: {}
+  HybridWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - Apps/watchOS
+      - Apps/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tghafoori.hybridathlete.watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Swift 5 language mode (decision D-F1-05) with complete concurrency checking: the apps
+        # run notification, timer and link callbacks on several threads.
+        SWIFT_STRICT_CONCURRENCY: complete
+        SKIP_INSTALL: YES
+        # F3-07a: HealthKit, for the workout session and the save to Health.
+        CODE_SIGN_ENTITLEMENTS: Apps/Entitlements/HybridWatch.entitlements
+    attributes:
+      SystemCapabilities:
+        com.apple.HealthKit:
+          enabled: 1
+    info:
+      path: Apps/watchOS/Info.plist
+      properties:
+        CFBundleDisplayName: Hybrid
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.tghafoori.hybridathlete
+        # F3-07a: a running workout session keeps the app running with the wrist down. Apple's
+        # "Running workout sessions": "Workout sessions require the Workout processing background
+        # mode. If your app plays audio or provides haptic feedback during the workout session,
+        # you must also add the Audio background mode." The rest-end haptic is such feedback.
+        WKBackgroundModes:
+          - workout-processing
+        UIBackgroundModes:
+          - audio
+        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch.
+        NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.
+    dependencies:
+      - package: HybridAthleteKit
+        product: TrainingStore
+      - package: HybridAthleteKit
+        product: TrainingSync
+      - package: HybridAthleteKit
+        product: TrainingSession
