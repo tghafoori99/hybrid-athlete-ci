@@ -280,7 +280,7 @@ struct PlannedCount: Equatable, Sendable {
 func plannedCount(_ workout: PhoneWorkoutRead) -> PlannedCount {
     var count = PlannedCount()
     for exercise in workout.summary.exercises {
-        count.planned += exercise.dueSetCount
+        count.planned += exercise.plannedSetCount
         count.logged += exercise.loggedPlannedSetCount
         count.extras += Int64(exercise.extraSets.count)
     }
@@ -322,8 +322,6 @@ public struct PhoneExerciseBlock: Equatable, Sendable {
     public let rows: [PhoneSetLine]
     /// "27 reps · volume 1,512 kg · warm-up not counted", for this exercise only.
     public let footer: String
-    /// F3-03: swapped out, skipped or left out for time.
-    public internal(set) var facts: [ChangeFact] = []
 }
 
 public struct PhoneWorkoutDetail: Equatable, Sendable {
@@ -364,7 +362,7 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
         if finished && settled && !workout.summary.isComplete {
             var notDone: Int64 = 0
             for exercise in workout.summary.exercises {
-                notDone += max(0, exercise.dueSetCount - exercise.loggedPlannedSetCount)
+                notDone += max(0, exercise.plannedSetCount - exercise.loggedPlannedSetCount)
             }
             let fate = workout.refusedCount > 0 ? " not on this phone." : " not done."
             banners.append(PhoneBanner(
@@ -382,7 +380,7 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
             let summary = workout.summary.exercises.first { item -> Bool in
                 item.performedExerciseID == exercise.performedExerciseID
             }
-            blocks.append(block(exercise, summary, settled: settled).showing(summary, of: workout.summary))
+            blocks.append(block(exercise, summary, settled: settled))
         }
         return PhoneWorkoutDetail(
             workoutID: workout.workoutID, title: workoutTitle(workout), isFinished: finished, chip: chip,

@@ -2,7 +2,8 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P4 Plan: the training block (F5-01), the workouts and the library.
+/// P4 Plan: the workouts and the library. The slot above Workouts is kept free for the F5 training
+/// block; nothing is drawn there.
 struct PlanView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -32,7 +33,6 @@ struct PlanView: View {
 
     private func content(_ library: PlanLibrary) -> some View {
         List {
-            BlockSection(blocks: BlockModel.shared, model: model)
             Section {
                 ForEach(library.workouts.filter { !$0.isArchived }) { workout in
                     NavigationLink {

@@ -17,7 +17,6 @@ public enum MainCommand: String, Equatable, Sendable {
         case .remove: self = .undo
         case .finish: self = .finish
         case .correct, .addSet, .extendRest, .effort: self = .other
-        case .change: self = .other
         }
     }
 }
@@ -147,8 +146,6 @@ public enum ExerciseMark: String, Sendable, CaseIterable {
     case current
     /// Grey ring: started or not, not the current one.
     case open
-    /// F3-03: swapped out, and skipped or left out for time.
-    case swapped, skipped
 }
 
 public struct ExerciseRow: Equatable, Sendable {
@@ -254,7 +251,6 @@ extension WatchFeedback {
             case .remove: return .directionDown
             case .log, .addAndLog, .correct, .addSet: return .success
             case .extendRest, .effort: return nil
-            case .change(_, _, let request, _): return request.action == .undo ? .directionDown : .success
             }
         }
     }
@@ -286,8 +282,6 @@ extension WatchScreen {
             return StateLine(icon: .notLogged, text: "\(from) · not logged", tone: .suggested)
         case .planSuggestion:
             return StateLine(icon: .notLogged, text: "Suggested · not logged", tone: .suggested)
-        case .lastTime:
-            return StateLine(icon: .notLogged, text: current.lastTimeText, tone: .suggested)
         case .adjusted, .loggedValues:
             return StateLine(icon: .notLogged, text: "Changed · not logged", tone: .quiet)
         }
@@ -428,8 +422,6 @@ extension WatchScreen {
             let mark: ExerciseMark
             if phase == .logging, item.performedExerciseID == exerciseID {
                 mark = .current
-            } else if let changed = changedMark(item) {
-                mark = changed
             } else if item.plannedSetCount > 0, item.loggedPlannedSetCount >= item.plannedSetCount {
                 mark = .done
             } else {
@@ -455,12 +447,6 @@ extension WatchScreen {
             case .done: state = "done"
             case .current: state = "now"
             case .open: state = item.loggedWorkingSetCount > 0 ? "started" : "not started"
-            case .swapped: state = "swapped out"
-            case .skipped: state = "not done today"
-            }
-            if item.change != .none {
-                detail = changedDetail(item, detail)
-                spokenDetail = detail
             }
             return ExerciseRow(
                 performedExerciseID: item.performedExerciseID, name: item.name, mark: mark, detail: detail,

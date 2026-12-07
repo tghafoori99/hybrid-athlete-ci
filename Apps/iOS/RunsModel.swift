@@ -69,7 +69,5 @@ final class RunsModel: ObservableObject {
     func reload() {
         let next = (try? store?.healthRunsRead()).map { read in PhoneRuns(read) }
         if next != runs { runs = next }
-        // F5-01: a run can fulfil a planned one.
-        BlockModel.shared.reload()
     }
 }

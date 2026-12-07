@@ -14,6 +14,8 @@ import GRDB
 public struct PhonePlanState: Codable, Equatable, Sendable {
     public let pairingID: UUID
     public let plan: PlanSnapshot
+    /// F3-05: true from a restored store. Nil, and then not in the state, from any other.
+    public let isRestored: Bool?
 }
 
 /// What the watch publishes.
@@ -101,7 +103,8 @@ extension AppDatabase {
                 guard let plan = try PlanPublishing.current(db),
                       let row = try Row.fetchOne(db, sql: "SELECT pairing_id FROM plan_watch WHERE id = 1")
                 else { return nil }
-                return try PlanStateWire.encode(.phone(PhonePlanState(pairingID: try uuid(row, "pairing_id"), plan: plan)))
+                return try PlanStateWire.encode(.phone(PhonePlanState(
+                    pairingID: try uuid(row, "pairing_id"), plan: plan, isRestored: try Self.isRestored(db))))
             case .watch:
                 return try PlanStateWire.encode(.watch(try Self.watchPlanState(db, me)))
             }
@@ -128,11 +131,12 @@ extension AppDatabase {
 
     // MARK: The watch
 
-    /// Records the pairing ID of the phone's state just read, whether or not its plan is taken.
-    public func hearPhone(_ pairingID: UUID, installationID: UUID? = nil) throws {
+    /// Records the pairing ID of the phone's state just read, whether or not its plan is taken. Only of
+    /// a phone that counts (`requirePhoneInUse`, F3-05).
+    public func hearPhone(_ pairingID: UUID, of phoneEpoch: UUID, isRestored: Bool? = nil) throws {
         try requireWatch()
         try transaction("hearPhone") { db -> Void in
-            if let installationID { try Self.heard(db, phone: installationID) }
+            try Self.requirePhoneInUse(db, phoneEpoch, isRestored: isRestored)
             try db.execute(
                 sql: """
                     INSERT INTO heard_phone (id, pairing_id) VALUES (1, ?)

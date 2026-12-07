@@ -119,29 +119,6 @@ final class WatchWorkoutModel: ObservableObject {
     func saveCorrection(_ shown: ShownKey?) { run(session?.beginCorrect(shown)) }
     func removeSet(_ shown: ShownKey?) { run(session?.beginRemove(shown)) }
 
-    // F3-03: changes to today's workout. The plan stays as it is.
-    func openSwap(_ exerciseID: UUID) {
-        session?.openSwap(exerciseID)
-        publish()
-    }
-
-    func closeSwap(_ shown: ShownKey?) {
-        session?.closeSwap(shown)
-        publish()
-    }
-
-    func swap(_ optionID: String, _ shown: ShownKey?) { run(session?.beginSwap(optionID, shown)) }
-    func skipExercise(_ shown: ShownKey?) { run(session?.beginSkip(shown)) }
-    func doLater(_ shown: ShownKey?) { run(session?.beginLater(shown)) }
-    func doNow(_ exerciseID: UUID, from shown: UUID?) { run(session?.beginDoNow(exerciseID, from: shown)) }
-    func undoChange(_ shown: ShownKey?) { run(session?.beginUndoChange(shown)) }
-    func leaveOut(_ plan: TimePlan) { run(session?.beginLeaveOut(plan)) }
-
-    func setTimeLimit(_ minutes: Int64?) {
-        if session?.setTimeLimit(minutes, nowMs: WallClock.nowMs()) == true { click() }
-        publish()
-    }
-
     /// "+30 s": the click on the tap, the write after.
     func extendRest(_ shown: ShownKey?) {
         guard let command = session?.beginExtendRest(shown) else { return publish() }
@@ -249,11 +226,6 @@ final class WatchWorkoutModel: ObservableObject {
         }
         if case .finish = command.action, session.screen.phase == .summary {
             listDetail = nil
-        }
-        if case .change(_, _, let request, let shownExerciseID) = command.action, case .changed(let change) = outcome {
-            listDetail = nil
-            // To the entry when the exercise on screen is another one now.
-            if request.action == .now || change.currentExerciseID != shownExerciseID { page = .now }
         }
         if case .start = command.action, session.screen.phase == .logging {
             page = .now

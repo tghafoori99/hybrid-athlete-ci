@@ -222,22 +222,6 @@ final class StoreFlushTests: XCTestCase {
         XCTAssertEqual(store.flushStatus.failures, 1)
     }
 
-    func testEachApprovalAndEndOfABlockIsFlushed() throws {
-        // F5-01's writes use the same transaction.
-        let calls = SyncCalls()
-        let phone = try AppDatabase(
-            path: path, role: .phone, nowMs: 1,
-            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
-        XCTAssertEqual(calls.take().count, 1)
-        let draft = BlockSample.draft(BlockSample.plan([1: [BlockSample.bjj()]]))
-        XCTAssertTrue(try phone.approve(draft))
-        XCTAssertEqual(calls.take().count, 1)
-        XCTAssertTrue(try phone.endBlock(draft.blockID, timeZone: BlockSample.utc, nowMs: BlockSample.noon(1)))
-        XCTAssertEqual(calls.take().count, 1)
-        _ = try phone.trainingBlocks()
-        XCTAssertEqual(calls.take().count, 0)
-    }
-
     func testEachBJJSaveEditAndDeleteIsFlushed() throws {
         // F4-03's writes use the same transaction.
         let calls = SyncCalls()
