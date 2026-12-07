@@ -113,8 +113,8 @@ final class LastTimeTests: XCTestCase {
             XCTAssertEqual(ran.filter { text -> Bool in text.contains("INSERT INTO set_attempt") }.count, 1)
             XCTAssertFalse(ran.contains { text -> Bool in text.contains("JOIN operation_outbox made") }, "undo is not read")
             XCTAssertEqual(
-                ran.filter { text -> Bool in text.contains("SELECT body FROM workout_change") }.count, changes ? 1 : 0,
-                "the changes are read once, and only when there are any")
+                ran.filter { text -> Bool in text.contains("SELECT body FROM workout_change") }.count, changes ? 2 : 0,
+                "once for the screen and once for the rest alert, which read the workout before F3-03 too; none without changes")
             XCTAssertNil(session.screen.changeUndo)
         }
     }
