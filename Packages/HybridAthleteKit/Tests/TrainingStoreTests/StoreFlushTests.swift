@@ -245,14 +245,13 @@ final class StoreFlushTests: XCTestCase {
             path: path, role: .phone, nowMs: 1,
             flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
         XCTAssertEqual(calls.take().count, 1)
-        try phone.turnPlannedRuns(on: true, nowMs: 2)
+        try phone.turnPlannedRuns(on: true)
         XCTAssertEqual(calls.take().count, 1)
-        try phone.recordRunPlans([UUID(): UUID()], nowMs: 3)
+        try phone.recordRunPlans([UUID(): UUID()], blockID: UUID())
         XCTAssertEqual(calls.take().count, 1)
-        try phone.turnPlannedRuns(on: false, nowMs: 4)
+        try phone.turnPlannedRuns(on: false)
         XCTAssertEqual(calls.take().count, 1)
-        _ = try phone.plannedRunSetting()
-        _ = try phone.runsWithoutPlan(sinceMs: 0)
+        _ = try phone.plannedRunsAreOn()
         XCTAssertEqual(calls.take().count, 0)
     }
 

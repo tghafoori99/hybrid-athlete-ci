@@ -24,7 +24,6 @@ public protocol PlannedRunScheduler: Sendable {
     func requestAccess() async -> PlannedRunAccess
     func held() async -> [HeldRun]
     func schedule(_ run: PlannedRun) async
-    func remove(_ entry: HeldRun) async
     /// Per Health UUID of a run, the plan it was started from. Runs without one are left out.
     func plans(of runIDs: [UUID]) async throws -> [UUID: UUID]
 }
@@ -32,10 +31,12 @@ public protocol PlannedRunScheduler: Sendable {
 public enum PlannedRunOutcome: Equatable, Sendable {
     /// The switch was never turned on: Apple was asked nothing.
     case neverOn
-    /// Another sync is under way; it starts over for this one.
+    /// Another sync is under way; it starts over if the store has changed since.
     case busy
-    /// The wanted runs that the Workout app holds. Empty when the switch is off.
+    /// A read showed exactly these runs in the Workout app. Empty when the switch is off or there is no block.
     case done(Set<UUID>)
+    /// Apple did not add or remove everything. These runs are there as wanted.
+    case partly(Set<UUID>)
     /// The switch is on, but Apple does not allow it. Nothing was changed.
     case notAllowed(PlannedRunAccess)
     /// The store could not be read or written.
@@ -49,7 +50,6 @@ public actor PlannedRunSyncer {
     private let timeZone: @Sendable () -> TimeZone
     private let nowMs: @Sendable () -> Int64
     private var isSyncing = false
-    private var isStale = false
 
     public init(
         store: AppDatabase, scheduler: any PlannedRunScheduler,
@@ -66,7 +66,7 @@ public actor PlannedRunSyncer {
     /// nothing: `sync` comes after it.
     public func turnOn() async throws -> PlannedRunAccess {
         let access = await scheduler.requestAccess()
-        if access == .allowed { try store.turnPlannedRuns(on: true, nowMs: nowMs()) }
+        if access == .allowed { try store.turnPlannedRuns(on: true) }
         return access
     }
 
@@ -75,54 +75,81 @@ public actor PlannedRunSyncer {
         try store.turnPlannedRuns(on: false)
     }
 
-    /// Safe to call at any time and any number of times.
-    public func sync() async -> PlannedRunOutcome {
-        guard !isSyncing else {
-            isStale = true
-            return .busy
-        }
-        isSyncing = true
-        defer { isSyncing = false }
-        var outcome = PlannedRunOutcome.failed
-        repeat {
-            isStale = false
-            outcome = await syncOnce()
-        } while isStale
-        return outcome
+    /// What a pass works from. If any of it changed, the pass was overtaken.
+    private struct Target: Equatable {
+        let isOn: Bool
+        let read: BlockStoreRead
+        let today: TrainingDay
+        let timeZone: TimeZone
     }
 
-    private func syncOnce() async -> PlannedRunOutcome {
+    /// Nil when the switch was never turned on.
+    private func load() throws -> Target? {
+        guard let isOn = try store.plannedRunsAreOn() else { return nil }
+        let now = nowMs()
+        let zone = timeZone()
+        return Target(
+            isOn: isOn, read: try store.trainingBlocks(timeZone: zone, nowMs: now),
+            today: TrainingDay(now, timeZone: zone), timeZone: zone)
+    }
+
+    /// Safe to call at any time and any number of times.
+    public func sync() async -> PlannedRunOutcome {
+        guard !isSyncing else { return .busy }
+        isSyncing = true
+        defer { isSyncing = false }
         do {
-            guard let setting = try store.plannedRunSetting() else { return .neverOn }
-            var wanted: [PlannedRun] = []
-            if setting.isOn {
-                let access = await scheduler.access()
-                guard access == .allowed else { return .notAllowed(access) }
-                // First: a run that is linked to its plan decides what is still to do.
-                try await readPlans(since: setting.firstOnAtMs)
-                let now = nowMs()
-                let zone = timeZone()
-                wanted = try store.trainingBlocks(timeZone: zone, nowMs: now)
-                    .plannedRuns(today: TrainingDay(now, timeZone: zone), timeZone: zone, limit: scheduler.limit)
-            }
-            let changes = PlannedRunChanges(held: await scheduler.held(), wanted: wanted)
-            for entry in changes.remove { await scheduler.remove(entry) }
-            for run in changes.add { await scheduler.schedule(run) }
-            guard !wanted.isEmpty else { return .done([]) }
-            let held = Set(await scheduler.held().map { entry -> UUID in entry.planID })
-            return .done(held.intersection(wanted.map { run -> UUID in run.id }))
+            var target: Target?
+            var outcome: PlannedRunOutcome?
+            repeat {
+                target = try load()
+                guard let target else { return .neverOn }
+                outcome = try await pass(target)
+            } while try outcome == nil || load() != target
+            return outcome ?? .failed
         } catch {
             return .failed
         }
     }
 
-    /// Asks again for recent runs without a known plan: Apple may have it later than the run. Without an answer
-    /// the rules of the block go on as they are.
-    private func readPlans(since firstOnAtMs: Int64) async throws {
-        let recentMs = nowMs() - Int64(BlockStoreRead.plannedRunDays) * 86_400_000
-        let runs = try store.runsWithoutPlan(sinceMs: max(firstOnAtMs, recentMs))
-        guard !runs.isEmpty, let plans = try? await scheduler.plans(of: runs), !plans.isEmpty else { return }
-        try store.recordRunPlans(plans, nowMs: nowMs())
+    /// Nil when it has to start over: it was overtaken, or it stored links. After each wait for Apple it looks
+    /// again before it writes anything.
+    private func pass(_ target: Target) async throws -> PlannedRunOutcome? {
+        var wanted: [PlannedRun] = []
+        // Without a running block there is only something to take out.
+        if target.isOn, let block = target.read.active(on: target.today) {
+            let access = await scheduler.access()
+            guard access == .allowed else { return .notAllowed(access) }
+            // First: a run that is linked to its plan decides what is still to do. Apple may have the link later
+            // than the run, so it is asked again each time; without an answer the block's rules go on as they are.
+            let runs = target.read.runsWithoutPlan(today: target.today, timeZone: target.timeZone)
+            if !runs.isEmpty, let plans = try? await scheduler.plans(of: runs), !plans.isEmpty {
+                guard try load() == target else { return nil }
+                try store.recordRunPlans(plans, blockID: block.id)
+                return nil
+            }
+            wanted = target.read.plannedRuns(today: target.today, timeZone: target.timeZone, limit: scheduler.limit)
+        }
+        var changes = await compare(wanted, target)
+        if !changes.remove.isEmpty {
+            for entry in changes.remove {
+                guard try load() == target else { return nil }
+                await entry.remove()
+            }
+            changes = await compare(wanted, target)
+        }
+        if !changes.add.isEmpty {
+            for run in changes.add {
+                guard try load() == target else { return nil }
+                await scheduler.schedule(run)
+            }
+            changes = await compare(wanted, target)
+        }
+        return changes.remove.isEmpty && changes.add.isEmpty ? .done(changes.kept) : .partly(changes.kept)
+    }
+
+    private func compare(_ wanted: [PlannedRun], _ target: Target) async -> PlannedRunChanges {
+        PlannedRunChanges(held: await scheduler.held(), wanted: wanted, timeZone: target.timeZone)
     }
 }
 
@@ -131,6 +158,7 @@ public struct PlannedRunsSwitch: Equatable, Sendable {
     public static let title = "Runs on the watch"
     public static let refused = "Not allowed. Allow it for Hybrid in Settings."
     public static let notAsked = "Not allowed yet. Turn it off and on again."
+    public static let stillThere = "Some runs are still on the watch."
     public static let unavailable = "Not available on this iPhone."
 
     public private(set) var isOn: Bool
@@ -172,9 +200,13 @@ public struct PlannedRunsSwitch: Equatable, Sendable {
     }
 
     public mutating func synced(_ outcome: PlannedRunOutcome) {
-        guard isOn else { return }
+        guard isOn else {
+            if case .partly = outcome { line = Self.stillThere }
+            if case .done = outcome, line == Self.stillThere { line = nil }
+            return
+        }
         switch outcome {
-        case .done(let plans):
+        case .done(let plans), .partly(let plans):
             onWatch = plans
             line = nil
         case .notAllowed(let access):

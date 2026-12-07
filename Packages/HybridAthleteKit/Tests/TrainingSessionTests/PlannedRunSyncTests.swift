@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import XCTest
 @testable import TrainingSession
 @testable import TrainingStore
@@ -6,18 +7,27 @@ import XCTest
 /// The Workout app as the syncer sees it: a plain list of entries. It does not stop a second entry for one plan,
 /// and reports no failure, as Apple's does not.
 private actor FakeWorkoutApp: PlannedRunScheduler {
+    enum Call: Equatable { case access, request, held, add, remove, plans }
+
+    struct Entry {
+        let key = UUID()
+        let planID: UUID
+        let date: DateComponents
+    }
+
     nonisolated let limit: Int
-    private(set) var entries: [HeldRun] = []
-    private(set) var calls = 0
-    private(set) var requests = 0
+    private(set) var entries: [Entry] = []
+    /// Every call, in order, also one that changed nothing.
+    private(set) var log: [Call] = []
     /// Entries added or removed.
     private(set) var writes = 0
     private var answer: PlannedRunAccess
     private var current = PlannedRunAccess.notAsked
     private var writesLeft = Int.max
+    private var refusesRemovals = false
     private var links: [UUID: UUID] = [:]
     private var failsPlans = false
-    private var holds = false
+    private var slowCall: Call?
     private var waiting: CheckedContinuation<Void, Never>?
 
     init(answer: PlannedRunAccess = .allowed, limit: Int = 50) {
@@ -31,18 +41,25 @@ private actor FakeWorkoutApp: PlannedRunScheduler {
     func setAnswer(_ access: PlannedRunAccess) { answer = access }
     /// Nothing reaches the app after `count` more writes, as when the process ends.
     func stop(after count: Int) { writesLeft = count }
+    func refuseRemovals(_ refuses: Bool) { refusesRemovals = refuses }
     func link(_ runID: UUID, to planID: UUID) { links[runID] = planID }
     func failPlans(_ fails: Bool) { failsPlans = fails }
-    func repeatFirst() { entries.append(entries[0]) }
-    func hold() { holds = true }
+    func repeatFirst() { entries.append(Entry(planID: entries[0].planID, date: entries[0].date)) }
+    /// The next `call` is answered only after `release`.
+    func hold(_ call: Call) { slowCall = call }
     func release() {
-        holds = false
         waiting?.resume()
         waiting = nil
     }
 
+    private func take(_ call: Call) async {
+        log.append(call)
+        guard slowCall == call else { return }
+        slowCall = nil
+        await withCheckedContinuation { continuation in waiting = continuation }
+    }
+
     private func mayWrite() -> Bool {
-        calls += 1
         guard writesLeft > 0 else { return false }
         writesLeft -= 1
         writes += 1
@@ -50,34 +67,35 @@ private actor FakeWorkoutApp: PlannedRunScheduler {
     }
 
     func access() async -> PlannedRunAccess {
-        calls += 1
+        await take(.access)
         return current
     }
 
     func requestAccess() async -> PlannedRunAccess {
-        calls += 1
-        requests += 1
+        await take(.request)
         current = answer
         return current
     }
 
     func held() async -> [HeldRun] {
-        calls += 1
-        if holds, waiting == nil { await withCheckedContinuation { continuation in waiting = continuation } }
-        return entries
+        await take(.held)
+        return entries.map { entry -> HeldRun in
+            HeldRun(planID: entry.planID, date: entry.date) { await self.remove(entry.key) }
+        }
     }
 
     func schedule(_ run: PlannedRun) async {
-        if mayWrite() { entries.append(HeldRun(planID: run.id, date: run.date)) }
+        await take(.add)
+        if mayWrite() { entries.append(Entry(planID: run.id, date: run.date)) }
     }
 
-    func remove(_ entry: HeldRun) async {
-        guard mayWrite(), let index = entries.firstIndex(of: entry) else { return }
-        entries.remove(at: index)
+    private func remove(_ key: UUID) async {
+        await take(.remove)
+        if !refusesRemovals, mayWrite() { entries.removeAll { entry -> Bool in entry.key == key } }
     }
 
     func plans(of runIDs: [UUID]) async throws -> [UUID: UUID] {
-        calls += 1
+        await take(.plans)
         if failsPlans { throw StoreError.storage("injected failure") }
         return links.filter { item -> Bool in runIDs.contains(item.key) }
     }
@@ -93,7 +111,7 @@ final class PlannedRunSyncTests: XCTestCase {
     private func noon(_ day: Int) -> Int64 { 1_795_996_800_000 + Int64(day) * 86_400_000 + 43_200_000 }
 
     /// An easy run on Tuesday and a long one on Saturday, for four weeks.
-    private func draft() -> BlockDraft {
+    private func draft(from first: Int = 0) -> BlockDraft {
         let days = (0..<28).map { day -> [BlockSession] in
             switch day % 7 {
             case 1: return [BlockSession(.run(isLong: false, minutes: 20))]
@@ -102,9 +120,10 @@ final class PlannedRunSyncTests: XCTestCase {
             }
         }
         let plan = BlockPlan(
-            name: "Block", startDay: monday, weekCount: 4, gymLimits: [Int64](repeating: 60, count: 7),
+            name: "Block", startDay: monday.adding(first), weekCount: 4, gymLimits: [Int64](repeating: 60, count: 7),
             efforts: Array(BlockRules.efforts.prefix(4)), days: days)
-        return BlockDraft(blockID: UUID(), versionID: UUID(), basedOn: 0, effectiveDay: monday, plan: plan)
+        return BlockDraft(
+            blockID: UUID(), versionID: UUID(), basedOn: 0, effectiveDay: plan.startDay, plan: plan)
     }
 
     /// A phone with the block approved on its first day.
@@ -133,13 +152,13 @@ final class PlannedRunSyncTests: XCTestCase {
             read, library: try phone.planLibrary(), onWatch: onWatch, nowMs: noon(day), clock: PhoneClock(timeZone: utc)))
     }
 
-    private func addRun(_ phone: AppDatabase, day: Int) throws -> UUID {
+    private func addRun(_ phone: AppDatabase, day: Int, importedOn importDay: Int? = nil) throws -> UUID {
         let id = UUID()
         let run = HealthRunSample(
             healthUUID: id, activity: .running, sourceName: "Source", sourceBundle: "com.example.runner", device: nil,
             startedAtMs: noon(day), endedAtMs: noon(day) + 1_200_000, durationSeconds: 1_200, distanceMeters: nil,
             averageHeartRate: nil, activeEnergyKilocalories: nil, isIndoor: nil)
-        try phone.commitHealthRuns(HealthRunPage(added: [run], deleted: [], anchor: Data([1])), nowMs: noon(day))
+        try phone.commitHealthRuns(HealthRunPage(added: [run], deleted: [], anchor: Data([1])), nowMs: noon(importDay ?? day))
         return id
     }
 
@@ -161,25 +180,25 @@ final class PlannedRunSyncTests: XCTestCase {
         let syncer = makeSyncer(phone, app)
         var outcome = await syncer.sync()
         XCTAssertEqual(outcome, .neverOn)
-        var calls = await app.calls
-        XCTAssertEqual(calls, 0)
+        var calls = await app.log
+        XCTAssertEqual(calls, [])
 
         // Refused: the switch stays off and nothing is scheduled.
         var access = try await syncer.turnOn()
         XCTAssertEqual(access, .refused)
-        XCTAssertNil(try phone.plannedRunSetting())
+        XCTAssertNil(try phone.plannedRunsAreOn())
         outcome = await syncer.sync()
         XCTAssertEqual(outcome, .neverOn)
-        calls = await app.calls
-        XCTAssertEqual(calls, 1, "the question")
+        calls = await app.log
+        XCTAssertEqual(calls, [.request])
 
         await app.setAnswer(.allowed)
         access = try await syncer.turnOn()
         XCTAssertEqual(access, .allowed)
         _ = await syncer.sync()
         _ = await syncer.sync()
-        let requests = await app.requests
-        XCTAssertEqual(requests, 2, "once each time it is turned on, never by a sync")
+        calls = await app.log
+        XCTAssertEqual(calls.filter { call -> Bool in call == .request }.count, 2, "once each time it is turned on, never by a sync")
         let scheduled = await days(app)
         XCTAssertEqual(scheduled, [1, 5, 8, 12])
     }
@@ -196,7 +215,7 @@ final class PlannedRunSyncTests: XCTestCase {
         XCTAssertEqual(outcome, .notAllowed(.refused))
         let after = await app.writes
         XCTAssertEqual(after, before)
-        XCTAssertEqual(try phone.plannedRunSetting()?.isOn, true)
+        XCTAssertEqual(try phone.plannedRunsAreOn(), true)
     }
 
     // MARK: P2. One entry per run
@@ -208,7 +227,7 @@ final class PlannedRunSyncTests: XCTestCase {
         _ = try await makeSyncer(phone, app).turnOn()
         await app.stop(after: 2)
         var outcome = await makeSyncer(phone, app).sync()
-        guard case .done(let some) = outcome else { return XCTFail("\(outcome)") }
+        guard case .partly(let some) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(some.count, 2, "only what Apple holds is on the watch")
         await app.stop(after: .max)
         outcome = await makeSyncer(phone, app).sync()
@@ -299,14 +318,87 @@ final class PlannedRunSyncTests: XCTestCase {
         _ = await makeSyncer(phone, app).sync()
         try makeSyncer(phone, app).turnOff()
         await app.stop(after: 1)
-        _ = await makeSyncer(phone, app).sync()
+        var outcome = await makeSyncer(phone, app).sync()
+        XCTAssertEqual(outcome, .partly([]), "a read showed that some are left")
         var left = await app.entries.count
         XCTAssertEqual(left, 3)
         await app.stop(after: .max)
-        let outcome = await makeSyncer(phone, app, day: 1).sync()
+        outcome = await makeSyncer(phone, app, day: 1).sync()
         XCTAssertEqual(outcome, .done([]))
         left = await app.entries.count
         XCTAssertEqual(left, 0)
+    }
+
+    func testARemovalThatAppleDeclinesGivesNoSecondEntryAndNoFalseMark() async throws {
+        let folder = try StoreFolder()
+        let phone = try makePhone(folder)
+        let app = FakeWorkoutApp()
+        _ = try await makeSyncer(phone, app).turnOn()
+        _ = await makeSyncer(phone, app).sync()
+        // Week 2's easy run goes from Tuesday to Wednesday. Week 1 stays as it is.
+        let current = try block(phone)
+        var plan = current.plan
+        plan.days[9] = plan.days[8]
+        plan.days[8] = []
+        let change = BlockDraft(
+            blockID: current.id, versionID: UUID(), basedOn: 1, effectiveDay: monday.adding(7), plan: plan)
+        try phone.approveBlock(change, timeZone: utc, nowMs: noon(0) + 1)
+        await app.refuseRemovals(true)
+        func id(_ versionID: UUID, _ day: Int) -> UUID {
+            PlannedRun.planID(versionID: versionID, day: monday.adding(day), place: 0)
+        }
+        let first = current.versions[0].id
+        var outcome = await makeSyncer(phone, app).sync()
+        XCTAssertEqual(outcome, .partly([id(first, 1), id(first, 5)]))
+        var scheduled = await days(app)
+        XCTAssertEqual(scheduled, [1, 5, 8, 12], "the old entries, and no second one")
+        var calls = await app.log
+        XCTAssertEqual(calls.suffix(4), [.held, .remove, .remove, .held])
+
+        await app.refuseRemovals(false)
+        outcome = await makeSyncer(phone, app).sync()
+        XCTAssertEqual(
+            outcome, .done([id(first, 1), id(first, 5), id(change.versionID, 9), id(change.versionID, 12)]))
+        scheduled = await days(app)
+        XCTAssertEqual(scheduled, [1, 5, 9, 12])
+        calls = await app.log
+        XCTAssertEqual(calls.suffix(7), [.held, .remove, .remove, .held, .add, .add, .held])
+        // Switched off, it is done only when nothing is left.
+        try makeSyncer(phone, app).turnOff()
+        await app.refuseRemovals(true)
+        outcome = await makeSyncer(phone, app).sync()
+        XCTAssertEqual(outcome, .partly([]))
+        await app.refuseRemovals(false)
+        outcome = await makeSyncer(phone, app).sync()
+        XCTAssertEqual(outcome, .done([]))
+        let left = await app.entries.count
+        XCTAssertEqual(left, 0)
+    }
+
+    func testWithoutABlockASyncOnlyTakesOutWhatIsLeft() async throws {
+        let folder = try StoreFolder()
+        let phone = try makePhone(folder)
+        let app = FakeWorkoutApp()
+        _ = try await makeSyncer(phone, app).turnOn()
+        _ = await makeSyncer(phone, app).sync()
+        let run = try addRun(phone, day: 1)
+        await app.link(run, to: UUID())
+        try phone.endBlock(try block(phone).id, timeZone: utc, nowMs: noon(1))
+        let before = await app.log.count
+        var outcome = await makeSyncer(phone, app, day: 1).sync()
+        XCTAssertEqual(outcome, .done([]))
+        outcome = await makeSyncer(phone, app, day: 2).sync()
+        XCTAssertEqual(outcome, .done([]))
+        let calls = await app.log.dropFirst(before)
+        XCTAssertEqual(Array(calls), [.held, .remove, .remove, .remove, .remove, .held, .held], "no access, no links")
+        // The next block has its runs there without a new question.
+        XCTAssertEqual(try phone.plannedRunsAreOn(), true)
+        try phone.approveBlock(draft(from: 7), timeZone: utc, nowMs: noon(2))
+        _ = await makeSyncer(phone, app, day: 2).sync()
+        let scheduled = await days(app)
+        XCTAssertEqual(scheduled, [8, 12, 15])
+        let requests = await app.log.filter { call -> Bool in call == .request }.count
+        XCTAssertEqual(requests, 1)
     }
 
     // MARK: P4. The run that was started from the plan
@@ -333,15 +425,20 @@ final class PlannedRunSyncTests: XCTestCase {
         XCTAssertEqual(week.days.flatMap(\.extras), [])
     }
 
-    func testARunFromBeforeTheSwitchIsNotAskedAbout() async throws {
+    func testALinkIsAskedForHoweverLateTheRunIsImported() async throws {
         let folder = try StoreFolder()
         let phone = try makePhone(folder)
         let app = FakeWorkoutApp()
-        let run = try addRun(phone, day: 1)
-        await app.link(run, to: UUID())
-        _ = try await makeSyncer(phone, app, day: 2).turnOn()
-        _ = await makeSyncer(phone, app, day: 2).sync()
-        XCTAssertEqual(try phone.runsWithoutPlan(sinceMs: 0), [run])
+        _ = try await makeSyncer(phone, app).turnOn()
+        _ = await makeSyncer(phone, app).sync()
+        // Saturday's run was started on Tuesday and is imported fifteen days later.
+        let run = try addRun(phone, day: 1, importedOn: 16)
+        let version = try block(phone).versions[0]
+        await app.link(run, to: PlannedRun.planID(versionID: version.id, day: monday.adding(5), place: 0))
+        _ = await makeSyncer(phone, app, day: 16).sync()
+        let week = try screen(phone, day: 16).weeks[0]
+        XCTAssertEqual(week.days[1].sessions.map(\.stateText), ["Missed"])
+        XCTAssertEqual(week.days[5].sessions.map(\.stateText), ["Done Tue"])
     }
 
     // MARK: P6. A failed or slow call
@@ -357,31 +454,111 @@ final class PlannedRunSyncTests: XCTestCase {
         let before = try phone.trainingBlocks(timeZone: utc, nowMs: noon(1))
         _ = await makeSyncer(phone, app, day: 1).sync()
         XCTAssertEqual(try phone.trainingBlocks(timeZone: utc, nowMs: noon(1)), before)
-        XCTAssertEqual(try phone.runsWithoutPlan(sinceMs: 0), [run], "asked again next time")
         let scheduled = await days(app)
         XCTAssertEqual(scheduled, [5, 8, 12])
+        await app.failPlans(false)
+        _ = await makeSyncer(phone, app, day: 1).sync()
+        XCTAssertNotEqual(try phone.trainingBlocks(timeZone: utc, nowMs: noon(1)), before, "asked again")
     }
 
-    func testASlowAnswerBlocksNothingAndTheSyncStartsOverForWhatChanged() async throws {
+    func testASlowAnswerBlocksNothingAndAPassThatWasOvertakenWritesNothingMore() async throws {
+        enum Event { case switchedOff, changed, ended, nextDay }
+        let folder = try StoreFolder()
+        for slow in [FakeWorkoutApp.Call.plans, .held, .add] {
+            for event in [Event.switchedOff, .changed, .ended, .nextDay] {
+                let label = "\(slow) \(event)"
+                let phone = try folder.open(UUID().uuidString, .phone)
+                try phone.approveBlock(draft(), timeZone: utc, nowMs: noon(0))
+                let current = try block(phone)
+                let app = FakeWorkoutApp()
+                let isNextDay = Fault(on: false)
+                let (today, tomorrow) = (noon(1), noon(2))
+                let zone = utc
+                let syncer = PlannedRunSyncer(
+                    store: phone, scheduler: app, timeZone: { zone }, nowMs: { isNextDay.isOn ? tomorrow : today })
+                _ = try await syncer.turnOn()
+                let run = try addRun(phone, day: 1)
+                await app.link(run, to: PlannedRun.planID(versionID: current.versions[0].id, day: monday.adding(5), place: 0))
+                await app.hold(slow)
+                let first = Task { await syncer.sync() }
+                try await waitForSlowCall(app)
+                switch event {
+                case .switchedOff:
+                    try syncer.turnOff()
+                    XCTAssertEqual(try phone.plannedRunsAreOn(), false, "stored while Apple still has to answer")
+                case .changed:
+                    var plan = current.plan
+                    plan.name = "Changed"
+                    try phone.approveBlock(
+                        BlockDraft(
+                            blockID: current.id, versionID: UUID(), basedOn: 1, effectiveDay: monday.adding(7), plan: plan),
+                        timeZone: utc, nowMs: today)
+                case .ended:
+                    try phone.endBlock(current.id, timeZone: utc, nowMs: today)
+                case .nextDay:
+                    isNextDay.set(true)
+                }
+                let second = await syncer.sync()
+                XCTAssertEqual(second, .busy, label)
+                let before = await app.log.count
+                await app.release()
+                let outcome = await first.value
+                // After the slow answer the first call is that of a new pass, not a write or a later step.
+                let calls = Array(await app.log.dropFirst(before))
+                let scheduled = await days(app)
+                switch event {
+                case .switchedOff, .ended:
+                    XCTAssertEqual(calls.first, .held, label)
+                    XCTAssertFalse(calls.contains(.add), label)
+                    XCTAssertEqual(outcome, .done([]), label)
+                    XCTAssertEqual(scheduled, [], label)
+                    XCTAssertEqual(try linkCount(phone), slow == .plans ? 0 : 1, label)
+                case .changed, .nextDay:
+                    XCTAssertEqual(calls.first, .access, label)
+                    XCTAssertEqual(calls.contains(.plans), slow == .plans, "\(label): the answer was not stored")
+                    if event == .nextDay {
+                        XCTAssertEqual(scheduled, [8, 12, 15], label)
+                    } else {
+                        // A link stored after the change does not move the run of a settled day (P5).
+                        XCTAssertEqual(scheduled, slow == .plans ? [5, 8, 12] : [1, 8, 12], label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails instead of waiting for ever when the call does not come.
+    private func waitForSlowCall(_ app: FakeWorkoutApp) async throws {
+        let end = Date().addingTimeInterval(20)
+        while await !app.isWaiting {
+            guard Date() < end else { throw StoreError.storage("the slow call did not come") }
+            await Task.yield()
+        }
+    }
+
+    private func linkCount(_ phone: AppDatabase) throws -> Int {
+        try phone.dbQueue.read { db -> Int in try AppDatabase.runPlans(db).count }
+    }
+
+    func testAPassThatWasOvertakenRemovesNothingMore() async throws {
         let folder = try StoreFolder()
         let phone = try makePhone(folder)
         let app = FakeWorkoutApp()
         let syncer = makeSyncer(phone, app)
         _ = try await syncer.turnOn()
-        await app.hold()
-        let slow = Task { await syncer.sync() }
-        while await !app.isWaiting { await Task.yield() }
-        let second = await syncer.sync()
-        XCTAssertEqual(second, .busy)
+        _ = await syncer.sync()
         try syncer.turnOff()
-        XCTAssertEqual(try phone.plannedRunSetting()?.isOn, false, "stored while Apple still has to answer")
-        let third = await syncer.sync()
-        XCTAssertEqual(third, .busy)
+        await app.hold(.remove)
+        let slow = Task { await syncer.sync() }
+        try await waitForSlowCall(app)
+        _ = try await syncer.turnOn()
+        let before = await app.log.count
         await app.release()
-        let first = await slow.value
-        XCTAssertEqual(first, .done([]))
-        let left = await app.entries
-        XCTAssertEqual(left, [], "the sync that was under way ends with what is wanted now")
+        _ = await slow.value
+        let calls = Array(await app.log.dropFirst(before))
+        XCTAssertEqual(calls, [.access, .held, .add, .held], "only the one that was under way has to come back")
+        let scheduled = await days(app)
+        XCTAssertEqual(scheduled, [1, 5, 8, 12])
     }
 
     func testASwitchThatIsNotStoredSchedulesNothing() async throws {
@@ -443,6 +620,7 @@ final class PlannedRunSyncTests: XCTestCase {
         XCTAssertNil(state.line)
         state.synced(.done([plan]))
         XCTAssertEqual(state.onWatch, [plan])
+        state.synced(.partly([plan]))
         state.synced(.busy)
         state.synced(.failed)
         XCTAssertEqual(state.onWatch, [plan])
@@ -454,6 +632,12 @@ final class PlannedRunSyncTests: XCTestCase {
         XCTAssertTrue(state.isOn)
         XCTAssertEqual(state.line, BlockText.notSaved)
         state.turnedOff(isSaved: true)
+        XCTAssertEqual(state, PlannedRunsSwitch(isOn: false))
+        state.synced(.partly([]))
+        XCTAssertEqual(state.line, PlannedRunsSwitch.stillThere)
+        state.synced(.busy)
+        XCTAssertEqual(state.line, PlannedRunsSwitch.stillThere)
+        state.synced(.done([]))
         XCTAssertEqual(state, PlannedRunsSwitch(isOn: false))
     }
 
@@ -506,7 +690,7 @@ final class PlannedRunSyncTests: XCTestCase {
         let writes = await app.writes
         XCTAssertEqual(writes, 1)
         _ = await makeSyncer(phone, app, atMs: start + 169 * hour, zone: london).sync()
-        let left = await app.entries
-        XCTAssertEqual(left, [], "Monday")
+        let left = await app.entries.count
+        XCTAssertEqual(left, 0, "Monday")
     }
 }

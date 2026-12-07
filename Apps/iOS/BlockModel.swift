@@ -32,8 +32,8 @@ final class BlockModel: ObservableObject {
 
     private init() {
         let store = ProbeModel.shared.store
-        let setting = try? store?.plannedRunSetting()
-        plannedRuns = PlannedRunsSwitch(isOn: setting?.isOn ?? false)
+        let isOn = try? store?.plannedRunsAreOn()
+        plannedRuns = PlannedRunsSwitch(isOn: isOn ?? false)
         syncer = store.map { store in PlannedRunSyncer(store: store, scheduler: WorkoutAppScheduler()) }
         ProbeModel.shared.addListener { [weak self] in self?.reload() }
         reload()
@@ -96,7 +96,7 @@ final class BlockModel: ObservableObject {
             next.synced(outcome)
             if next != plannedRuns { plannedRuns = next }
             // A run may be linked to its plan now. `reload` syncs again only if that changed something.
-            if case .done = outcome { reload() }
+            if outcome != .neverOn, outcome != .busy { reload() }
         }
     }
 

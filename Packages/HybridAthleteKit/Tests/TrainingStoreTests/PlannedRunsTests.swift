@@ -31,8 +31,9 @@ final class PlannedRunsTests: XCTestCase {
         PlannedRun.planID(versionID: version.id, day: monday.adding(day), place: 0)
     }
 
-    private func run(_ day: Int, plan: UUID? = nil, readOn readDay: Int? = nil) -> BlockRecord {
-        let link = plan.map { id -> RunPlanLink in RunPlanLink(planID: id, readAtMs: BlockSample.noon(readDay ?? day) + 1) }
+    /// `after`: how many approvals there were when the link was stored.
+    private func run(_ day: Int, plan: UUID? = nil, after changes: Int = 1) -> BlockRecord {
+        let link = plan.map { id -> RunPlanLink in RunPlanLink(planID: id, changesBefore: changes) }
         return BlockRecord(id: UUID(), sport: .running, startedAtMs: BlockSample.noon(day), plan: link)
     }
 
@@ -63,25 +64,56 @@ final class PlannedRunsTests: XCTestCase {
 
     // MARK: P2, P3. What to change
 
+    private func held(_ planID: UUID, _ date: DateComponents) -> HeldRun { HeldRun(planID: planID, date: date) {} }
+
+    private func changes(_ held: [HeldRun], _ wanted: [PlannedRun], in zone: TimeZone = BlockSample.utc) -> PlannedRunChanges {
+        PlannedRunChanges(held: held, wanted: wanted, timeZone: zone)
+    }
+
     func testOnlyTheDifferenceIsChanged() {
-        let runs = (0..<4).map { day -> PlannedRun in PlannedRun(id: UUID(), day: monday.adding(day), minutes: 20) }
-        func held(_ run: PlannedRun) -> HeldRun { HeldRun(planID: run.id, date: run.date) }
-        XCTAssertEqual(PlannedRunChanges(held: [], wanted: runs).add, runs)
-        let same = PlannedRunChanges(held: runs.reversed().map(held), wanted: runs)
+        // One run a week.
+        let runs = (0..<5).map { week -> PlannedRun in PlannedRun(id: UUID(), day: monday.adding(7 * week), minutes: 20) }
+        func entry(_ run: PlannedRun) -> HeldRun { held(run.id, run.date) }
+        XCTAssertEqual(changes([], runs).add, runs)
+        let same = changes(runs.reversed().map(entry), runs)
+        XCTAssertEqual(same.kept, Set(runs.map(\.id)))
         XCTAssertEqual(same.add, [])
-        XCTAssertEqual(same.remove, [])
-        // One is not wanted, one is on another day, one is there twice.
-        let gone = HeldRun(planID: UUID(), date: runs[0].date)
-        let moved = HeldRun(planID: runs[1].id, date: runs[3].date)
-        let changes = PlannedRunChanges(
-            held: [held(runs[0]), gone, moved, held(runs[2]), held(runs[2])], wanted: runs)
-        XCTAssertEqual(changes.remove, [gone, moved, held(runs[2]), held(runs[2])])
-        XCTAssertEqual(changes.add, [runs[1], runs[2], runs[3]])
-        // Apple may give back more than it was given.
-        var more = runs[0].date
-        more.second = 0
-        more.timeZone = BlockSample.utc
-        XCTAssertEqual(PlannedRunChanges(held: [HeldRun(planID: runs[0].id, date: more)], wanted: [runs[0]]).add, [])
+        XCTAssertEqual(same.remove.count, 0)
+        // One is there twice, one is on the day of the next one, and the last one is not there.
+        let mixed = changes(
+            [entry(runs[0]), entry(runs[1]), entry(runs[1]), held(runs[2].id, runs[3].date)], runs)
+        XCTAssertEqual(mixed.kept, [runs[0].id])
+        XCTAssertEqual(mixed.remove.map(\.planID), [runs[1].id, runs[1].id, runs[2].id])
+        XCTAssertEqual(mixed.add, [runs[4]], "for the others an entry has to go first")
+        // The run was moved from Tuesday to Monday of the week.
+        let old = held(UUID(), PlannedRun(id: UUID(), day: monday.adding(1), minutes: 20).date)
+        XCTAssertEqual(changes([old], [runs[0], runs[1]]).add, [runs[1]])
+    }
+
+    func testADateWithATimeZoneIsTheOwnersDayThen() throws {
+        let east = try XCTUnwrap(TimeZone(secondsFromGMT: 14 * 3_600))
+        let west = try XCTUnwrap(TimeZone(secondsFromGMT: -11 * 3_600))
+        let run = PlannedRun(id: UUID(), day: monday, minutes: 20)
+        func kept(_ date: DateComponents, _ owner: TimeZone) -> Bool {
+            changes([held(run.id, date)], [run], in: owner).kept == [run.id]
+        }
+        for owner in [east, west] {
+            XCTAssertTrue(kept(run.date, owner), "without a time zone it is the day as written")
+            let noonMs = BlockSample.noon(0) - Int64(owner.secondsFromGMT()) * 1_000
+            for zone in [BlockSample.utc, east, west] {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                func date(_ atMs: Int64) -> DateComponents {
+                    var parts = calendar.dateComponents(
+                        [.year, .month, .day, .hour, .minute], from: Date(timeIntervalSince1970: Double(atMs) / 1_000))
+                    parts.timeZone = zone
+                    return parts
+                }
+                XCTAssertTrue(kept(date(noonMs), owner))
+                XCTAssertFalse(kept(date(noonMs + BlockSample.dayMs), owner))
+                XCTAssertFalse(kept(date(noonMs - BlockSample.dayMs), owner))
+            }
+        }
     }
 
     func testTheRunsToDoOfTheNextTwoWeeksAreWanted() {
@@ -151,10 +183,38 @@ final class PlannedRunsTests: XCTestCase {
         XCTAssertEqual(used, [same[1], same[0]], "the second one is a run like any other")
     }
 
-    func testALinkedRunOfTheNextDayCanBeInAnotherWeek() {
-        let block = self.block(BlockSample.plan([6: [BlockSample.long()]]))
-        XCTAssertEqual(done(results(block, [run(7)], today: 8)), [13])
-        XCTAssertEqual(done(results(block, [run(7, plan: planID(block.versions[0], day: 6))], today: 8)), [6])
+    func testALinkNeverTakesARunToAnotherWeek() {
+        let plan = BlockSample.plan([6: [BlockSample.long()]])
+        let first = version(plan, 1, from: 0, atMs: BlockSample.noon(0))
+        let sunday = planID(first, day: 6)
+        XCTAssertEqual(done(results(block(plan, first: first), [run(7, plan: sunday)], today: 8)), [13])
+        // Sunday was missed. A change on Tuesday, from Wednesday on; on Thursday the run from Sunday's plan.
+        let changed = block(plan, [version(plan, 2, from: 9, atMs: BlockSample.noon(8))], first: first)
+        let days = results(changed, [run(10, plan: sunday, after: 2)], today: 10)
+        XCTAssertEqual(days[6].sessions.map(\.state), [.missed])
+        XCTAssertEqual(done(days), [13], "as without the link")
+    }
+
+    func testARunLinkedToTheNextBlockCountsInExactlyOneBlock() throws {
+        let folder = try PlanFolder()
+        let phone = try folder.open("phone", .phone)
+        let hour: Int64 = 3_600_000
+        // The first block ends on Sunday morning, with that day's run still to do. The next one starts on Monday.
+        try phone.approve(BlockSample.draft(BlockSample.plan([6: [BlockSample.easy()]])))
+        let ended = try phone.onlyBlock()
+        XCTAssertTrue(try phone.endBlock(ended.id, timeZone: BlockSample.utc, nowMs: BlockSample.noon(6) - 2 * hour))
+        let next = BlockSample.draft(BlockSample.plan([0: [BlockSample.easy()]], start: monday.adding(7)))
+        try phone.approveBlock(next, timeZone: BlockSample.utc, nowMs: BlockSample.noon(6) - hour)
+        try phone.turnPlannedRuns(on: true)
+        let id = UUID()
+        try add(phone, [sample(id, day: 6)])
+        try phone.recordRunPlans(
+            [id: PlannedRun.planID(versionID: next.versionID, day: monday.adding(7), place: 0)], blockID: next.blockID)
+        let records = try phone.readBlocks(day: 6).records
+        XCTAssertNotNil(records.first?.plan)
+        var found: [UUID: [Int]] = [:]
+        for block in try phone.allBlocks() { found[block.id] = done(results(block, records, today: 7)) }
+        XCTAssertEqual(found, [ended.id: [6], next.blockID: []], "in the week in which it was run")
     }
 
     func testAPlanThatWasReplacedGivesNoPreference() {
@@ -163,13 +223,13 @@ final class PlannedRunsTests: XCTestCase {
         let second = version(plan, 2, from: 2, atMs: BlockSample.noon(2))
         let block = self.block(plan, [second], first: first)
         XCTAssertEqual(done(results(block, [run(3, plan: planID(first, day: 5))], today: 6)), [3], "as the rules say")
-        XCTAssertEqual(done(results(block, [run(3, plan: planID(second, day: 5))], today: 6)), [5])
+        XCTAssertEqual(done(results(block, [run(3, plan: planID(second, day: 5), after: 2)], today: 6)), [5])
         XCTAssertEqual(done(results(block, [run(3, plan: planID(first, day: 1))], today: 6)), [1], "still in force")
     }
 
     // MARK: P5. Past days
 
-    func testALinkReadAfterAnApprovalChangesNoDayBeforeIt() {
+    func testALinkStoredAfterAnApprovalChangesNoDayBeforeIt() {
         let plan = BlockSample.plan([0: [BlockSample.easy()], 2: [BlockSample.easy()]])
         let first = version(plan, 1, from: 0, atMs: BlockSample.noon(0) - 1)
         let wednesday = planID(first, day: 2)
@@ -180,27 +240,35 @@ final class PlannedRunsTests: XCTestCase {
         // Approved on Thursday, for Friday on.
         let changed = block(plan, [version(plan, 2, from: 4, atMs: BlockSample.noon(3))], first: first)
         XCTAssertEqual(done(results(changed, [run(1, plan: wednesday)], today: 5)), [2], "known by then")
-        XCTAssertEqual(done(results(changed, [run(1, plan: wednesday, readOn: 5)], today: 5)), [0], "read later")
+        XCTAssertEqual(done(results(changed, [run(1, plan: wednesday, after: 2)], today: 5)), [0], "stored later")
         // A session that was still open takes a run that started after the approval.
-        XCTAssertEqual(done(results(changed, [run(1), run(4, plan: wednesday)], today: 5)), [0, 2])
+        XCTAssertEqual(done(results(changed, [run(1), run(4, plan: wednesday, after: 2)], today: 5)), [0, 2])
     }
 
-    func testALateLinkFulfilsNoSessionOfAWeekThatWasSettled() {
-        // The run of Monday in week 2 was started from Sunday's plan; on Tuesday the block changes from Wednesday.
-        func week2(_ plan: BlockPlan, readOn day: Int) -> [BlockDayResult] {
-            let first = version(plan, 1, from: 0, atMs: BlockSample.noon(0))
-            let changed = block(plan, [version(plan, 2, from: 9, atMs: BlockSample.noon(8))], first: first)
-            return results(changed, [run(7, plan: planID(first, day: 6), readOn: day)], today: 9)
+    func testWhatWasKnownAtAnApprovalFollowsFromTheOrderOfCommits() throws {
+        let folder = try PlanFolder()
+        let minute: Int64 = 60_000
+        // Tuesday's run was started from Thursday's plan. On Friday the block changes from Saturday on, with the
+        // clock set back five minutes since the link, or forward.
+        for (isLinkedFirst, approvedAtMs, expected) in [
+            (true, BlockSample.noon(4) - 5 * minute, [3]), (true, BlockSample.noon(4) + 5 * minute, [3]),
+            (false, BlockSample.noon(4) - 5 * minute, [1]), (false, BlockSample.noon(4) + 5 * minute, [1]),
+        ] {
+            let phone = try folder.open(UUID().uuidString, .phone)
+            try phone.approve(BlockSample.draft(BlockSample.plan([1: [BlockSample.easy()], 3: [BlockSample.easy()]])))
+            try phone.turnPlannedRuns(on: true)
+            let block = try phone.onlyBlock()
+            let id = UUID()
+            try add(phone, [sample(id, day: 1)])
+            let link = [id: planID(block.versions[0], day: 3)]
+            if isLinkedFirst { try phone.recordRunPlans(link, blockID: block.id) }
+            try phone.approveBlock(
+                BlockSample.change(block, from: 5) { plan in plan.name = "Changed" }, timeZone: BlockSample.utc,
+                nowMs: approvedAtMs)
+            if !isLinkedFirst { try phone.recordRunPlans(link, blockID: block.id) }
+            let days = results(try phone.onlyBlock(), try phone.readBlocks(day: 4).records, today: 4)
+            XCTAssertEqual(done(days), expected)
         }
-        let weekly = BlockSample.plan([6: [BlockSample.long()]])
-        XCTAssertEqual(done(week2(weekly, readOn: 7)), [6])
-        XCTAssertEqual(done(week2(weekly, readOn: 10)), [13], "as the rules said without the link")
-        var once = BlockSample.plan([:])
-        once.days[6] = [BlockSample.long()]
-        XCTAssertEqual(done(week2(once, readOn: 7)), [6])
-        let late = week2(once, readOn: 10)
-        XCTAssertEqual(done(late), [])
-        XCTAssertEqual(late[7].extras.count, 1, "it was extra at the approval and stays it")
     }
 
     // MARK: The store
@@ -218,42 +286,54 @@ final class PlannedRunsTests: XCTestCase {
         try phone.commitHealthRuns(HealthRunPage(added: samples, deleted: [], anchor: Data([1])), nowMs: BlockSample.noon(6))
     }
 
-    func testTheSwitchIsOffUntilItIsTurnedOnAndRemembersTheFirstTime() throws {
+    func testTheSwitchIsOffUntilItIsTurnedOn() throws {
         let folder = try PlanFolder()
         let phone = try folder.open("phone", .phone)
-        XCTAssertNil(try phone.plannedRunSetting())
-        try phone.turnPlannedRuns(on: false, nowMs: 5)
-        XCTAssertNil(try phone.plannedRunSetting(), "turning it off is no first time")
-        try phone.turnPlannedRuns(on: true, nowMs: 10)
-        XCTAssertEqual(try phone.plannedRunSetting(), PlannedRunSetting(isOn: true, firstOnAtMs: 10))
-        try phone.turnPlannedRuns(on: false, nowMs: 20)
-        XCTAssertEqual(try phone.plannedRunSetting(), PlannedRunSetting(isOn: false, firstOnAtMs: 10))
-        try phone.turnPlannedRuns(on: true, nowMs: 30)
-        XCTAssertEqual(try phone.plannedRunSetting(), PlannedRunSetting(isOn: true, firstOnAtMs: 10))
+        XCTAssertNil(try phone.plannedRunsAreOn())
+        try phone.turnPlannedRuns(on: false)
+        XCTAssertNil(try phone.plannedRunsAreOn(), "turning it off is no first time")
+        try phone.turnPlannedRuns(on: true)
+        XCTAssertEqual(try phone.plannedRunsAreOn(), true)
+        try phone.turnPlannedRuns(on: false)
+        XCTAssertEqual(try phone.plannedRunsAreOn(), false)
+        try phone.turnPlannedRuns(on: true)
+        XCTAssertEqual(try phone.plannedRunsAreOn(), true)
         let watch = try folder.open("watch", .watch)
-        XCTAssertThrowsError(try watch.turnPlannedRuns(on: true, nowMs: 10))
-        XCTAssertThrowsError(try watch.recordRunPlans([UUID(): UUID()], nowMs: 10))
+        XCTAssertThrowsError(try watch.turnPlannedRuns(on: true))
+        XCTAssertThrowsError(try watch.recordRunPlans([UUID(): UUID()], blockID: UUID()))
     }
 
-    func testTheFirstLinkIsKeptAndIsLaterThanTheApprovalsBeforeIt() throws {
+    func testTheFirstLinkIsKeptWithTheApprovalsAndEndsOfItsBlockAndNoneIsStoredWhenItIsOff() throws {
         let folder = try PlanFolder()
         let phone = try folder.open("phone", .phone)
+        // An earlier block does not count.
         try phone.approve(BlockSample.draft(BlockSample.plan([3: [BlockSample.easy()]])))
-        let ids = [UUID(), UUID(), UUID()]
-        try add(phone, [sample(ids[0], day: 1), sample(ids[1], day: 2), sample(ids[2], day: 3)])
-        XCTAssertEqual(try phone.runsWithoutPlan(sinceMs: BlockSample.noon(2)), [ids[2], ids[1]])
+        try phone.endBlock(try phone.onlyBlock().id, timeZone: BlockSample.utc, nowMs: BlockSample.noon(1))
+        let next = BlockSample.draft(BlockSample.plan([3: [BlockSample.easy()]], start: monday.adding(7)))
+        try phone.approve(next, day: 2)
+        let ids = [UUID(), UUID(), UUID(), UUID()]
+        try add(phone, [sample(ids[0], day: 6), sample(ids[1], day: 7), sample(ids[2], day: 8), sample(ids[3], day: 9)])
+        func unlinked() throws -> [UUID] {
+            try phone.readBlocks(day: 9).runsWithoutPlan(today: monday.adding(9), timeZone: BlockSample.utc)
+        }
+        func stored() throws -> [UUID: RunPlanLink] {
+            try phone.dbQueue.read { db -> [UUID: RunPlanLink] in try AppDatabase.runPlans(db) }
+        }
+        XCTAssertEqual(try unlinked(), [ids[1], ids[2], ids[3]], "since the start of the block")
         let plan = UUID()
-        // The clock was set back since the approval.
-        try phone.recordRunPlans([ids[2]: plan], nowMs: 1)
-        try phone.recordRunPlans([ids[2]: UUID()], nowMs: BlockSample.noon(5))
-        XCTAssertEqual(try phone.runsWithoutPlan(sinceMs: BlockSample.noon(2)), [ids[1]])
-        let record = try phone.readBlocks(day: 6).records.first { record -> Bool in record.id == ids[2] }
-        XCTAssertEqual(record?.plan, RunPlanLink(planID: plan, readAtMs: BlockSample.noon(0) + 1))
-        let block = try phone.onlyBlock()
-        try phone.endBlock(block.id, timeZone: BlockSample.utc, nowMs: BlockSample.noon(4))
-        try phone.recordRunPlans([ids[1]: plan], nowMs: 1)
+        try phone.recordRunPlans([ids[1]: plan], blockID: next.blockID)
+        XCTAssertEqual(try stored(), [:], "never on")
+        try phone.turnPlannedRuns(on: true)
+        try phone.recordRunPlans([ids[1]: plan], blockID: next.blockID)
+        try phone.recordRunPlans([ids[1]: UUID()], blockID: next.blockID)
+        XCTAssertEqual(try unlinked(), [ids[2], ids[3]])
+        try phone.endBlock(next.blockID, timeZone: BlockSample.utc, nowMs: BlockSample.noon(9))
+        try phone.recordRunPlans([ids[2]: plan], blockID: next.blockID)
+        try phone.turnPlannedRuns(on: false)
+        try phone.recordRunPlans([ids[3]: plan], blockID: next.blockID)
         XCTAssertEqual(
-            try phone.rawCount("SELECT COUNT(*) FROM health_run_plan WHERE read_at_ms = \(BlockSample.noon(4) + 1)"), 1)
+            try stored(),
+            [ids[1]: RunPlanLink(planID: plan, changesBefore: 1), ids[2]: RunPlanLink(planID: plan, changesBefore: 2)])
     }
 
     func testALinkNeverRevivesADuplicateThatDoesNotCount() throws {
@@ -261,6 +341,7 @@ final class PlannedRunsTests: XCTestCase {
         let phone = try folder.open("phone", .phone)
         try phone.approve(BlockSample.draft(BlockSample.plan([3: [BlockSample.easy()], 5: [BlockSample.long()]])))
         let block = try phone.onlyBlock()
+        try phone.turnPlannedRuns(on: true)
         let counted = UUID()
         let copy = UUID()
         try add(phone, [sample(counted, day: 3), sample(copy, day: 3, from: "com.example.two", distance: nil)])
@@ -270,40 +351,74 @@ final class PlannedRunsTests: XCTestCase {
         }
         let before = try records()
         XCTAssertEqual(before, [3: counted, 5: nil])
-        try phone.recordRunPlans([copy: planID(block.versions[0], day: 5)], nowMs: BlockSample.noon(6))
+        try phone.recordRunPlans([copy: planID(block.versions[0], day: 5)], blockID: block.id)
         XCTAssertEqual(try records(), before)
         // Once the owner says that they are two runs, it is a run with a plan.
         try phone.settleRunPair(RunPair(counted, copy), as: .separate, nowMs: BlockSample.noon(6))
         XCTAssertEqual(try records(), [3: counted, 5: copy])
     }
 
-    func testTheV14MigrationChangesNoRowAndStartsEmpty() throws {
-        let folder = try PlanFolder()
-        let queue = try DatabaseQueue(path: folder.path("phone"))
-        try AppDatabase.migrator.migrate(queue, upTo: "v12-workout-changes")
-        func rows(_ queue: DatabaseQueue) throws -> [[DumpRow]] {
-            try queue.read { db -> [[DumpRow]] in
-                try ["health_run", "health_run_decision", "health_run_import", "training_block", "training_block_session"]
-                    .map { table -> [DumpRow] in try DumpRow.fetchAll(db, "SELECT * FROM \"\(table)\" ORDER BY rowid") }
+    /// Every row of every table, with its rowid.
+    private func rows(_ store: AppDatabase) throws -> [String: [DumpRow]] {
+        let tables = try dumpAll(store).keys
+        return try store.dbQueue.read { db -> [String: [DumpRow]] in
+            var rows: [String: [DumpRow]] = [:]
+            for table in tables {
+                rows[table] = try DumpRow.fetchAll(db, "SELECT rowid AS row_number, * FROM \"\(table)\" ORDER BY rowid")
             }
+            return rows
         }
-        let draft = BlockSample.draft(BlockSample.plan([3: [BlockSample.easy()]]))
-        try queue.write { db -> Void in
-            try db.execute(sql: """
-                INSERT INTO health_run (health_uuid, source_name, source_bundle, started_at_ms, ended_at_ms, first_imported_at_ms)
-                    VALUES ('00000000-0000-0000-0000-0000000000A1', 'Runner', 'com.example.runner', 1000, 2000, 7);
-                INSERT INTO health_run_decision (first_uuid, second_uuid, decision, decided_at_ms) VALUES
-                    ('00000000-0000-0000-0000-0000000000A1', '00000000-0000-0000-0000-0000000000B2', 'same', 9);
-                UPDATE health_run_import SET connected_at_ms = 5, anchor = X'6131', last_import_at_ms = 6;
-                """)
-            try BlockRecords.insert(db, draft, words: (name: "Block", goal: nil), nowMs: 1)
+    }
+
+    private func schema(_ queue: DatabaseQueue) throws -> [DumpRow] {
+        try queue.read { db -> [DumpRow] in
+            try DumpRow.fetchAll(db, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
         }
-        let before = try rows(queue)
-        XCTAssertEqual(before.map(\.count), [1, 1, 1, 1, 4])
-        try queue.close()
-        let phone = try folder.open("phone", .phone)
-        XCTAssertEqual(try rows(phone.dbQueue), before)
-        XCTAssertNil(try phone.plannedRunSetting())
-        XCTAssertEqual(try phone.rawCount("SELECT COUNT(*) FROM health_run_plan"), 0)
+    }
+
+    func testTheV14MigrationChangesNoRowOfAFilledPhoneOrWatchAndStartsEmpty() throws {
+        let folder = try PlanFolder()
+        let (phone, _) = try folder.phoneWithPlan()
+        let watch = try folder.open("watch", .watch)
+        // A plan with an alternative on the watch, and an open workout: one set on the phone, one change not yet.
+        try phone.saveExercise(ExerciseDetails(id: "fly", name: "Fly"), nowMs: 12)
+        var press = PlanSample.press
+        press.alternatives = ["fly"]
+        try phone.saveExercise(press, nowMs: 13)
+        try deliverPlan(phone, watch)
+        let started = try startNext(watch)
+        let slot = try XCTUnwrap(started.exercises[0].slots.first { slot -> Bool in slot.kind == .working })
+        _ = try watch.confirmSet(token: UUID(), occurrenceID: slot.occurrenceID, values: lift(8), nowMs: 200)
+        try syncOperations(watch, phone)
+        _ = try watch.changeWorkout(
+            token: UUID(), workoutID: started.workoutID, .skip(exerciseID: started.exercises[1].performedExerciseID),
+            shownExerciseID: started.exercises[0].performedExerciseID, nowMs: 300)
+        // A block, and two recordings of one run.
+        try phone.approve(BlockSample.draft(BlockSample.plan([3: [BlockSample.easy()]])))
+        let ids = [UUID(), UUID()]
+        try add(phone, [sample(ids[0], day: 3), sample(ids[1], day: 3, from: "com.example.two")])
+        try phone.settleRunPair(RunPair(ids[0], ids[1]), as: .same, nowMs: BlockSample.noon(6))
+
+        let v12 = try DatabaseQueue(path: folder.path("v12"))
+        try AppDatabase.migrator.migrate(v12, upTo: "v12-workout-changes")
+        let filled = [
+            "phone": ["health_run", "health_run_decision", "health_run_import", "training_block_session", "operation_inbox"],
+            "watch": ["received_plan", "received_alternatives", "workout_change", "operation_outbox", "set_attempt"],
+        ]
+        for (name, store, role) in [("phone", phone, DeviceRole.phone), ("watch", watch, DeviceRole.watch)] {
+            // Back to v12, which the schema confirms.
+            try store.rawWrite("DROP TABLE planned_run_setting")
+            try store.rawWrite("DROP TABLE health_run_plan")
+            try store.rawWrite("DELETE FROM grdb_migrations WHERE identifier = 'v14-planned-runs'")
+            XCTAssertEqual(try schema(store.dbQueue), try schema(v12))
+            let before = try rows(store)
+            for table in filled[name] ?? [] { XCTAssertNotEqual(before[table]?.count ?? 0, 0, table) }
+            try store.dbQueue.close()
+            let upgraded = try folder.open(name, role)
+            var after = try rows(upgraded)
+            XCTAssertEqual(after.removeValue(forKey: "planned_run_setting"), [])
+            XCTAssertEqual(after.removeValue(forKey: "health_run_plan"), [])
+            XCTAssertEqual(after, before)
+        }
     }
 }

@@ -43,56 +43,70 @@ public struct PlannedRun: Hashable, Sendable {
 }
 
 /// An entry of this app in the Workout app.
-public struct HeldRun: Hashable, Sendable {
+public struct HeldRun: Sendable {
     public let planID: UUID
-    /// As Apple gives it back: needed to remove the entry.
+    /// As Apple gives it back.
     public let date: DateComponents
+    /// Takes out exactly the entry that was read, however Apple writes its date the next time.
+    public let remove: @Sendable () async -> Void
 
-    public init(planID: UUID, date: DateComponents) {
+    public init(planID: UUID, date: DateComponents, remove: @escaping @Sendable () async -> Void) {
         self.planID = planID
         self.date = date
+        self.remove = remove
     }
 
-    func isOn(_ other: DateComponents) -> Bool {
-        date.year == other.year && date.month == other.month && date.day == other.day
+    /// A date with a time zone is a moment, so it falls on the owner's day then. One without is that day anywhere.
+    func day(in timeZone: TimeZone) -> TrainingDay? {
+        let utc = TimeZone(secondsFromGMT: 0) ?? timeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = date.timeZone ?? utc
+        let parts = DateComponents(
+            year: date.year, month: date.month, day: date.day, hour: date.hour, minute: date.minute, second: date.second)
+        guard let moment = calendar.date(from: parts) else { return nil }
+        return TrainingDay(
+            Int64((moment.timeIntervalSince1970 * 1000).rounded()), timeZone: date.timeZone == nil ? utc : timeZone)
     }
 }
 
-/// What to do so that the Workout app holds exactly the wanted runs, each once. The entries to remove go
-/// first: a sync that stops half-way leaves too few, never two of one.
-public struct PlannedRunChanges: Equatable, Sendable {
+/// How what the Workout app holds differs from the wanted runs.
+public struct PlannedRunChanges: Sendable {
+    /// The wanted runs that are there, on their day and once.
+    public let kept: Set<UUID>
     public let remove: [HeldRun]
+    /// Without the runs for which an entry has to go first: one of the same plan, or one in the same week, which
+    /// may be the same session before a change. If Apple does not take it out, there is no second one.
     public let add: [PlannedRun]
 
-    public init(held: [HeldRun], wanted: [PlannedRun]) {
+    public init(held: [HeldRun], wanted: [PlannedRun], timeZone: TimeZone) {
         let entries = Dictionary(grouping: held) { entry -> UUID in entry.planID }
         var kept = Set<UUID>()
         for run in wanted {
-            // One that is there twice is taken out and put back: two equal entries cannot be told apart.
-            if let found = entries[run.id], found.count == 1, found[0].isOn(run.date) { kept.insert(run.id) }
+            // Of one that is there twice, both go: equal entries cannot be told apart.
+            if let found = entries[run.id], found.count == 1, found[0].day(in: timeZone) == run.day { kept.insert(run.id) }
         }
-        remove = held.filter { entry -> Bool in !kept.contains(entry.planID) }
-        add = wanted.filter { run -> Bool in !kept.contains(run.id) }
+        let gone = held.filter { entry -> Bool in !kept.contains(entry.planID) }
+        let plans = Set(gone.map { entry -> UUID in entry.planID })
+        let weeks = Set(gone.compactMap { entry -> TrainingDay? in entry.day(in: timeZone)?.monday })
+        self.kept = kept
+        remove = gone
+        add = wanted.filter { run -> Bool in
+            !kept.contains(run.id) && !plans.contains(run.id) && !weeks.contains(run.day.monday)
+        }
     }
 }
 
 /// Which plan Apple says a run was started from.
 public struct RunPlanLink: Hashable, Sendable {
     public let planID: UUID
-    /// When this phone learned it. An approval before that was settled without it (P5).
-    public let readAtMs: Int64
+    /// How many approvals and ends its block had when the link was stored. The order of the commits, not the clock,
+    /// says what was known at an approval (P5).
+    public let changesBefore: Int
 
-    public init(planID: UUID, readAtMs: Int64) {
+    public init(planID: UUID, changesBefore: Int) {
         self.planID = planID
-        self.readAtMs = readAtMs
+        self.changesBefore = changesBefore
     }
-}
-
-/// The owner's switch, once it was turned on for the first time.
-public struct PlannedRunSetting: Equatable, Sendable {
-    public let isOn: Bool
-    /// A run from before this has no plan of this app.
-    public let firstOnAtMs: Int64
 }
 
 extension BlockStoreRead {
@@ -113,6 +127,15 @@ extension BlockStoreRead {
         }
         return Array(runs.prefix(max(0, limit)))
     }
+
+    /// The runs since the start of the active block that have no plan yet, however late they were imported.
+    public func runsWithoutPlan(today: TrainingDay, timeZone: TimeZone) -> [UUID] {
+        guard let block = active(on: today) else { return [] }
+        return records.filter { record -> Bool in
+            record.sport == .running && record.plan == nil
+                && TrainingDay(record.startedAtMs, timeZone: timeZone) >= block.startDay
+        }.map { record -> UUID in record.id }
+    }
 }
 
 extension AppDatabase {
@@ -122,79 +145,50 @@ extension AppDatabase {
         try db.execute(sql: """
             CREATE TABLE planned_run_setting (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                is_on INTEGER NOT NULL CHECK (is_on IN (0, 1)),
-                first_on_at_ms INTEGER NOT NULL
+                is_on INTEGER NOT NULL CHECK (is_on IN (0, 1))
             ) STRICT;
 
             CREATE TABLE health_run_plan (
                 health_uuid TEXT PRIMARY KEY,
                 plan_id TEXT NOT NULL,
-                read_at_ms INTEGER NOT NULL
+                changes_before INTEGER NOT NULL
             ) STRICT;
             """)
     }
 
     /// Nil when the switch was never turned on.
-    public func plannedRunSetting() throws -> PlannedRunSetting? {
-        try dbQueue.read { db -> PlannedRunSetting? in
-            guard let row = try Row.fetchOne(db, sql: "SELECT is_on, first_on_at_ms FROM planned_run_setting WHERE id = 1")
-            else { return nil }
-            let isOn: Bool = row["is_on"]
-            let firstOnAtMs: Int64 = row["first_on_at_ms"]
-            return PlannedRunSetting(isOn: isOn, firstOnAtMs: firstOnAtMs)
-        }
+    public func plannedRunsAreOn() throws -> Bool? {
+        try dbQueue.read { db -> Bool? in try Self.plannedRunsAreOn(db) }
     }
 
-    public func turnPlannedRuns(on isOn: Bool, nowMs: Int64 = WallClock.nowMs()) throws {
+    private static func plannedRunsAreOn(_ db: Database) throws -> Bool? {
+        try Bool.fetchOne(db, sql: "SELECT is_on FROM planned_run_setting WHERE id = 1")
+    }
+
+    public func turnPlannedRuns(on isOn: Bool) throws {
         try requirePhone()
         try transaction("turnPlannedRuns") { db -> Void in
-            if isOn {
-                try db.execute(
-                    sql: """
-                        INSERT INTO planned_run_setting (id, is_on, first_on_at_ms) VALUES (1, 1, ?)
-                        ON CONFLICT (id) DO UPDATE SET is_on = 1
-                        """,
-                    arguments: [nowMs])
-            } else {
-                try db.execute(sql: "UPDATE planned_run_setting SET is_on = 0 WHERE id = 1")
-            }
+            try db.execute(sql: isOn
+                ? "INSERT INTO planned_run_setting (id, is_on) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET is_on = 1"
+                : "UPDATE planned_run_setting SET is_on = 0 WHERE id = 1")
         }
     }
 
-    /// The stored runs since `sinceMs` for which no plan is known, newest first.
-    public func runsWithoutPlan(sinceMs: Int64) throws -> [UUID] {
-        try dbQueue.read { db -> [UUID] in
-            try Row.fetchAll(
-                db, sql: """
-                    SELECT r.health_uuid FROM health_run r
-                    WHERE r.started_at_ms >= ?
-                      AND NOT EXISTS (SELECT 1 FROM health_run_plan p WHERE p.health_uuid = r.health_uuid)
-                    ORDER BY r.started_at_ms DESC, r.health_uuid
-                    """,
-                arguments: [sinceMs]
-            ).map { row -> UUID in try uuid(row, "health_uuid") }
-        }
-    }
-
-    /// Stores which plan each run was started from. The first answer is kept. A link is always later than the
-    /// approvals and ends already stored, whatever the clock says: those were settled without it (P5).
-    public func recordRunPlans(_ plans: [UUID: UUID], nowMs: Int64 = WallClock.nowMs()) throws {
+    /// Stores which plan each run was started from, for the block that was active when Apple was asked. The first
+    /// answer is kept. Stores nothing once the switch is off.
+    public func recordRunPlans(_ plans: [UUID: UUID], blockID: UUID) throws {
         try requirePhone()
         try transaction("recordRunPlans") { db -> Void in
-            let settled = try Int64.fetchOne(
-                db, sql: """
-                    SELECT MAX(at_ms) FROM (
-                        SELECT approved_at_ms AS at_ms FROM training_block_version
-                        UNION ALL SELECT ended_at_ms FROM training_block_end)
-                    """)
-            let readAtMs = max(nowMs, (settled ?? 0) + 1)
+            guard try Self.plannedRunsAreOn(db) == true else { return }
             for (runID, planID) in plans {
                 try db.execute(
                     sql: """
-                        INSERT INTO health_run_plan (health_uuid, plan_id, read_at_ms) VALUES (?, ?, ?)
+                        INSERT INTO health_run_plan (health_uuid, plan_id, changes_before) VALUES (?, ?,
+                            (SELECT COUNT(*) FROM training_block_version WHERE block_id = ?)
+                            + (SELECT COUNT(*) FROM training_block_end WHERE block_id = ?))
                         ON CONFLICT (health_uuid) DO NOTHING
                         """,
-                    arguments: [runID.uuidString, planID.uuidString, readAtMs])
+                    arguments: [runID.uuidString, planID.uuidString, blockID.uuidString, blockID.uuidString])
             }
         }
     }
@@ -202,9 +196,9 @@ extension AppDatabase {
     /// Per run, its plan. Inside a transaction the caller holds.
     static func runPlans(_ db: Database) throws -> [UUID: RunPlanLink] {
         var links: [UUID: RunPlanLink] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT health_uuid, plan_id, read_at_ms FROM health_run_plan") {
-            let readAtMs: Int64 = row["read_at_ms"]
-            links[try uuid(row, "health_uuid")] = RunPlanLink(planID: try uuid(row, "plan_id"), readAtMs: readAtMs)
+        for row in try Row.fetchAll(db, sql: "SELECT health_uuid, plan_id, changes_before FROM health_run_plan") {
+            let changes: Int = row["changes_before"]
+            links[try uuid(row, "health_uuid")] = RunPlanLink(planID: try uuid(row, "plan_id"), changesBefore: changes)
         }
         return links
     }

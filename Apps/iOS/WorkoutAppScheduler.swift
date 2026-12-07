@@ -23,7 +23,11 @@ struct WorkoutAppScheduler: PlannedRunScheduler {
     }
 
     func held() async -> [HeldRun] {
-        await WorkoutScheduler.shared.scheduledWorkouts.map { entry in HeldRun(planID: entry.plan.id, date: entry.date) }
+        await WorkoutScheduler.shared.scheduledWorkouts.map { entry in
+            HeldRun(planID: entry.plan.id, date: entry.date) {
+                await WorkoutScheduler.shared.remove(entry.plan, at: entry.date)
+            }
+        }
     }
 
     /// Outdoors, for a time, without a target or an alert. This type of workout takes no name.
@@ -32,14 +36,6 @@ struct WorkoutAppScheduler: PlannedRunScheduler {
         guard SingleGoalWorkout.supportsGoal(goal, activity: .running, location: .outdoor) else { return }
         let workout = SingleGoalWorkout(activity: .running, location: .outdoor, goal: goal)
         await WorkoutScheduler.shared.schedule(WorkoutPlan(.goal(workout), id: run.id), at: run.date)
-    }
-
-    func remove(_ entry: HeldRun) async {
-        let entries = await WorkoutScheduler.shared.scheduledWorkouts
-        guard let found = entries.first(where: { item in item.plan.id == entry.planID && item.date == entry.date }) else {
-            return
-        }
-        await WorkoutScheduler.shared.remove(found.plan, at: found.date)
     }
 
     /// Reads with the access `Connect runs` asked for, and asks for nothing. A run whose plan cannot be read is
