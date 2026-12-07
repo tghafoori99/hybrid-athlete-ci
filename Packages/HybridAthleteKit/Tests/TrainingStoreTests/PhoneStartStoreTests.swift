@@ -425,10 +425,10 @@ final class PhoneStartStoreTests: XCTestCase {
         let time = { (ms: Int64) -> String in "t\(ms)" }
         XCTAssertEqual(
             try phone.lastRefusedUpdates().map { item -> String in item.line(time: time) },
-            ["sessionFigures #4 Â· staleOrCompeting Â· received t13000"])
+            ["sessionFigures #4 · staleOrCompeting · received t13000"])
         XCTAssertEqual(
             try watch.lastBlockedOperations().map { item -> String in item.line(time: time) },
-            ["sessionFigures #4 Â· staleOrCompeting Â· created t11000"])
+            ["sessionFigures #4 · staleOrCompeting · created t11000"])
     }
 
     // Fix round 1, 5: started at 0 s, asked at 10 s, finished at 20 s, delivered at 30 s.

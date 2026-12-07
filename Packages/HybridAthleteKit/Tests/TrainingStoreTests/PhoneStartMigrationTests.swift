@@ -299,14 +299,14 @@ final class PhoneStartMigrationTests: XCTestCase {
                 let refused = try migrated.lastRefusedUpdates().map { item -> String in item.line(time: time) }
                 if isPhone {
                     XCTAssertEqual(
-                        refused, ["confirmSet #4 Â· sequenceReused Â· received t4100 Â· #4 already confirmSet, received t3100"])
+                        refused, ["confirmSet #4 · sequenceReused · received t4100 · #4 already confirmSet, received t3100"])
                     XCTAssertEqual(try migrated.planLibrary(), try original.planLibrary())
                     XCTAssertEqual(try migrated.healthRunsRead(), try original.healthRunsRead())
                     XCTAssertEqual(try migrated.bjjSessions(), try original.bjjSessions())
                     XCTAssertEqual(try migrated.sessionEfforts(), try original.sessionEfforts())
                     XCTAssertEqual(try migrated.sessionEfforts().workouts[source.doneID]?.effort, effort ? 7 : nil)
                 } else {
-                    XCTAssertEqual(blocked, ["confirmSet #4 Â· sequenceReused Â· created t4000"])
+                    XCTAssertEqual(blocked, ["confirmSet #4 · sequenceReused · created t4000"])
                     XCTAssertEqual(try migrated.watchPlan(), try original.watchPlan())
                     XCTAssertEqual(try migrated.activeWorkoutID(), source.runningID)
                     XCTAssertEqual(
