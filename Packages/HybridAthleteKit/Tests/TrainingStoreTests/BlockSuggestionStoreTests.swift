@@ -60,7 +60,9 @@ final class BlockSuggestionStoreTests: XCTestCase {
         XCTAssertEqual(block.versions.map(\.number), [1, 2])
         XCTAssertEqual(block.plan, missed.draft.plan)
         let facts = try phone.facts(day: 1)
-        XCTAssertEqual(facts.moved, [monday])
+        XCTAssertEqual(
+            facts.moves,
+            [BlockMove(versionID: missed.draft.versionID, from: monday, to: monday.adding(1), wasMissed: true)])
         XCTAssertEqual(facts.declined, [move.key])
     }
 
@@ -206,7 +208,29 @@ final class BlockSuggestionStoreTests: XCTestCase {
         phone.dbQueue.close()
         phone = try folder.open("phone", .phone)
         XCTAssertNil(try phone.suggestion(day: 1))
-        XCTAssertEqual(try phone.facts(day: 1).moved, [monday])
+        XCTAssertEqual(try phone.facts(day: 1).moves.map(\.from), [monday])
+    }
+
+    /// Monday's session goes to Tuesday, and from there to Wednesday before it is done.
+    func testEveryMoveIsStoredWithBothDaysInTheOrderOfApproval() throws {
+        let folder = try PlanFolder()
+        let phone = try phoneWithBlock(folder)
+        var versions: [UUID] = []
+        for isMarked in [false, true] {
+            if isMarked { try phone.mark(1, .cannotTrain, on: 1) }
+            let found = try XCTUnwrap(try phone.suggestion(day: 1))
+            XCTAssertEqual(found.rule, isMarked ? .dayFallsAway : .missedSession)
+            XCTAssertTrue(try phone.approve(found, day: 1))
+            versions.append(found.draft.versionID)
+        }
+        let facts = try phone.facts(day: 1)
+        XCTAssertEqual(facts.moves, [
+            BlockMove(versionID: versions[0], from: monday, to: monday.adding(1), wasMissed: true),
+            BlockMove(versionID: versions[1], from: monday.adding(1), to: monday.adding(2), wasMissed: false),
+        ])
+        XCTAssertEqual(
+            facts.block.plannedAgain(facts.moves, in: facts.block.plan.days),
+            [BlockPlace(day: 0, index: 0): BlockPlace(day: 2, index: 0)])
     }
 
     func testAnAnswerNeverChanges() throws {
@@ -218,9 +242,97 @@ final class BlockSuggestionStoreTests: XCTestCase {
         XCTAssertThrowsError(try phone.rawWrite("DELETE FROM block_suggestion_answer"))
         XCTAssertThrowsError(try phone.rawWrite("""
             INSERT OR REPLACE INTO block_suggestion_answer
-            SELECT suggestion, block_id, rule, version_id, missed_day, 9 FROM block_suggestion_answer
+            SELECT suggestion, block_id, rule, version_id, from_day, to_day, 9 FROM block_suggestion_answer
             """))
         XCTAssertEqual(try dumpAll(phone), before)
+    }
+
+    // MARK: What is read
+
+    private final class Statements: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+
+        func add(_ text: String) {
+            lock.lock()
+            list.append(text)
+            lock.unlock()
+        }
+
+        func all() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return list
+        }
+    }
+
+    /// The statements of one read at noon, `day` days after the first Monday.
+    private func statements(_ phone: AppDatabase, day: Int) throws -> [String] {
+        let statements = Statements()
+        try phone.dbQueue.writeWithoutTransaction { db -> Void in db.trace { event in statements.add("\(event)") } }
+        _ = try phone.blockFacts(timeZone: BlockSample.utc, nowMs: BlockSample.noon(day))
+        try phone.dbQueue.writeWithoutTransaction { db -> Void in db.trace(nil) }
+        return statements.all()
+    }
+
+    func testOnlyTheActiveBlockIsReadAndNothingWithoutOne() throws {
+        let folder = try PlanFolder()
+        let phone = try phoneWithBlock(folder)
+        for name in ["Two", "Three"] {
+            let next = BlockSample.change(try phone.onlyBlock(), from: 7) { plan -> Void in plan.name = name }
+            XCTAssertTrue(try phone.approve(next, day: 1))
+        }
+        func plans(_ day: Int) throws -> Int {
+            try statements(phone, day: day).filter { text -> Bool in
+                text.contains("SELECT * FROM training_block_session")
+            }.count
+        }
+        XCTAssertEqual(try plans(1), 3, "its versions")
+        let none = try statements(phone, day: 28)
+        XCTAssertTrue(none.contains { text -> Bool in text.contains("FROM training_block b") })
+        for table in ["training_block_version", "block_suggestion_answer", "block_day_mark", "health_run", "library_"] {
+            XCTAssertFalse(none.contains { text -> Bool in text.contains(table) }, table)
+        }
+        try phone.approve(BlockSample.draft(BlockSample.plan(week(own.id), start: monday.adding(28))), day: 28)
+        XCTAssertEqual(try plans(28), 1, "none of the block before")
+    }
+
+    /// L3 across two blocks: what the block before had on its last day.
+    func testALongRunOnTheLastDayOfTheBlockBeforeIsFound() throws {
+        let cases: [(name: String, start: Int, isFound: Bool, change: (AppDatabase) throws -> Void)] = [
+            ("as approved", 28, true, { _ in }),
+            ("taken out later", 28, false, { phone in
+                try phone.approve(BlockSample.change(try phone.onlyBlock(), from: 21) { plan in
+                    plan.days[27] = []
+                }, day: 1)
+            }),
+            ("added later", 28, true, { phone in
+                try phone.approve(BlockSample.change(try phone.onlyBlock(), from: 21) { plan in
+                    plan.days[27] = []
+                }, day: 1)
+                try phone.approve(BlockSample.change(try phone.onlyBlock(), from: 27) { plan in
+                    plan.days[27] = [BlockSample.long()]
+                }, day: 2)
+            }),
+            ("ended on a Sunday", 21, true, { phone in
+                try phone.endBlock(try phone.onlyBlock().id, timeZone: BlockSample.utc, nowMs: BlockSample.noon(20))
+            }),
+            ("ended on a Saturday", 21, false, { phone in
+                try phone.endBlock(try phone.onlyBlock().id, timeZone: BlockSample.utc, nowMs: BlockSample.noon(19))
+            }),
+            ("a week between", 35, false, { _ in }),
+        ]
+        for item in cases {
+            let folder = try PlanFolder()
+            let phone = try folder.open("phone", .phone)
+            try phone.approve(BlockSample.draft(BlockSample.plan([6: [BlockSample.long()]])))
+            XCTAssertFalse(try phone.facts(day: 1).followsLongRun, "its own long run, \(item.name)")
+            try item.change(phone)
+            let start = monday.adding(item.start)
+            let next = BlockSample.plan([1: [BlockSample.bjj()]], start: start)
+            try phone.approve(BlockSample.draft(next), day: item.start)
+            XCTAssertEqual(try phone.facts(day: item.start).followsLongRun, item.isFound, item.name)
+        }
     }
 
     // MARK: Marks
@@ -279,7 +391,7 @@ final class BlockSuggestionStoreTests: XCTestCase {
         XCTAssertEqual(try rest(upgraded), before)
         for table in ownTables { XCTAssertEqual(try dumpAll(upgraded)[table], [], table) }
         XCTAssertEqual(try upgraded.rawCount("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)
-        XCTAssertEqual(try upgraded.suggestion(day: 4)?.missedDay, monday)
+        XCTAssertEqual(try upgraded.suggestion(day: 4)?.movedFrom, monday)
     }
 
     private func schema(_ queue: any StoreAccess) throws -> [String] {
@@ -294,6 +406,8 @@ final class BlockSuggestionStoreTests: XCTestCase {
         let folder = try PlanFolder()
         let phone = try BackupPhone(folder.url.appendingPathComponent("phone"))
         try addBlock(phone.store)
+        let run = try phone.store.addRun(atMs: BlockSample.noon(-10), minutes: 30)
+        try phone.store.readRuns(day: 1)
         let missed = try XCTUnwrap(try phone.store.suggestion(day: 1))
         XCTAssertTrue(try phone.store.approve(missed, day: 1))
         try phone.store.mark(3, .cannotTrain, on: 1)
@@ -305,12 +419,14 @@ final class BlockSuggestionStoreTests: XCTestCase {
         let file = try phone.backup()
         try phone.store.mark(3, nil, on: 1)
         try phone.restore(file)
+        try phone.store.addRun(run, atMs: BlockSample.noon(-10), minutes: 30)
         try phone.store.readRuns(day: 1)
         XCTAssertEqual(try phone.store.facts(day: 1), before)
         XCTAssertNil(try phone.store.suggestion(day: 1))
     }
 
-    /// A backup has no runs. Until they are read again, one that was done can look open.
+    /// A backup has no runs. Until they are read again, one that was done can look open. A read without any run can
+    /// also mean that Health gives no access.
     func testAfterARestoreNothingIsSuggestedBeforeRunsAreRead() throws {
         for hasRuns in [true, false] {
             let folder = try PlanFolder()
@@ -331,6 +447,8 @@ final class BlockSuggestionStoreTests: XCTestCase {
             try phone.store.recordHealthRunsConnected(nowMs: BlockSample.noon(1))
             XCTAssertEqual(try isOffered(), [!hasRuns, !hasRuns], "the first read has not come to its end")
             try phone.store.recordHealthRunImport(nowMs: BlockSample.noon(1))
+            XCTAssertEqual(try isOffered(), [!hasRuns, !hasRuns], "not one run is back")
+            try phone.store.addRun(atMs: BlockSample.noon(-10), minutes: 30)
             XCTAssertEqual(try isOffered(), [true, true])
             XCTAssertEqual(try phone.store.suggestion(day: 1)?.key, before.key)
         }
@@ -353,17 +471,39 @@ final class BlockSuggestionStoreTests: XCTestCase {
 
             try phone.restore(try phone.backup())
             try phone.store.readRuns(day: 1)
+            XCTAssertNil(try phone.store.suggestion(day: 1), end)
+            XCTAssertNil(BlockSuggestions.easier(try phone.store.facts(day: 1)), end)
+            try phone.store.addRun(atMs: BlockSample.noon(-10), minutes: 30)
+            try phone.store.readRuns(day: 1)
             if end != "deleted before the backup" {
-                XCTAssertNil(try phone.store.suggestion(day: 1), end)
-                XCTAssertNil(BlockSuggestions.easier(try phone.store.facts(day: 1)), end)
-                // Another run says nothing about this one.
-                try phone.store.addRun(atMs: BlockSample.noon(-10), minutes: 30)
-                try phone.store.readRuns(day: 1)
-                XCTAssertNil(BlockSuggestions.easier(try phone.store.facts(day: 1)), end)
+                XCTAssertNil(BlockSuggestions.easier(try phone.store.facts(day: 1)), "another run says nothing, \(end)")
             }
             if end == "back" { try phone.store.addRun(run, atMs: atMs, minutes: 20) }
             if end == "deleted" { try phone.store.commitHealthRuns(deletion, nowMs: BlockSample.noon(1)) }
             XCTAssertNotNil(BlockSuggestions.easier(try phone.store.facts(day: 1)), end)
         }
+    }
+
+    /// An earlier build kept the link of a run that was deleted in Health.
+    func testABackupLeavesOutTheLinkOfARunThatIsGoneAndKeepsOneThatWaits() throws {
+        let folder = try PlanFolder()
+        let phone = try BackupPhone(folder.url.appendingPathComponent("phone"))
+        try addBlock(phone.store)
+        try phone.store.turnPlannedRuns(on: true)
+        let block = try phone.store.onlyBlock()
+        func plan(_ day: Int) -> UUID {
+            PlannedRun.planID(versionID: block.versions[0].id, day: monday.adding(day), place: 0)
+        }
+        let kept = try phone.store.addRun(atMs: BlockSample.noon(3), minutes: 20)
+        let gone = try phone.store.addRun(atMs: BlockSample.noon(5), minutes: 40)
+        XCTAssertTrue(try phone.store.recordRunPlans([kept: plan(3), gone: plan(5)], while: block))
+        try phone.store.rawWrite("DELETE FROM health_run WHERE health_uuid = ?", [gone.uuidString])
+        func waiting() throws -> Set<UUID> {
+            try phone.store.dbQueue.read { db -> Set<UUID> in try AppDatabase.withheldRunPlans(db) }
+        }
+        try phone.restore(try phone.backup())
+        XCTAssertEqual(try waiting(), [kept])
+        try phone.restore(try phone.backup())
+        XCTAssertEqual(try waiting(), [kept], "it still has to come back")
     }
 }

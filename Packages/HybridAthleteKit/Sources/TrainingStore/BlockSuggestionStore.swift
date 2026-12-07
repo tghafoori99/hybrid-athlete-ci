@@ -9,7 +9,8 @@ extension AppDatabase {
     /// earlier migration changes.
     ///
     /// A mark can be changed and taken back. An answer stays as it was given: `version_id` is the version an
-    /// approval made, and NULL means `Not now`. Neither says why: nothing about health is stored.
+    /// approval made, and NULL means `Not now`. `from_day` and `to_day` say where the sessions of a day went, so that
+    /// one that was planned again counts once (`BlockMoves`). Neither says why: nothing about health is stored.
     static func createAdaptingPlanSchema(_ db: Database) throws {
         try db.execute(sql: """
             CREATE TABLE block_day_mark (
@@ -23,9 +24,12 @@ extension AppDatabase {
                 block_id TEXT NOT NULL REFERENCES training_block(block_id),
                 rule TEXT NOT NULL CHECK (rule IN ('S1', 'S2', 'S3', 'S4')),
                 version_id TEXT UNIQUE REFERENCES training_block_version(version_id),
-                missed_day INTEGER,
+                from_day INTEGER,
+                to_day INTEGER,
                 answered_at_ms INTEGER NOT NULL,
-                CHECK ((rule = 'S2') = (missed_day IS NOT NULL))
+                CHECK ((from_day IS NULL) = (to_day IS NULL)),
+                CHECK (rule <> 'S2' OR from_day IS NOT NULL),
+                CHECK (rule IN ('S1', 'S2') OR from_day IS NULL)
             ) STRICT;
 
             CREATE TRIGGER block_suggestion_answer_no_update BEFORE UPDATE ON block_suggestion_answer
@@ -115,50 +119,76 @@ enum SuggestionRecords {
     static func insert(_ db: Database, _ suggestion: BlockSuggestion, versionID: UUID?, nowMs: Int64) throws {
         let values: [(any DatabaseValueConvertible)?] = [
             suggestion.key, suggestion.draft.blockID.uuidString, suggestion.rule.rawValue, versionID?.uuidString,
-            suggestion.missedDay?.number, nowMs,
+            suggestion.movedFrom?.number, suggestion.movedTo?.number, nowMs,
         ]
         try db.execute(
             sql: """
-                INSERT INTO block_suggestion_answer (suggestion, block_id, rule, version_id, missed_day, answered_at_ms)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO block_suggestion_answer
+                    (suggestion, block_id, rule, version_id, from_day, to_day, answered_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: StatementArguments(values))
     }
 
+    /// Without an active block nothing but the dates of the blocks is read.
     static func facts(_ db: Database, nowMs: Int64, timeZone: TimeZone) throws -> BlockFacts? {
         let today = TrainingDay(nowMs, timeZone: timeZone)
-        let blocks = try BlockRecords.blocks(db)
-        guard let block = blocks.first(where: { item -> Bool in item.isActive(on: today) }) else { return nil }
-        let dayBefore = block.startDay.adding(-1)
-        let followsLongRun = blocks.contains { other -> Bool in
-            other.id != block.id && other.lastDay == dayBefore
-                && other.sessions(on: dayBefore).contains { session -> Bool in session.isLongRun }
-        }
+        guard let activeID = try BlockRecords.activeID(db, on: today),
+              let block = try BlockRecords.blocks(db, only: activeID).first
+        else { return nil }
         let running = try self.running(db, today: today, timeZone: timeZone)
-
-        var declined = Set<String>()
-        var moved = Set<TrainingDay>()
-        var eased = Set<UUID>()
-        for row in try Row.fetchAll(
-            db, sql: "SELECT * FROM block_suggestion_answer WHERE block_id = ?", arguments: [block.id.uuidString])
-        {
-            let key: String = row["suggestion"]
-            let rule: String = row["rule"]
-            let version: String? = row["version_id"]
-            let missedDay: Int64? = row["missed_day"]
-            guard version != nil else {
-                declined.insert(key)
-                continue
-            }
-            if let missedDay { moved.insert(TrainingDay(number: missedDay)) }
-            if rule == SuggestionRule.takeItEasier.rawValue { eased.insert(try uuid(row, "version_id")) }
-        }
+        let declined = try String.fetchAll(
+            db, sql: "SELECT suggestion FROM block_suggestion_answer WHERE block_id = ? AND version_id IS NULL",
+            arguments: [activeID])
+        let approved = try self.approved(db, of: block.id)
         return BlockFacts(
             nowMs: nowMs, today: today, timeZone: timeZone, block: block,
             results: BlockResults.days(block, records: try BlockRecords.trained(db), today: today, timeZone: timeZone),
             marks: try marks(db, from: today), library: try library(db), asApproved: try asApproved(db),
             runsReadOn: running.readOn, lastWeekRunMs: running.lastWeekMs, awaitsRuns: running.isAwaited,
-            followsLongRun: followsLongRun, declined: declined, moved: moved, eased: eased)
+            followsLongRun: try followsLongRun(db, block), declined: Set(declined), moves: approved.moves,
+            eased: approved.eased)
+    }
+
+    /// The approved suggestions of a block, in order: where sessions went, and the versions of `Take it easier`.
+    static func approved(_ db: Database, of blockID: UUID) throws -> (moves: [BlockMove], eased: Set<UUID>) {
+        var moves: [BlockMove] = []
+        var eased = Set<UUID>()
+        for row in try Row.fetchAll(
+            db, sql: """
+                SELECT a.rule, a.version_id, a.from_day, a.to_day FROM block_suggestion_answer a
+                JOIN training_block_version v ON v.version_id = a.version_id
+                WHERE a.block_id = ? ORDER BY v.number
+                """,
+            arguments: [blockID.uuidString])
+        {
+            let rule: String = row["rule"]
+            let from: Int64? = row["from_day"]
+            let to: Int64? = row["to_day"]
+            let versionID = try uuid(row, "version_id")
+            if rule == SuggestionRule.takeItEasier.rawValue { eased.insert(versionID) }
+            if let from, let to {
+                moves.append(BlockMove(
+                    versionID: versionID, from: TrainingDay(number: from), to: TrainingDay(number: to),
+                    wasMissed: rule == SuggestionRule.missedSession.rawValue))
+            }
+        }
+        return (moves: moves, eased: eased)
+    }
+
+    /// Another block's last day is the day before this one, and the version it has that day plans a long run.
+    private static func followsLongRun(_ db: Database, _ block: TrainingBlock) throws -> Bool {
+        let dayBefore = block.startDay.adding(-1).number
+        return try Bool.fetchOne(
+            db, sql: """
+                SELECT EXISTS (
+                    SELECT 1 FROM training_block b LEFT JOIN training_block_end e ON e.block_id = b.block_id
+                    JOIN training_block_session s ON s.day = ? AND s.kind = 'longRun' AND s.version_id = (
+                        SELECT v.version_id FROM training_block_version v
+                        WHERE v.block_id = b.block_id AND v.effective_day <= ? ORDER BY v.number DESC LIMIT 1)
+                    WHERE b.block_id <> ? AND COALESCE(e.last_day, b.start_day + 7 * b.weeks - 1) = ?)
+                """,
+            arguments: [dayBefore, dayBefore, block.id.uuidString, dayBefore]) ?? false
     }
 
     /// The workouts with one plan version, made by the approval of a block: nobody changed them since.
@@ -191,14 +221,16 @@ enum SuggestionRecords {
         let read = try AppDatabase.healthRunsRead(db)
         let runs = RunLedger(runs: read.runs, decisions: read.decisions).countedRuns
         let isConnected = read.status.connectedAtMs != nil
+        let isRestored = try AppDatabase.isRestored(db) ?? false
         guard let readAtMs = read.status.lastImportAtMs else {
-            let isRestored = try AppDatabase.isRestored(db) ?? false
             return (readOn: nil, lastWeekMs: nil, isAwaited: isConnected || isRestored)
         }
-        // A backup has the IDs of the runs that had a plan. An empty read can also mean that Health gives no access, so
-        // each of them has to be back, or reported as deleted.
+        // A backup has no runs, and an empty read can also mean that Health gives no access. So after a restore at least
+        // one run has to be back. The backup has the IDs of the runs that had a plan: each of them has to be back, or
+        // reported as deleted.
         let withPlan = try AppDatabase.withheldRunPlans(db)
-        let isAwaited = !withPlan.isSubset(of: read.runs.map { run -> UUID in run.healthUUID })
+        let areBack = withPlan.isSubset(of: read.runs.map { run -> UUID in run.healthUUID })
+        let isAwaited = !areBack || (isRestored && read.runs.isEmpty)
         guard isConnected, !runs.isEmpty else { return (readOn: nil, lastWeekMs: nil, isAwaited: isAwaited) }
         let readOn = TrainingDay(readAtMs, timeZone: timeZone)
         let lastMonday = today.monday.adding(-7)

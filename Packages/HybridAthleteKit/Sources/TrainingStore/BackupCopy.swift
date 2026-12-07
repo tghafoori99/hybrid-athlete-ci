@@ -70,9 +70,14 @@ extension AppDatabase {
 
     /// Removes from a copy what came from Health. The deleted bytes are still in the copy's freed pages, so
     /// the copy must be copied once more (`copy`) before it goes into a file.
+    ///
+    /// F5-02: the link of a run that this phone no longer has goes first. After a restore it would be waited for, and
+    /// it was deleted in Health. An empty link already waits for its run, so it stays.
     static func removeHealthValues(_ db: Database) throws {
         try withoutTriggers(db, of: ["session_figures", "operation_inbox"]) {
             try db.execute(sql: """
+                DELETE FROM health_run_plan
+                    WHERE plan_id <> '' AND health_uuid NOT IN (SELECT health_uuid FROM health_run);
                 DELETE FROM health_run;
                 UPDATE health_run_import SET connected_at_ms = NULL, anchor = NULL, last_import_at_ms = NULL;
                 DELETE FROM session_figures;

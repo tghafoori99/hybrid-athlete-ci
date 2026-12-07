@@ -83,12 +83,14 @@ public struct PhoneSportFigures: Equatable, Sendable {
     /// "Gym, 3 sessions, 145 min, load 870 AU".
     public let accessibilityText: String
 
-    static func make(_ sport: Sport, _ totals: SessionTotals, isConnected: Bool) -> PhoneSportFigures {
+    static func make(
+        _ sport: Sport, _ totals: SessionTotals, isConnected: Bool, notConnected: String = "not connected"
+    ) -> PhoneSportFigures {
         let name = ProgressText.sport(sport)
         let known = isConnected || totals.sessions > 0
         let minutes = ProgressText.minutes(totals.minutes)
         let load = ProgressText.load(totals.load)
-        var spoken = [name, known ? PhoneWords.plural(Int64(totals.sessions), "session", "sessions") : "not connected"]
+        var spoken = [name, known ? PhoneWords.plural(Int64(totals.sessions), "session", "sessions") : notConnected]
         if totals.sessions > 0 {
             spoken.append(totals.minutes == nil ? "time not known" : minutes)
             spoken.append(totals.load == nil ? "no load" : "load \(load)")
@@ -147,10 +149,11 @@ public struct PhoneWeekPart: Equatable, Sendable {
         weeks.first { week -> Bool in week.label == label } ?? weeks.last
     }
 
-    /// `describe` says how much of a week is known (F5-05).
+    /// F5-05 has its own words: `describe` says how much of a week is known, `notConnected` that runs are not.
     static func make(
         _ weeks: [TrainingWeek], runsConnected: Bool, nowMs: Int64, clock: PhoneClock,
-        describe: (SessionTotals) -> String = { totals -> String in ProgressText.coverage(totals) }
+        describe: (SessionTotals) -> String = { totals -> String in ProgressText.coverage(totals) },
+        notConnected: String = "not connected"
     ) -> PhoneWeekPart {
         var figures: [PhoneWeekFigures] = []
         var bars: [PhoneLoadBar] = []
@@ -163,7 +166,8 @@ public struct PhoneWeekPart: Equatable, Sendable {
                 label: label, title: title, load: load, coverage: coverage,
                 sports: Sport.allCases.map { sport -> PhoneSportFigures in
                     PhoneSportFigures.make(
-                        sport, week.totals(sport), isConnected: sport != .running || runsConnected)
+                        sport, week.totals(sport), isConnected: sport != .running || runsConnected,
+                        notConnected: notConnected)
                 },
                 accessibilityText: "\(title), \(week.total.load == nil ? "no load" : "load \(load)"), \(coverage)"))
             for sport in Sport.allCases {

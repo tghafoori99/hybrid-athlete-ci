@@ -18,13 +18,15 @@ final class BlockReviewTests: XCTestCase {
         var efforts = SessionEfforts()
         var bjj: [BJJSession] = []
         var awaitsRuns = false
+        var moves: [BlockMove] = []
+        var eased: Set<UUID> = []
 
         var facts: BlockReviewFacts {
             let newest = workouts.sorted { one, other -> Bool in one.startedAtMs > other.startedAtMs }
             let status = HealthRunImportStatus(connectedAtMs: 1, anchor: nil, lastImportAtMs: 2)
             return BlockReviewFacts(
                 records: records, workouts: newest, runs: HealthRunsRead(runs: runs, decisions: [:], status: status),
-                awaitsRuns: awaitsRuns, efforts: efforts, bjj: bjj)
+                awaitsRuns: awaitsRuns, efforts: efforts, bjj: bjj, moves: moves, eased: eased)
         }
     }
 
@@ -281,6 +283,128 @@ final class BlockReviewTests: XCTestCase {
         XCTAssertEqual(before.goal, "Feel good")
     }
 
+    // MARK: A session that was planned again
+
+    /// Another version, from `day` on.
+    private func change(
+        _ block: TrainingBlock, atMs: Int64, from day: Int, _ edit: (inout BlockPlan) -> Void
+    ) -> TrainingBlock {
+        let draft = BlockSample.change(block, from: day, edit)
+        let next = BlockRecords.makeVersion(
+            draft, words: (name: draft.plan.name, goal: draft.plan.goal), approvedAtMs: atMs)
+        return TrainingBlock(
+            id: block.id, startDay: monday, weekCount: block.weekCount, versions: block.versions + [next], end: nil)
+    }
+
+    /// The move that the block's newest version made.
+    private func newestMove(_ block: TrainingBlock, _ from: Int, to: Int, wasMissed: Bool = true) -> BlockMove {
+        BlockMove(
+            versionID: block.versions[block.versions.count - 1].id, from: monday.adding(from), to: monday.adding(to),
+            wasMissed: wasMissed)
+    }
+
+    /// Only the first week has training: a run and gym on Monday, a long run on Saturday. Both sessions of Monday
+    /// were missed, and on Tuesday morning planned again for Wednesday.
+    private func plannedAgain() -> TrainingBlock {
+        var plan = BlockSample.plan([:])
+        plan.days[0] = [BlockSample.easy(), BlockSample.gym(workoutID)]
+        plan.days[5] = [BlockSample.long()]
+        let first = TrainingBlock(id: UUID(), startDay: monday, weekCount: 4, versions: [version(plan)], end: nil)
+        return change(first, atMs: BlockSample.noon(1) - 60 * minute, from: 1) { plan -> Void in
+            plan.days[2] = plan.days[0]
+        }
+    }
+
+    /// Runs are known, and the long run was done.
+    private func withLongRun(_ moves: [BlockMove]) -> Training {
+        var training = Training()
+        addRun(&training, 5, minutes: 40)
+        training.moves = moves
+        return training
+    }
+
+    func testASessionThatWasPlannedAgainCountsOnceWhereverItIsDone() throws {
+        let block = plannedAgain()
+        let moves = [newestMove(block, 0, to: 2)]
+        // Where the run and the gym session were done, if at all. Tuesday is as near to both days: it counts for Monday.
+        let cases: [(run: Int?, gym: Int?, marks: [ReviewMarkState])] = [
+            (nil, nil, [.missed, .missed, .missed, .missed, .done]),
+            (2, 2, [.missed, .missed, .done, .done, .done]),
+            (1, 1, [.done, .done, .missed, .missed, .done]),
+            (1, 2, [.done, .missed, .missed, .done, .done]),
+            (nil, 1, [.missed, .done, .missed, .missed, .done]),
+        ]
+        for item in cases {
+            let name = "run \(item.run ?? -1), gym \(item.gym ?? -1)"
+            var training = withLongRun(moves)
+            if let day = item.run { addRun(&training, day, minutes: 20) }
+            if let day = item.gym { addGym(&training, day, []) }
+            let found = try review(block, training, today: 28)
+            let gym = item.gym == nil ? 0 : 1
+            let runs = item.run == nil ? 1 : 2
+            XCTAssertEqual(sports(found), [[gym, 1, 0, 0], [runs, 2, 0, 0]], name)
+            XCTAssertEqual(plannedMinutes(found), [60, 0, 0, 0], name)
+            let marks = found.weeks[0].marks.map { mark -> ReviewMarkState in mark.state }
+            XCTAssertEqual(marks, item.marks, "each day, \(name)")
+            XCTAssertEqual(found.figure(.coreSessions, sport: .running), .sessions(done: runs, planned: 2), name)
+            let rules: [ReviewCandidateRule] = [
+                gym == 1 ? .keepAsItIs : .planFewer, runs == 2 ? .keepAsItIs : .planFewer,
+            ]
+            XCTAssertEqual(found.candidates.map { item -> ReviewCandidateRule in item.rule }, rules, name)
+        }
+        // Without the suggestion the same plan has two sessions more.
+        XCTAssertEqual(sports(try review(block, withLongRun([]), today: 28)), [[0, 2, 0, 0], [1, 3, 0, 0]])
+    }
+
+    func testANewSessionThatWasTakenOutLeavesOnlyTheMissedOne() throws {
+        let again = plannedAgain()
+        let moves = [newestMove(again, 0, to: 2)]
+        let block = change(again, atMs: BlockSample.noon(1), from: 2) { plan -> Void in
+            plan.days[2] = [BlockSample.easy()]
+        }
+        var training = withLongRun(moves)
+        XCTAssertEqual(sports(try review(block, training, today: 28)), [[0, 1, 0, 0], [1, 2, 0, 0]])
+        addRun(&training, 2, minutes: 20)
+        addGym(&training, 2, [])
+        let found = try review(block, training, today: 28)
+        XCTAssertEqual(sports(found), [[1, 1, 0, 0], [2, 2, 0, 0]])
+        XCTAssertEqual(plannedMinutes(found), [60, 0, 0, 0])
+    }
+
+    /// A shorter run is the same one, with its new minutes. Another kind of run is not.
+    func testANewSessionThatWasMadeShorterIsTheSame() throws {
+        let again = plannedAgain()
+        let moves = [newestMove(again, 0, to: 2)]
+        func found(_ run: BlockSession) throws -> BlockReview {
+            let block = change(again, atMs: BlockSample.noon(1), from: 2) { plan -> Void in plan.days[2][0] = run }
+            return try review(block, withLongRun(moves), today: 28)
+        }
+        let shorter = try found(BlockSample.easy(15))
+        XCTAssertEqual(sports(shorter), [[0, 1, 0, 0], [1, 2, 0, 0]])
+        XCTAssertEqual(plannedMinutes(shorter), [55, 0, 0, 0])
+        XCTAssertEqual(sports(try found(BlockSample.long(15))), [[0, 1, 0, 0], [1, 3, 0, 0]])
+    }
+
+    func testASessionThatMovesOnStaysOne() throws {
+        let again = plannedAgain()
+        let first = newestMove(again, 0, to: 2)
+        // Missed on Wednesday too and planned again for Thursday, or moved there before Wednesday.
+        for wasMissed in [true, false] {
+            let atMs = wasMissed ? BlockSample.noon(3) - 60 * minute : BlockSample.noon(1)
+            let block = change(again, atMs: atMs, from: wasMissed ? 3 : 2) { plan -> Void in
+                plan.days[3] = plan.days[2]
+                if !wasMissed { plan.days[2] = [] }
+            }
+            var training = withLongRun([first, newestMove(block, 2, to: 3, wasMissed: wasMissed)])
+            XCTAssertEqual(sports(try review(block, training, today: 28)), [[0, 1, 0, 0], [1, 2, 0, 0]])
+            addRun(&training, 3, minutes: 20)
+            addGym(&training, 3, [])
+            let found = try review(block, training, today: 28)
+            XCTAssertEqual(sports(found), [[1, 1, 0, 0], [2, 2, 0, 0]], "missed again: \(wasMissed)")
+            XCTAssertEqual(plannedMinutes(found), [60, 0, 0, 0])
+        }
+    }
+
     // MARK: Part 3, gym
 
     func testLiftsCompareTheFirstAndTheLastWorkoutOfTheBlock() throws {
@@ -444,6 +568,8 @@ final class BlockReviewTests: XCTestCase {
         var awaiting = empty
         addRun(&awaiting, -10, minutes: 30)
         var known = awaiting
+        // And one of the block.
+        addRun(&awaiting, 2, minutes: 20, effort: 4)
         awaiting.awaitsRuns = true
         for training in [empty, awaiting] {
             let found = try review(block(week), training, today: 28)
@@ -451,6 +577,9 @@ final class BlockReviewTests: XCTestCase {
             XCTAssertEqual(found.sports.map { sport -> Bool in sport.isKnown }, [true, false, true])
             XCTAssertEqual(found.weeks[0].marks[1], ReviewMark(sport: .running, isCore: true, state: .unknown))
             XCTAssertEqual(found.candidates.map { item -> Sport in item.sport.sport }, [.gym], "nothing about the runs")
+            XCTAssertEqual(
+                found.weeks.map { week -> Int in week.training.totals(.running).sessions }, [0, 0, 0, 0],
+                "a part of the runs is not shown as all")
             for measure in [ReviewMeasure.coreSessions, .weeklyRunMinutes, .longestRun] {
                 XCTAssertNil(found.figure(measure, sport: .running))
             }
@@ -552,5 +681,24 @@ final class BlockReviewTests: XCTestCase {
             XCTAssertEqual(shown.lifts.map { lift -> LiftChange in lift.change }, [.down], "day \(day)")
             XCTAssertEqual(shown.candidates.map { item -> ReviewCandidateRule in item.rule }, [rule], "day \(day)")
         }
+    }
+
+    /// Nor is one in a week whose effort an approved `Take it easier` changed.
+    func testADropInAnEasedWeekIsNoReasonToHoldTheWeight() throws {
+        let first = block([0: [BlockSample.gym(workoutID)]])
+        let changed = change(first, atMs: BlockSample.noon(14) - 60 * minute, from: 14) { plan -> Void in
+            plan.efforts[2] = BlockEffort(3, 3)
+        }
+        func rules(lastDay: Int, eased: Set<UUID>) throws -> [ReviewCandidateRule] {
+            var training = Training()
+            training.eased = eased
+            addGym(&training, 0, [lifted(squat, [made(60, 5)])])
+            for day in [7, 14, 21] { addGym(&training, day, day == lastDay ? [lifted(squat, [made(55, 5)])] : []) }
+            return try review(changed, training, today: 28).candidates.map { item -> ReviewCandidateRule in item.rule }
+        }
+        let eased: Set<UUID> = [changed.versions[1].id]
+        XCTAssertEqual(try rules(lastDay: 14, eased: eased), [.keepAsItIs])
+        XCTAssertEqual(try rules(lastDay: 7, eased: eased), [.holdTheWeight], "a week before it")
+        XCTAssertEqual(try rules(lastDay: 14, eased: []), [.holdTheWeight], "the owner's own change")
     }
 }

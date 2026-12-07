@@ -190,13 +190,37 @@ final class PhoneReviewTests: XCTestCase {
         XCTAssertEqual(running.longest, "Longest run 30 min · 2 without time")
     }
 
+    /// A part of the runs came back after a restore.
+    func testWhileRunsAreAwaitedEffortHasNoRuns() throws {
+        let read = try phone.blockReview(try addFirstBlock())
+        func load(awaitsRuns: Bool) throws -> PhoneWeekPart {
+            let facts = BlockReviewFacts(
+                records: read.facts.records, workouts: read.facts.workouts, runs: read.facts.runs,
+                awaitsRuns: awaitsRuns, efforts: read.facts.efforts, bjj: read.facts.bjj, moves: [], eased: [])
+            let changed = BlockReviewRead(block: read.block, before: nil, answers: read.answers, facts: facts)
+            return try XCTUnwrap(try XCTUnwrap(PhoneReview.make(changed, nowMs: noon(28), clock: clock)).load)
+        }
+        func running(_ part: PhoneWeekPart) throws -> PhoneSportFigures {
+            try XCTUnwrap(part.weeks.first?.sports.first { item -> Bool in item.sport == .running })
+        }
+        let known = try load(awaitsRuns: false)
+        XCTAssertEqual(try running(known).sessions, "1")
+        XCTAssertEqual(known.weeks.first?.coverage, "1 of 2 sessions rated")
+        let awaiting = try load(awaitsRuns: true)
+        XCTAssertEqual(try running(awaiting).sessions, "–")
+        XCTAssertEqual(try running(awaiting).accessibilityText, "Running, not known")
+        XCTAssertEqual(awaiting.weeks.first?.coverage, "1 of 1 session rated · runs not known")
+        XCTAssertEqual(awaiting.bars.map { bar -> Sport in bar.sport }, [.bjj])
+    }
+
     func testALiftSaysBothSetsOneWordAndTheReserve() {
         func lift(_ change: LiftChange, rir: (Int64?, Int64?), isLighter: Bool) -> PhoneReviewLift {
             let id = LiftID(exerciseKey: "row", equipmentKey: "barbell", loadConvention: .barTotal, implementCount: 1)
             let review = LiftReview(
                 id: id, name: "Row", workouts: 2,
                 first: ReviewSet(weightGrams: 28_000, reps: 8, rir: rir.0, isInLighterWeek: false),
-                last: ReviewSet(weightGrams: 30_000, reps: 8, rir: rir.1, isInLighterWeek: isLighter), change: change)
+                last: ReviewSet(weightGrams: 30_000, reps: 8, rir: rir.1, isInLighterWeek: isLighter), change: change,
+                isMeantEasier: isLighter)
             return PhoneReviewLift.make(review, title: "Row")
         }
         let up = lift(.up, rir: (3, 2), isLighter: false)
@@ -216,7 +240,7 @@ final class PhoneReviewTests: XCTestCase {
             let set = ReviewSet(weightGrams: 28_000, reps: 8, rir: nil, isInLighterWeek: false)
             return LiftReview(
                 id: LiftID(exerciseKey: name, equipmentKey: equipment, loadConvention: .barTotal, implementCount: 1),
-                name: name, workouts: 2, first: set, last: set, change: .same)
+                name: name, workouts: 2, first: set, last: set, change: .same, isMeantEasier: false)
         }
         XCTAssertEqual(
             PhoneReview.liftTitles([lift("barbell", "Row"), lift("two-dumbbells", "Row"), lift("barbell", "Squat")]),

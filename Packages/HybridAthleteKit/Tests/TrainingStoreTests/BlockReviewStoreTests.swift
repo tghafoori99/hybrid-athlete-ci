@@ -519,6 +519,48 @@ final class BlockReviewStoreTests: XCTestCase {
         }
     }
 
+    /// The next block was begun and ended, and the phone's day is then the one before it again.
+    func testANextBlockThatWasEndedHasBegunWhateverTodayIs() throws {
+        let phone = try folder.open("phone", .phone)
+        let first = try addBlock(phone)
+        try phone.endBlock(first, timeZone: BlockSample.utc, nowMs: BlockSample.noon(20))
+        let draft = BlockSample.draft(BlockSample.plan([1: [BlockSample.bjj()]], start: monday.adding(28)))
+        try phone.approve(draft, day: 21)
+        XCTAssertTrue(try addLine(phone, first, "One", day: 27))
+        try phone.endBlock(draft.blockID, timeZone: BlockSample.utc, nowMs: BlockSample.noon(28))
+        XCTAssertEqual(problem { try self.addLine(phone, first, "Two", day: 27) }, .nextHasBegun)
+        XCTAssertEqual(try words(phone.blockReviewAnswers().due(in: draft.blockID)), ["One"])
+    }
+
+    /// F5-02's approvals, in the review of their block and in the follow-up of the next.
+    func testAReviewKnowsWhatApprovedSuggestionsDid() throws {
+        let phone = try folder.open("phone", .phone)
+        let draft = BlockSample.draft(BlockSample.plan([
+            0: [BlockSample.easy()], 3: [BlockSample.bjj(isCore: false)], 5: [BlockSample.long()],
+        ]))
+        try phone.approve(draft)
+        try phone.addRun(atMs: BlockSample.noon(-10), minutes: 30)
+        try phone.readRuns(day: 1)
+        let missed = try XCTUnwrap(try phone.suggestion(day: 1))
+        XCTAssertEqual(missed.change, .move([BlockSample.easy()], to: monday.adding(1), without: []))
+        XCTAssertTrue(try phone.approve(missed, day: 1))
+        try phone.addRun(atMs: BlockSample.noon(1) + 60 * minute, minutes: 20)
+        let easier = try XCTUnwrap(BlockSuggestions.easier(try phone.facts(day: 7)))
+        XCTAssertTrue(try phone.approve(easier, day: 7))
+
+        func check(_ read: BlockReviewRead, _ found: BlockReview?) {
+            XCTAssertEqual(read.facts.moves, [
+                BlockMove(versionID: missed.draft.versionID, from: monday, to: monday.adding(1), wasMissed: true),
+            ])
+            XCTAssertEqual(read.facts.eased, [easier.draft.versionID])
+            XCTAssertEqual(found?.figure(.coreSessions, sport: .running), .sessions(done: 1, planned: 8))
+        }
+        check(try phone.blockReview(draft.blockID), try review(phone, draft.blockID))
+        XCTAssertTrue(try addLine(phone, draft.blockID, "One", day: 28))
+        let next = try phone.blockReview(try addBlock(phone, from: 28))
+        check(next, next.reviewBefore(today: monday.adding(56), timeZone: BlockSample.utc))
+    }
+
     func testPlanAndTodayReadOnlyTheBlocksDaysNamesAndWhetherAReviewIsClosed() throws {
         let phone = try folder.open("phone", .phone)
         let first = try addBlock(phone)

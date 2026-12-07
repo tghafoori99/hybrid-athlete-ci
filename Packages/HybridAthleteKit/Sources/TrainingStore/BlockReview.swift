@@ -16,6 +16,9 @@ public struct BlockReviewFacts: Equatable, Sendable {
     let awaitsRuns: Bool
     let efforts: SessionEfforts
     let bjj: [BJJSession]
+    /// F5-02: what approved suggestions did, in the order of approval.
+    let moves: [BlockMove]
+    let eased: Set<UUID>
 }
 
 public enum ReviewMarkState: Equatable, Sendable {
@@ -99,6 +102,9 @@ public struct LiftReview: Equatable, Sendable {
     public let first: ReviewSet
     public let last: ReviewSet
     public let change: LiftChange
+    /// The last workout was in the lighter week, or in one that an approved `Take it easier` made easier: less weight
+    /// was planned.
+    public let isMeantEasier: Bool
 }
 
 public struct ReviewPace: Equatable, Sendable {
@@ -156,7 +162,7 @@ public struct BlockReview: Equatable, Sendable {
     /// Health gave at least one run, and none is awaited. A read without runs can also mean that Health gives no
     /// access.
     public let runsAreKnown: Bool
-    /// Those with a planned or a done session.
+    /// Those with a planned or a done session. One that was planned again counts once, and the weeks' marks show both.
     public let sports: [SportReview]
     public let weeks: [ReviewWeek]
     /// Exercises of at least 2 workouts, the most often trained first.
@@ -189,21 +195,27 @@ public struct BlockReview: Equatable, Sendable {
 
         let ledger = RunLedger(runs: facts.runs.runs, decisions: facts.runs.decisions)
         let efforts = RunEfforts(ledger: ledger, decisions: facts.runs.decisions, answers: facts.efforts.recordings)
-        let runSessions = SportSession.runs(ledger, efforts: efforts)
+        // A part of the runs is no figure of a week, so none is counted while running is not known.
+        let runSessions = runsAreKnown ? SportSession.runs(ledger, efforts: efforts) : []
         let sessions = (SportSession.gym(facts.workouts, efforts: facts.efforts) + runSessions
             + SportSession.bjj(facts.bjj)
         ).filter { session -> Bool in isCounted(session.startedAtMs) }
         let training = trainingWeeks(sessions, count: (count + 6) / 7, lastDay: lastDay, timeZone: timeZone)
 
         let days = BlockResults.days(block, records: facts.records, today: today, timeZone: timeZone).prefix(count)
+        let commitments = block.commitments(Array(days), facts.moves)
         let weeks = training.enumerated().map { index, week -> ReviewWeek in
             let ofWeek = days.dropFirst(7 * index).prefix(7)
+            let planned = Array(commitments.dropFirst(7 * index).prefix(7).joined())
             return ReviewWeek(
                 number: index + 1, marks: ofWeek.flatMap { day -> [ReviewMark] in marks(day, runsAreKnown: runsAreKnown) },
                 isLighter: index == BlockRules.lighterWeek, isWhole: ofWeek.count == 7,
-                plannedRunMinutes: ofWeek.reduce(0) { sum, day -> Int64 in sum + plannedRunMinutes(day) }, training: week)
+                plannedRunMinutes: plannedRunMinutes(planned), training: week)
         }
-        let allMarks = weeks.flatMap { week -> [ReviewMark] in week.marks }
+        var counted = days.flatMap { day -> [ReviewMark] in extras(day) }
+        for item in commitments.joined() {
+            if let found = mark(item.session, item.state, runsAreKnown: runsAreKnown) { counted.append(found) }
+        }
         // Pace needs a time that Progress accepts. Both lists have the same runs in the same order.
         let timedRuns = zip(ledger.countedRuns, runSessions).filter { run, session -> Bool in
             isCounted(run.startedAtMs) && session.minutes != nil
@@ -211,12 +223,12 @@ public struct BlockReview: Equatable, Sendable {
         return BlockReview(
             block: block, lastDay: lastDay, isSoFar: block.isActive(on: today), runsAreKnown: runsAreKnown,
             sports: Sport.allCases.compactMap { sport -> SportReview? in
-                sportReview(sport, allMarks, isKnown: sport != .running || runsAreKnown)
+                sportReview(sport, counted, isKnown: sport != .running || runsAreKnown)
             },
             weeks: weeks,
             lifts: lifts(
                 facts.workouts.filter { workout -> Bool in isCounted(workout.startedAtMs) }, block: block,
-                timeZone: timeZone),
+                easierWeeks: block.easedWeeks(facts.eased).union([BlockRules.lighterWeek]), timeZone: timeZone),
             running: running(sessions, pace: pace(timedRuns, efforts: efforts, timeZone: timeZone)))
     }
 
@@ -235,27 +247,36 @@ public struct BlockReview: Equatable, Sendable {
 
     // MARK: Done
 
-    /// A session of today that is still to do is left out: it is neither done nor missed (R3).
+    /// What happened on a day.
     private static func marks(_ day: BlockDayResult, runsAreKnown: Bool) -> [ReviewMark] {
         let planned = day.sessions.compactMap { item -> ReviewMark? in
-            let sport = item.session.activity.sport
-            let state: ReviewMarkState
-            switch item.state {
-            case .toDo: return nil
-            case .done: state = .done
-            case .missed: state = .missed
-            case .leftOut: state = .leftOut
-            }
-            let isUnknown = sport == .running && !runsAreKnown
-            return ReviewMark(sport: sport, isCore: item.session.isCore, state: isUnknown ? .unknown : state)
+            mark(item.session, item.state, runsAreKnown: runsAreKnown)
         }
-        return planned + day.extras.map { record -> ReviewMark in
-            ReviewMark(sport: record.sport, isCore: false, state: .extra)
-        }
+        return planned + extras(day)
     }
 
-    private static func plannedRunMinutes(_ day: BlockDayResult) -> Int64 {
-        day.sessions.filter { item -> Bool in item.session.isCore && item.state != .toDo }
+    private static func extras(_ day: BlockDayResult) -> [ReviewMark] {
+        day.extras.map { record -> ReviewMark in ReviewMark(sport: record.sport, isCore: false, state: .extra) }
+    }
+
+    /// Nil for a session of today that is still to do: it is neither done nor missed (R3).
+    private static func mark(
+        _ session: BlockSession, _ result: BlockSessionState, runsAreKnown: Bool
+    ) -> ReviewMark? {
+        let sport = session.activity.sport
+        let state: ReviewMarkState
+        switch result {
+        case .toDo: return nil
+        case .done: state = .done
+        case .missed: state = .missed
+        case .leftOut: state = .leftOut
+        }
+        let isUnknown = sport == .running && !runsAreKnown
+        return ReviewMark(sport: sport, isCore: session.isCore, state: isUnknown ? .unknown : state)
+    }
+
+    private static func plannedRunMinutes(_ commitments: [BlockCommitment]) -> Int64 {
+        commitments.filter { item -> Bool in item.session.isCore && item.state != .toDo }
             .reduce(0) { sum, item -> Int64 in sum + item.session.runMinutes }
     }
 
@@ -273,23 +294,25 @@ public struct BlockReview: Equatable, Sendable {
     // MARK: Gym
 
     private static func lifts(
-        _ workouts: [PhoneWorkoutRead], block: TrainingBlock, timeZone: TimeZone
+        _ workouts: [PhoneWorkoutRead], block: TrainingBlock, easierWeeks: Set<Int>, timeZone: TimeZone
     ) -> [LiftReview] {
+        func week(_ item: LiftWorkout) -> Int {
+            TrainingDay(item.startedAtMs, timeZone: timeZone).days(since: block.startDay) / 7
+        }
         func best(_ id: LiftID, _ item: LiftWorkout?) -> ReviewSet? {
             guard let item, let workout = workouts.first(where: { other -> Bool in other.workoutID == item.workoutID })
             else { return nil }
-            let week = TrainingDay(item.startedAtMs, timeZone: timeZone).days(since: block.startDay) / 7
             return ReviewSet(
                 weightGrams: item.weightGrams, reps: item.reps, rir: LiftHistory.bestSet(sets(id, in: workout))?.rir,
-                isInLighterWeek: week == BlockRules.lighterWeek)
+                isInLighterWeek: week(item) == BlockRules.lighterWeek)
         }
         let found = LiftHistory.all(workouts).compactMap { lift -> LiftReview? in
-            guard lift.workouts.count >= 2, let first = best(lift.id, lift.workouts.first),
-                  let last = best(lift.id, lift.workouts.last)
+            guard lift.workouts.count >= 2, let newest = lift.workouts.last,
+                  let first = best(lift.id, lift.workouts.first), let last = best(lift.id, newest)
             else { return nil }
             return LiftReview(
                 id: lift.id, name: lift.name, workouts: lift.workouts.count, first: first, last: last,
-                change: LiftChange.make(first, last))
+                change: LiftChange.make(first, last), isMeantEasier: easierWeeks.contains(week(newest)))
         }
         // Equally often: in the order of Progress.
         return found.enumerated().sorted { one, other -> Bool in
@@ -354,13 +377,13 @@ public struct BlockReview: Equatable, Sendable {
 
     // MARK: Decisions
 
-    /// At most one per sport, and never more running or more load. A lift that is down in the lighter week was
-    /// planned to be, so it is no reason to hold the weight.
+    /// At most one per sport, and never more running or more load. A lift that is down in a week that was meant to be
+    /// easier is no reason to hold the weight.
     public var candidates: [ReviewCandidate] {
         sports.compactMap { sport -> ReviewCandidate? in
             guard sport.isKnown else { return nil }
             if sport.isUnderTwoThirds { return ReviewCandidate(rule: .planFewer, sport: sport, lift: nil) }
-            let fallen = lifts.first { lift -> Bool in lift.change == .down && !lift.last.isInLighterWeek }
+            let fallen = lifts.first { lift -> Bool in lift.change == .down && !lift.isMeantEasier }
             if sport.sport == .gym, let fallen {
                 return ReviewCandidate(rule: .holdTheWeight, sport: sport, lift: fallen)
             }

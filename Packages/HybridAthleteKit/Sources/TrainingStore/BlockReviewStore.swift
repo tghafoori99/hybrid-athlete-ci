@@ -126,10 +126,11 @@ public struct ReviewBlocks: Equatable, Sendable {
         all.prefix { block -> Bool in block.id != blockID }.last
     }
 
-    /// From its first day on, what the next block is to try stays as it is.
+    /// From its first day on, what the next block is to try stays as it is. A block that was ended has begun, also when
+    /// it still is the day before in another time zone.
     public func nextHasBegun(after blockID: UUID, on today: TrainingDay) -> Bool {
         let later = all.drop { block -> Bool in block.id != blockID }.dropFirst()
-        return later.contains { block -> Bool in block.startDay <= today }
+        return later.contains { block -> Bool in block.isEnded || block.startDay <= today }
     }
 }
 
@@ -387,11 +388,16 @@ extension AppDatabase {
             }
             // Whether runs are awaited does not depend on the day or the time zone.
             let running = try SuggestionRecords.running(db, today: block.lastDay, timeZone: .current)
+            var approved = try SuggestionRecords.approved(db, of: blockID)
+            if let before {
+                let earlier = try SuggestionRecords.approved(db, of: before.id)
+                approved = (moves: earlier.moves + approved.moves, eased: earlier.eased.union(approved.eased))
+            }
             let facts = BlockReviewFacts(
                 records: try BlockRecords.trained(db),
                 workouts: try ReviewRecords.workouts(db, from: (before ?? block).startDay, to: block.lastDay),
                 runs: try Self.healthRunsRead(db), awaitsRuns: running.isAwaited, efforts: try Self.sessionEfforts(db),
-                bjj: try Self.bjjSessions(db))
+                bjj: try Self.bjjSessions(db), moves: approved.moves, eased: approved.eased)
             return BlockReviewRead(block: block, before: before, answers: answers, facts: facts)
         }
     }

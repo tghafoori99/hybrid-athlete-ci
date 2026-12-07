@@ -167,14 +167,14 @@ final class BlockSuggestionsTests: XCTestCase {
         let found = try XCTUnwrap(try phone.suggestion(day: 1))
         XCTAssertEqual(found.rule, .missedSession)
         XCTAssertEqual(found.change, move([gym], to: 1))
-        XCTAssertEqual(found.missedDay, monday)
+        XCTAssertEqual(found.movedFrom, monday)
         XCTAssertTrue(try phone.approve(found, day: 1))
         XCTAssertEqual(try phone.facts(day: 1).results[0].sessions.map(\.state), [.missed])
         XCTAssertNil(try phone.suggestion(day: 1))
 
         // Missed there too: it is still one session, not two.
         let again = try XCTUnwrap(try phone.suggestion(day: 2))
-        XCTAssertEqual(again.missedDay, monday.adding(1))
+        XCTAssertEqual(again.movedFrom, monday.adding(1))
         XCTAssertEqual(again.change, move([gym], to: 2))
     }
 
@@ -194,6 +194,32 @@ final class BlockSuggestionsTests: XCTestCase {
         XCTAssertEqual(try change(5), move([gym], to: 5))
         XCTAssertNil(try phone.suggestion(day: 6), "Sunday has a session, and Tuesday is next week")
         XCTAssertNil(try phone.suggestion(day: 7))
+    }
+
+    /// Monday's session is planned again for Thursday. Done on Tuesday it counts for Monday, and Thursday's is not missed.
+    func testAMakeUpThatIsDoneEarlyIsNotOfferedAgainAndAMissedOneIs() throws {
+        let optional = [BlockSample.bjj(isCore: false)]
+        let sessions: [(session: BlockSession, sport: Sport)] = [(gym, .gym), (BlockSample.easy(), .running)]
+        for (session, sport) in sessions {
+            let name = sport.rawValue
+            let tuesday = try facts(BlockSample.plan([0: [session], 1: optional, 2: optional]), today: 1)
+            let found = try XCTUnwrap(BlockSuggestions.next(tuesday), name)
+            XCTAssertEqual(found.change, move([session], to: 3), name)
+            let block = TrainingBlock(
+                id: tuesday.block.id, startDay: monday, weekCount: 4,
+                versions: tuesday.block.versions + [version(found.draft, atMs: BlockSample.noon(1) - 1)], end: nil)
+            let moves = [
+                BlockMove(versionID: found.draft.versionID, from: monday, to: monday.adding(3), wasMissed: true),
+            ]
+
+            let early = facts(block, [training(sport, day: 1)], today: 4, moves: moves)
+            let states = [0, 3].map { day -> BlockSessionState? in early.results[day].sessions.first?.state }
+            XCTAssertEqual(states, [.done, .missed], name)
+            XCTAssertNil(BlockSuggestions.next(early), name)
+
+            let missed = facts(block, [], today: 4, moves: moves)
+            XCTAssertEqual(BlockSuggestions.next(missed)?.change, move([session], to: 4), "missed twice, \(name)")
+        }
     }
 
     /// Three runs are planned, then only Monday's. It is missed, and the owner adds Wednesday's again.
@@ -298,9 +324,31 @@ final class BlockSuggestionsTests: XCTestCase {
         XCTAssertEqual(running(held.draft.plan)[1], [10, 10, 20, 30])
     }
 
+    /// Monday's run is planned again for Wednesday and done on Tuesday, so it counts for Monday. Wednesday's is still
+    /// in the plan.
+    func testAMakeUpThatIsDoneEarlyCountsOnce() throws {
+        var plan = BlockSample.plan([0: [BlockSample.easy(10)], 3: [BlockSample.easy(20)], 5: [BlockSample.long(30)]])
+        plan.days[10] = [BlockSample.easy(30)]
+        plan.days[12] = [BlockSample.long(40)]
+        try phone.approve(BlockSample.draft(plan))
+        try phone.addRun(atMs: BlockSample.noon(3), minutes: 20)
+        try phone.readRuns(day: 8)
+        try phone.mark(8, .cannotTrain, on: 8)
+        let missed = try XCTUnwrap(try phone.suggestion(day: 8))
+        XCTAssertEqual(missed.change, move([BlockSample.easy(10)], to: 9))
+        XCTAssertTrue(try phone.approve(missed, day: 8))
+        try phone.addRun(atMs: BlockSample.noon(8) + 3_600_000, minutes: 10)
+        try phone.readRuns(day: 9)
+        let results = try phone.facts(day: 9).results
+        XCTAssertEqual([7, 9].map { day -> BlockSessionState? in results[day].sessions.first?.state }, [.done, .toDo])
+        XCTAssertEqual(try change(9), .holdRunning([
+            BlockWeekMinutes(week: 2, before: 80, after: 60), BlockWeekMinutes(week: 4, before: 60, after: 50),
+        ]))
+    }
+
     /// Monday's gym session was planned again, and the optional run of that day was not.
     func testAnOptionalRunOfThatDayStillCountsAsPlanned() throws {
-        var plan = BlockSample.plan([0: [gym, BlockSample.easy(isCore: false)], 5: [BlockSample.long(30)]])
+        var plan = BlockSample.plan([0: [BlockSample.easy(isCore: false), gym], 5: [BlockSample.long(30)]])
         plan.days[12] = [BlockSample.long(50)]
         try phone.approve(BlockSample.draft(plan))
         let missed = try XCTUnwrap(try phone.suggestion(day: 1))
@@ -380,6 +428,23 @@ final class BlockSuggestionsTests: XCTestCase {
         try phone.mark(9, nil, on: 3)
         try phone.mark(5, .cannotTrain, on: 3)
         XCTAssertEqual(try change(3), move([BlockSample.easy(20)], to: 6), "from inside")
+    }
+
+    /// Something is done on Monday, so the change starts on Tuesday: the 7 days end with the next Monday.
+    func testTheSevenDaysCountFromTheFirstDayOfTheChange() throws {
+        try approve([0: [BlockSample.bjj(isCore: false)], 2: [gym]])
+        try phone.trainBJJ(atMs: BlockSample.noon(7) - 7_200_000)
+        let found = try XCTUnwrap(BlockSuggestions.easier(try phone.facts(day: 7)))
+        XCTAssertEqual(found.draft.effectiveDay, monday.adding(8))
+        XCTAssertEqual(found.draft.plan.days[14], [])
+        XCTAssertEqual(found.draft.plan.days[21], [BlockSample.bjj(isCore: false)])
+        XCTAssertTrue(try phone.approve(found, day: 7))
+
+        // Later the same 7 days are closed to a session from outside.
+        try phone.mark(16, .cannotTrain, on: 8)
+        XCTAssertEqual(try change(8), move([gym], to: 17))
+        for day in [15, 17, 18, 19, 20] { try phone.mark(day, .cannotTrain, on: 8) }
+        XCTAssertNil(try phone.suggestion(day: 8), "only that Monday is free")
     }
 
     // MARK: A block or version that has not begun
@@ -572,13 +637,13 @@ final class BlockSuggestionsTests: XCTestCase {
 
     private func facts(
         _ block: TrainingBlock, _ records: [BlockRecord], today: Int, marks: [BlockMarkedDay] = [], ranMs: Int64? = nil,
-        nowMs: Int64? = nil
+        nowMs: Int64? = nil, moves: [BlockMove] = []
     ) -> BlockFacts {
         BlockFacts(
             nowMs: nowMs ?? BlockSample.noon(today) + 1, today: monday.adding(today), timeZone: BlockSample.utc, block: block,
             results: BlockResults.days(block, records: records, today: monday.adding(today), timeZone: BlockSample.utc),
             marks: marks, library: library, asApproved: [library.workouts[1].id], runsReadOn: monday.adding(today),
-            lastWeekRunMs: ranMs, awaitsRuns: false, followsLongRun: false, declined: [], moved: [], eased: [])
+            lastWeekRunMs: ranMs, awaitsRuns: false, followsLongRun: false, declined: [], moves: moves, eased: [])
     }
 
     /// A block with one version.
@@ -696,7 +761,7 @@ final class BlockSuggestionsTests: XCTestCase {
             let next = Array(after.days[days].joined())
             // What was missed stays on its day, so it counts once.
             var missed: [BlockSession] = []
-            if let day = found.missedDay, days.contains(day.days(since: monday)) {
+            if let day = found.movedFrom, days.contains(day.days(since: monday)) {
                 missed = facts.results[day.days(since: monday)].sessions.filter { item -> Bool in item.state == .missed }
                     .map { item -> BlockSession in item.session }
             }

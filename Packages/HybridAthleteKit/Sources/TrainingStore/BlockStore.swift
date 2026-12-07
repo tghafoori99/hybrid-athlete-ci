@@ -133,15 +133,9 @@ extension AppDatabase {
         return try dbQueue.read { db -> BlockStoreRead in
             let lastEnded = try Int64.fetchOne(db, sql: "SELECT MAX(last_day) FROM training_block_end")
             let lastEndedDay = lastEnded.map { day -> TrainingDay in TrainingDay(number: day) }
-            let activeID = try String.fetchOne(
-                db, sql: """
-                    SELECT b.block_id FROM training_block b
-                    WHERE b.start_day + 7 * b.weeks > ?
-                      AND NOT EXISTS (SELECT 1 FROM training_block_end e WHERE e.block_id = b.block_id)
-                    ORDER BY b.start_day LIMIT 1
-                    """,
-                arguments: [today.number])
-            guard let activeID, let block = try BlockRecords.blocks(db, only: activeID).first else {
+            guard let activeID = try BlockRecords.activeID(db, on: today),
+                  let block = try BlockRecords.blocks(db, only: activeID).first
+            else {
                 return BlockStoreRead(block: nil, lastEndedDay: lastEndedDay, records: [], startable: [:])
             }
             var startable: [UUID: UUID] = [:]
@@ -182,6 +176,18 @@ enum BlockRecords {
     typealias Words = (name: String, goal: String?)
 
     // MARK: Reading
+
+    /// The block that was not ended and is not over. Reads only dates and ends.
+    static func activeID(_ db: Database, on today: TrainingDay) throws -> String? {
+        try String.fetchOne(
+            db, sql: """
+                SELECT b.block_id FROM training_block b
+                WHERE b.start_day + 7 * b.weeks > ?
+                  AND NOT EXISTS (SELECT 1 FROM training_block_end e WHERE e.block_id = b.block_id)
+                ORDER BY b.start_day LIMIT 1
+                """,
+            arguments: [today.number])
+    }
 
     /// Earliest start first, ended ones included; or one of them.
     static func blocks(_ db: Database, only blockID: String? = nil) throws -> [TrainingBlock] {

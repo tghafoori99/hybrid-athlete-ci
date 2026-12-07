@@ -285,7 +285,8 @@ public struct PhoneReview: Equatable, Sendable {
         let load = PhoneWeekPart.make(
             review.weeks.map { week -> TrainingWeek in week.training }, runsConnected: review.runsAreKnown, nowMs: nowMs,
             clock: clock,
-            describe: { totals -> String in ReviewText.coverage(totals, runsAreKnown: review.runsAreKnown) })
+            describe: { totals -> String in ReviewText.coverage(totals, runsAreKnown: review.runsAreKnown) },
+            notConnected: ReviewText.notKnown)
         let isFixed = answers.blocks.nextHasBegun(after: blockID, on: today)
         let titles = liftTitles(review.lifts)
         var note: String?

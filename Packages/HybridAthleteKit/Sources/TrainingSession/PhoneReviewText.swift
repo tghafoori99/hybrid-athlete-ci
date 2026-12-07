@@ -42,6 +42,7 @@ public enum ReviewText {
     static let lighterWeek = "lighter week"
     static let noSessions = "No sessions in these weeks."
     static let noOtherSessions = "No gym or BJJ in these weeks. Runs not known."
+    static let notKnown = "not known"
     static let noReserve = "Reps in reserve not recorded"
     static let noPace = "Pace: no two runs alike with effort rated"
 
@@ -79,7 +80,7 @@ public enum ReviewText {
         case .missed: return "missed"
         case .leftOut: return "optional, not done"
         case .extra: return extra
-        case .unknown: return "not known"
+        case .unknown: return notKnown
         }
     }
 

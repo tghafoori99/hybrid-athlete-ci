@@ -63,15 +63,15 @@ public struct BlockFacts: Equatable, Sendable {
     public let runsReadOn: TrainingDay?
     /// The counted running of last week. Nil when a run has no duration.
     public let lastWeekRunMs: Int64?
-    /// Runs that were done can be missing: connected or restored, and no read of Health has come to its end since,
-    /// or a run that had a plan before the restore has not come back.
+    /// Runs that were done can be missing: connected or restored, and no read of Health has come to its end since; or
+    /// restored, and no run has come back at all, or not one that had a plan.
     public let awaitsRuns: Bool
     /// The day before the block was the last one of another block and had a long run (L3).
     public let followsLongRun: Bool
     /// `Not now`, by `BlockSuggestion.key`.
     public let declined: Set<String>
-    /// The days whose missed sessions an approved suggestion planned again. They stay missed there.
-    public let moved: Set<TrainingDay>
+    /// Where approved suggestions put the sessions of a day, in the order of approval.
+    public let moves: [BlockMove]
     /// The versions that came from `Take it easier`.
     public let eased: Set<UUID>
 }
@@ -104,10 +104,16 @@ public struct BlockSuggestion: Equatable, Sendable {
     public let draft: BlockDraft
     /// The library's workouts on the days that change, before or after.
     public let workouts: [WorkoutDetails]
-    /// The day whose missed sessions it plans again.
-    public let missedDay: TrainingDay?
+    /// The day whose sessions it plans for another one. Only with a `move`.
+    public let movedFrom: TrainingDay?
     /// The same for the same suggestion on every read, whatever the draft's IDs are. `Not now` is stored by it.
     public let key: String
+
+    /// The day it plans them for.
+    var movedTo: TrainingDay? {
+        if case .move(_, to: let day, without: _) = change { return day }
+        return nil
+    }
 }
 
 public enum BlockSuggestions {
@@ -183,7 +189,7 @@ private struct SuggestionMaker {
     /// what a record has fulfilled (A4).
     private func make(
         _ rule: SuggestionRule, _ change: BlockSuggestionChange, _ next: BlockPlan, about: [String] = [],
-        new: [BlockNewWorkout] = [], missedDay: TrainingDay? = nil
+        new: [BlockNewWorkout] = [], movedFrom: TrainingDay? = nil
     ) -> BlockSuggestion? {
         guard next != plan else { return nil }
         let draft = BlockDraft(
@@ -204,7 +210,7 @@ private struct SuggestionMaker {
             .filter { details -> Bool in used.contains(details.id) }
         return BlockSuggestion(
             madeOn: facts.today, rule: rule, change: change, before: plan, draft: draft, workouts: workouts,
-            missedDay: missedDay, key: key.joined(separator: " "))
+            movedFrom: movedFrom, key: key.joined(separator: " "))
     }
 
     /// A session in the key. A new workout has another ID each time, so its name stands for it.
@@ -279,11 +285,11 @@ private struct SuggestionMaker {
     }
 
     /// `target` is one of the 7 days of an approved `Take it easier`, and `day` is not. A session from there was not
-    /// made easier.
+    /// made easier. The days count from the first one of that version, so no time zone changes them.
     private func isEased(_ target: TrainingDay, butNot day: TrainingDay) -> Bool {
         block.versions.contains { version -> Bool in
             guard facts.eased.contains(version.id) else { return false }
-            let first = TrainingDay(version.approvedAtMs, timeZone: facts.timeZone)
+            let first = version.effectiveDay
             let days = first..<first.adding(7)
             return days.contains(target) && !days.contains(day)
         }
@@ -336,7 +342,7 @@ private struct SuggestionMaker {
                 next.days[index] = others
                 next.days[offset(target)] = moving
                 let change = BlockSuggestionChange.move(moving, to: target, without: dropped)
-                if let found = make(.dayFallsAway, change, next, about: about) { return found }
+                if let found = make(.dayFallsAway, change, next, about: about, movedFrom: marked.day) { return found }
             }
             if let gymTime, onlyGym != nil {
                 // Gym A, or B when the week has A already.
@@ -401,10 +407,12 @@ private struct SuggestionMaker {
 
     /// The missed core sessions of a day go to one free day of the same week, or nowhere. The missed day itself
     /// stays as it is. A run can only be missed after a read of Health since that day. Until then nothing of the day
-    /// is offered, so that its sessions stay together.
+    /// is offered, so that its sessions stay together. One that was planned again and done early, so that it counts for
+    /// the day it was missed on, is not missed on its new day.
     private func missedSessions(_ day: TrainingDay) -> BlockSuggestion? {
         let knowsRuns = facts.runsReadOn.map { readOn -> Bool in readOn > day } ?? false
-        let missed = facts.results[offset(day)].sessions.filter { item -> Bool in
+        let commitments = block.commitments(facts.results, facts.moves)
+        let missed = commitments[offset(day)].filter { item -> Bool in
             item.state == .missed && canMove(item.session)
         }.map { item -> BlockSession in item.session }
         let hasRun = missed.contains { session -> Bool in session.runMinutes > 0 }
@@ -413,7 +421,7 @@ private struct SuggestionMaker {
             var next = plan
             next.days[offset(target)] = missed
             let found = make(
-                .missedSession, .move(missed, to: target, without: []), next, about: ["\(day.number)"], missedDay: day)
+                .missedSession, .move(missed, to: target, without: []), next, about: ["\(day.number)"], movedFrom: day)
             if let found { return found }
         }
         return nil
@@ -421,14 +429,13 @@ private struct SuggestionMaker {
 
     // MARK: S3. Running was not kept up
 
-    /// What is planned for a week. A missed core run that was planned again is in the week twice and counts once. An
-    /// optional one that was left out was not planned again, so it counts.
+    /// What is planned for a week. A run that was planned again is in the week twice and counts once, with the minutes
+    /// of the new one.
     private func runMinutes(_ plan: BlockPlan, week: Int) -> Int64 {
+        let again = block.plannedAgain(facts.moves, in: plan.days)
         var sum: Int64 = 0
-        for index in (7 * week)..<(7 * week + 7) {
-            let isMoved = facts.moved.contains(block.startDay.adding(index))
-            for (place, session) in plan.days[index].enumerated() {
-                if isMoved, facts.results[index].sessions[place].state == .missed { continue }
+        for day in (7 * week)..<(7 * week + 7) {
+            for (index, session) in plan.days[day].enumerated() where again[BlockPlace(day: day, index: index)] == nil {
                 sum += session.runMinutes
             }
         }
@@ -486,13 +493,13 @@ private struct SuggestionMaker {
 
     // MARK: S4. Take it easier
 
-    /// For 7 days from today: no optional sessions, runs no longer than in week 1, and gym work 1 rep further from
-    /// failure. Effort is planned by week, so it changes for the whole rest of each week with a gym session in
-    /// these days, once per week, and not while a gym session of that rest is done already.
+    /// For 7 days from the first day of the change: no optional sessions, runs no longer than in week 1, and gym work
+    /// 1 rep further from failure. Effort is planned by week, so it changes for the whole rest of each week with a gym
+    /// session in these days, once per week, and not while a gym session of that rest is done already.
     func easier() -> BlockSuggestion? {
         var next = plan
         var weeks = Set<Int>()
-        for index in plan.days.indices where isOpen(index) && index < offset(facts.today) + 7 {
+        for index in plan.days.indices where isOpen(index) && index < offset(start) + 7 {
             next.days[index] = plan.days[index].compactMap { session -> BlockSession? in
                 session.isCore ? noLongerThanInWeekOne(session) : nil
             }
@@ -501,7 +508,7 @@ private struct SuggestionMaker {
         for (index, result) in facts.results.enumerated() where result.day >= start {
             if result.sessions.contains(where: { item -> Bool in item.record?.sport == .gym }) { weeks.remove(index / 7) }
         }
-        for week in weeks.subtracting(easedWeeks()) {
+        for week in weeks.subtracting(block.easedWeeks(facts.eased)) {
             let effort = plan.efforts[week]
             // At most what the editor offers.
             next.efforts[week] = BlockEffort(max(effort.low, min(effort.low + 1, 4)), min(effort.high + 1, 6))
@@ -517,17 +524,5 @@ private struct SuggestionMaker {
         let alike = runs.filter { item -> Bool in item.isLongRun == isLong }
         let longest = (alike.isEmpty ? runs : alike).map { item -> Int64 in item.runMinutes }.max()
         return longest.map { most -> BlockSession in BlockSession(.run(isLong: isLong, minutes: min(minutes, most))) }
-    }
-
-    /// The weeks whose effort an earlier `Take it easier` changed. Every version's efforts end with the last week.
-    private func easedWeeks() -> Set<Int> {
-        var weeks = Set<Int>()
-        for (earlier, version) in zip(block.versions, block.versions.dropFirst()) where facts.eased.contains(version.id) {
-            let count = version.efforts.count
-            for (index, pair) in zip(earlier.efforts.suffix(count), version.efforts).enumerated() where pair.0 != pair.1 {
-                weeks.insert(block.weekCount - count + index)
-            }
-        }
-        return weeks
     }
 }
