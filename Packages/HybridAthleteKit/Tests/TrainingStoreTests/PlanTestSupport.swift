@@ -142,7 +142,7 @@ func upgradeToBuild11(_ queue: DatabaseQueue, effort: Bool = false) throws {
 
 /// The last `count` migrations in the order in which they ran, which is not always the order of
 /// registration.
-func lastMigrations(_ queue: DatabaseQueue, _ count: Int) throws -> [String] {
+func lastMigrations(_ queue: any StoreAccess, _ count: Int) throws -> [String] {
     let all = try queue.read { db -> [String] in
         try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
     }

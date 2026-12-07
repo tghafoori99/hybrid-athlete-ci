@@ -48,8 +48,6 @@ enum BackupTables {
         "health_run_decision", "bjj_session", "bjj_session_revision", "session_effort",
         "training_block", "training_block_end", "training_block_version", "training_block_gym_limit",
         "training_block_week", "training_block_session", "planned_run_setting",
-        // F5-02: the owner's own marks and answers. No value from Health: the minutes in an answer are planned ones.
-        "block_day_mark", "block_suggestion_answer",
         "workout_change", "swapped_exercise",
         // The watch's own; empty on the phone.
         "rest_extension", "watch_setting", "confirm_rest", "health_workout", "phone_support", "start_request",
@@ -61,7 +59,7 @@ enum BackupTables {
 extension AppDatabase {
     /// Writes one consistent copy of this store, the write-ahead log included, to a new file. SQLite
     /// writes only what is in the tables: no freed page and no log comes along.
-    static func copy(_ queue: DatabaseQueue, to url: URL) throws {
+    static func copy(_ queue: any StoreAccess, to url: URL) throws {
         try queue.writeWithoutTransaction { db -> Void in
             try db.execute(sql: "VACUUM INTO ?", arguments: [url.path])
         }

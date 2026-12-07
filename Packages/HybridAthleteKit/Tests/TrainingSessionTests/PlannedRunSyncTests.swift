@@ -781,6 +781,31 @@ final class PlannedRunSyncTests: XCTestCase {
         XCTAssertEqual(state.onWatch, others)
     }
 
+    /// Build 14, fix round 2: a restore closes the store while Apple is asked to take the runs out. Only the one that
+    /// was under way goes; the rest is for the app once it is opened again.
+    func testASyncWhoseStoreWasClosedStopsAndChangesNothingMore() async throws {
+        let folder = try StoreFolder()
+        let phone = try makePhone(folder)
+        let app = FakeWorkoutApp()
+        let syncer = makeSyncer(phone, app)
+        _ = try await syncer.turnOn()
+        _ = await syncer.sync()
+        try syncer.turnOff()
+        let before = await app.writes
+        await app.hold(.remove)
+        let sync = Task { await syncer.sync() }
+        try await waitForSlowCall(app)
+        phone.closeForGood()
+        await app.release()
+        let outcome = await sync.value
+        XCTAssertEqual(outcome, .failed([]))
+        let next = await syncer.sync()
+        XCTAssertEqual(next, .failed(nil))
+        XCTAssertThrowsError(try syncer.turnOff())
+        let writes = await app.writes
+        XCTAssertEqual(writes, before + 1)
+    }
+
     private func breakStore(_ phone: AppDatabase) throws {
         try phone.dbQueue.write { db -> Void in try db.execute(sql: "DROP TABLE planned_run_setting") }
     }

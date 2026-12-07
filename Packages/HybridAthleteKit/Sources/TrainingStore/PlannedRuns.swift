@@ -181,13 +181,27 @@ extension AppDatabase {
         try Bool.fetchOne(db, sql: "SELECT is_on FROM planned_run_setting WHERE id = 1")
     }
 
+    /// Waits for a restore that is being put in use (F3-05). That one takes the switch along and closes this store,
+    /// so a switch is either in both stores or not saved.
     public func turnPlannedRuns(on isOn: Bool) throws {
         try requirePhone()
+        StoreFiles.switching.lock(waiting: {})
+        defer { StoreFiles.switching.unlock() }
         try transaction("turnPlannedRuns") { db -> Void in
             try db.execute(sql: isOn
                 ? "INSERT INTO planned_run_setting (id, is_on) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET is_on = 1"
                 : "UPDATE planned_run_setting SET is_on = 0 WHERE id = 1")
         }
+    }
+
+    /// What this phone's switch says, in the store that takes the place of the one in use (F3-05).
+    static func takePlannedRunSwitch(_ db: Database, isOn: Bool) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO planned_run_setting (id, is_on) VALUES (1, ?)
+                ON CONFLICT (id) DO UPDATE SET is_on = excluded.is_on
+                """,
+            arguments: [isOn])
     }
 
     /// Stores which plan each run was started from, if a block has that plan, and returns whether it stored any. The

@@ -425,7 +425,7 @@ extension BlockDraft {
 
 /// The workouts of one draft: the library's own when they fit the day, otherwise templates with IDs that
 /// follow from the draft's, so the same input gives the same draft (B3).
-struct WorkoutBook {
+private struct WorkoutBook {
     let library: PlanLibrary
     let versionID: UUID
     private(set) var added: [BlockNewWorkout] = []

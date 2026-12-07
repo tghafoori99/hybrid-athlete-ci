@@ -114,8 +114,6 @@ public struct BlockEditor: Equatable, Identifiable, Sendable {
     /// The first day a change can count from.
     public let firstDay: TrainingDay
     private let library: PlanLibrary
-    /// F5-02: what this draft came from. It is approved only while its facts hold.
-    public let suggestion: BlockSuggestion?
 
     public var id: UUID { draft.versionID }
     public var isNew: Bool { approved == nil }
@@ -126,16 +124,6 @@ public struct BlockEditor: Equatable, Identifiable, Sendable {
         approved = nil
         firstDay = draft.effectiveDay
         self.library = library
-        suggestion = nil
-    }
-
-    /// F5-02: a suggestion as a change to look at, and to edit like any other.
-    public init(_ suggestion: BlockSuggestion) {
-        self.suggestion = suggestion
-        draft = suggestion.draft
-        approved = suggestion.facts.block.plan
-        firstDay = max(suggestion.facts.today, suggestion.facts.block.startDay)
-        library = suggestion.facts.library
     }
 
     /// A change to `block`, from today or its start. Nil when it is not active any more.
@@ -149,7 +137,6 @@ public struct BlockEditor: Equatable, Identifiable, Sendable {
         approved = plan
         firstDay = max(today, block.startDay)
         self.library = library
-        suggestion = nil
         draft = BlockDraft(
             blockID: block.id, versionID: versionID, basedOn: newest.number, effectiveDay: firstDay, plan: plan)
     }
@@ -400,7 +387,7 @@ public struct BlockEditor: Equatable, Identifiable, Sendable {
     ) -> BlockApproveOutcome {
         guard let store else { return .refused(BlockText.notSaved) }
         do {
-            try store.approveBlock(draft, from: suggestion, timeZone: timeZone, nowMs: nowMs)
+            try store.approveBlock(draft, timeZone: timeZone, nowMs: nowMs)
             return .approved
         } catch {
             return .refused(BlockText.reason(error))

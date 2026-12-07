@@ -346,7 +346,7 @@ final class PhoneStartLinkTests: XCTestCase {
 
     func testTheNewEventsAreNeitherFailuresNorAcknowledgements() {
         let request = LinkEvent.startRequested(StartRequest(plannedSessionID: UUID(), madeAtMs: 1))
-        for event in [request, .healthAccessReported] {
+        for event in [request, .healthAccessReported, .introduced] {
             XCTAssertFalse(event.isFailure)
             XCTAssertFalse(event.isAcknowledgement)
             var log = LinkErrorLog()

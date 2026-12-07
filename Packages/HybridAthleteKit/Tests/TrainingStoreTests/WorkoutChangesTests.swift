@@ -532,7 +532,7 @@ final class WorkoutChangesTests: XCTestCase {
             return tables
         }
         XCTAssertFalse(tables.contains("workout_change"))
-        func dump(_ queue: DatabaseQueue) throws -> [[DumpRow]] {
+        func dump(_ queue: any StoreAccess) throws -> [[DumpRow]] {
             try queue.read { db -> [[DumpRow]] in
                 try tables.map { table -> [DumpRow] in try DumpRow.fetchAll(db, "SELECT * FROM \"\(table)\" ORDER BY rowid") }
             }

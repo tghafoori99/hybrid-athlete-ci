@@ -281,7 +281,6 @@ struct BlockReviewView: View {
     var body: some View {
         NavigationStack {
             List {
-                SuggestionReviewSection(editor: editor)
                 wordsSection
                 weekSection
                 newWorkoutsSection
@@ -294,7 +293,7 @@ struct BlockReviewView: View {
                     title: "Approve", color: Theme.saved, isEnabled: editor.canApprove,
                     problem: refusal ?? editor.problem) { approve() }
             }
-            .navigationTitle(title)
+            .navigationTitle(editor.isNew ? "Draft" : "Edit block")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -302,11 +301,6 @@ struct BlockReviewView: View {
                 }
                 if let back {
                     ToolbarItem(placement: .topBarTrailing) { Button("Set-up") { back(editor) } }
-                }
-                if let suggestion = editor.suggestion {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(SuggestionText.notNow) { decline(suggestion) }
-                    }
                 }
             }
             .onChange(of: editor) { refusal = nil }
@@ -321,11 +315,6 @@ struct BlockReviewView: View {
             }
             .refusal($problem)
         }
-    }
-
-    private var title: String {
-        if editor.suggestion != nil { return SuggestionText.title }
-        return editor.isNew ? "Draft" : "Edit block"
     }
 
     private var wordsSection: some View {
@@ -445,12 +434,6 @@ struct BlockReviewView: View {
         case .approved: dismiss()
         case .refused(let reason): refusal = reason
         }
-    }
-
-    /// F5-02.
-    private func decline(_ suggestion: BlockSuggestion) {
-        refusal = blocks.decline(suggestion)
-        if refusal == nil { dismiss() }
     }
 }
 
