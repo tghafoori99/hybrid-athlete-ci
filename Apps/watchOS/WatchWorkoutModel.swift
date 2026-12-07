@@ -98,6 +98,13 @@ final class WatchWorkoutModel: ObservableObject {
     // MARK: Commands. Each button passes the key of what it showed when it was drawn.
 
     func start() { run(session?.beginStart()) }
+
+    /// F3-02: a workout from Today's list.
+    func pickWorkout(_ workoutID: UUID) {
+        if session?.pickWorkout(workoutID, nowMs: WallClock.nowMs()) == true { click() }
+        publish()
+    }
+
     func log(_ shown: ShownKey?) { run(session?.beginLog(shown)) }
     func finish(_ shown: ShownKey?) { run(session?.beginFinish(shown)) }
     func saveCorrection(_ shown: ShownKey?) { run(session?.beginCorrect(shown)) }
@@ -208,6 +215,9 @@ final class WatchWorkoutModel: ObservableObject {
             listDetail = nil
         }
         if case .start = command.action, session.screen.phase == .logging {
+            page = .now
+        }
+        if case .startPlanned = command.action, session.screen.phase == .logging {
             page = .now
         }
         publish()

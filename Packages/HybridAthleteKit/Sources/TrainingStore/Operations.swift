@@ -9,6 +9,15 @@ public enum LoadConvention: String, Codable, Sendable, CaseIterable {
     case perDumbbell
     /// The weight is the whole load. `strength.volume_load.v1` does not compute volume for it.
     case total
+    // F3-02: the conventions of the exercise library (screens v1, P5), beside `perDumbbell`.
+    /// Bar plus plates.
+    case barTotal
+    /// The plates loaded on a machine.
+    case machinePlates
+    /// The pin weight of a machine or cable stack.
+    case machineStack
+    /// Only the added weight; the body's is not in it, so no volume is computed.
+    case bodyweightPlus
 }
 
 public enum SlotKind: String, Codable, Sendable, CaseIterable {
@@ -42,6 +51,8 @@ public struct SetValues: Codable, Equatable, Sendable {
     public static let rirRange: ClosedRange<Int64> = 0...10
 
     var isValid: Bool {
+        // F3-02: no added weight. Whether the exercise can have none is checked with its slot.
+        if weightGrams == 0 { return SetValues(weightGrams: 1, reps: reps, rir: rir).isValid }
         guard Self.weightGramsRange.contains(weightGrams) else { return false }
         guard Self.repsRange.contains(reps) else { return false }
         if let rir, !Self.rirRange.contains(rir) { return false }
@@ -179,12 +190,17 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
     /// then left out of the encoded body, so those bodies keep their exact bytes.
     let warmupSuggestedWeightGrams: Int64?
     let warmupSuggestedReps: Int64?
+    /// F3-02: the exercise's name and load step when this plan version was made. Both are set on a
+    /// plan made in the phone's library and absent (and left out of the body) on every other one.
+    let exerciseName: String?
+    let loadStepGrams: Int64?
 
     init(
         id: UUID, position: Int64, exerciseKey: String, equipmentKey: String, loadConvention: LoadConvention,
         implementCount: Int64, warmupSets: Int64, workingSets: Int64, repTargetLow: Int64, repTargetHigh: Int64,
         restSeconds: Int64, suggestedWeightGrams: Int64?, suggestedReps: Int64?,
-        warmupSuggestedWeightGrams: Int64? = nil, warmupSuggestedReps: Int64? = nil
+        warmupSuggestedWeightGrams: Int64? = nil, warmupSuggestedReps: Int64? = nil,
+        exerciseName: String? = nil, loadStepGrams: Int64? = nil
     ) {
         self.id = id
         self.position = position
@@ -201,6 +217,8 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
         self.suggestedReps = suggestedReps
         self.warmupSuggestedWeightGrams = warmupSuggestedWeightGrams
         self.warmupSuggestedReps = warmupSuggestedReps
+        self.exerciseName = exerciseName
+        self.loadStepGrams = loadStepGrams
     }
 
     var isValid: Bool {
@@ -212,6 +230,9 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
         if let suggestedReps, !SetValues.repsRange.contains(suggestedReps) { return false }
         if let warmupSuggestedWeightGrams, !SetValues.weightGramsRange.contains(warmupSuggestedWeightGrams) { return false }
         if let warmupSuggestedReps, !SetValues.repsRange.contains(warmupSuggestedReps) { return false }
+        guard (exerciseName == nil) == (loadStepGrams == nil) else { return false }
+        if let exerciseName, exerciseName.isEmpty { return false }
+        if let loadStepGrams, !ExerciseDetails.stepGramsRange.contains(loadStepGrams) { return false }
         return true
     }
 }

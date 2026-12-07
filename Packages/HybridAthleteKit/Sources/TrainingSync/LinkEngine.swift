@@ -3,7 +3,7 @@ import TrainingStore
 
 /// What the engine needs from a transport. WatchConnectivity provides it on the devices; tests
 /// use an in-process fake. Every member may be used from any thread.
-public protocol LinkTransport: AnyObject, Sendable {
+public protocol LinkTransport: StateTransport {
     /// False until the underlying session is ready. Nothing is sent before that.
     var isActivated: Bool { get }
     /// True when an immediate message is likely to get through.
@@ -35,6 +35,12 @@ public enum LinkEvent: Equatable, Sendable {
     case operationSettled(OperationDisposition)
     /// A queued transfer finished with an error. Everything pending was offered again.
     case queuedTransferFailed(String)
+    /// F3-02: this watch stored a newer plan from the phone.
+    case planStored
+    /// F3-02: the watch on the wrist now says it holds a newer plan revision than before.
+    case planAcknowledged
+    /// F3-02: this device's plan state could not be published. It is tried again.
+    case stateNotPublished(String)
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -45,11 +51,12 @@ public enum LinkEvent: Equatable, Sendable {
 /// store. Everything here may run more than once: the receiver commits a ping or an operation
 /// once and returns the same receipt for a repeat.
 public final class LinkEngine: @unchecked Sendable {
-    private let store: AppDatabase
+    let store: AppDatabase
     private let transport: any LinkTransport
     private let nowMs: @Sendable () -> Int64
     private let monotonicMs: @Sendable () -> Int64
-    private let onEvent: @Sendable (LinkEvent) -> Void
+    let onEvent: @Sendable (LinkEvent) -> Void
+    let planState: PlanStateLink
     private let lock = NSLock()
     /// Serialises the "already queued?" check with the enqueue, so concurrent flushes queue once.
     private let queueLock = NSLock()
@@ -84,6 +91,7 @@ public final class LinkEngine: @unchecked Sendable {
         self.nowMs = nowMs
         self.monotonicMs = monotonicMs
         self.onEvent = onEvent
+        planState = PlanStateLink(store: store, transport: transport, nowMs: nowMs, onEvent: onEvent)
     }
 
     /// The number of items with an immediate offer waiting for its answer. For tests and
@@ -115,6 +123,7 @@ public final class LinkEngine: @unchecked Sendable {
         for entry in operations {
             offer(entry.wire, id: entry.operation.operationID)
         }
+        planState.publish(again: false)
     }
 
     /// The transport reports that a queued transfer finished with an error, so the payload was
@@ -131,6 +140,7 @@ public final class LinkEngine: @unchecked Sendable {
         do {
             let pings = try store.pendingPings()
             let operations = try store.pendingOperations()
+            if planState.needsPublishing { return true }
             return !pings.isEmpty || !operations.isEmpty
         } catch {
             return true
@@ -297,7 +307,7 @@ public final class LinkEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    private static func describe(_ error: any Error) -> String {
+    static func describe(_ error: any Error) -> String {
         if let storeError = error as? StoreError {
             return "\(storeError)"
         }

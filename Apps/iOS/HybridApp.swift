@@ -48,7 +48,7 @@ struct PhoneRootView: View {
                 NavigationStack { PlanView(model: model, probe: probe) }
             }
             Tab("History", systemImage: "clock.arrow.circlepath") {
-                NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared) }
+                NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared) }
             }
         }
     }

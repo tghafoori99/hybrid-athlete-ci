@@ -34,7 +34,7 @@ struct SettingsView: View {
             } header: {
                 PlanHeader(text: "About")
             } footer: {
-                Text("Health access, backups and pairing again arrive with later updates. Rest times are set on the watch.")
+                Text("Backups and pairing again arrive with later updates. Warm-up rest is set on the watch.")
                     .font(Theme.footnote)
                     .foregroundStyle(Theme.quiet)
             }

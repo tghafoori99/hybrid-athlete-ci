@@ -144,15 +144,15 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v5-watch-health-workout") { db in
             try AppDatabase.createWatchHealthSchema(db)
         }
+        // F3-02. Additive: the plan library (see `createPlanLibrarySchema`); every row already
+        // stored keeps its values.
+        migrator.registerMigration("v7-plan-library") { db in
+            try AppDatabase.createPlanLibrarySchema(db)
+        }
         // F4-01. Additive and independent of v6 and v7: the phone's runs from Health (see
         // `createHealthRunsSchema`); no row of v1 to v5 changes.
         migrator.registerMigration("v8-health-runs") { db in
             try AppDatabase.createHealthRunsSchema(db)
-        }
-        // F4-03. Additive and independent of v6 to v8: the BJJ sessions logged on the phone (see
-        // `createBJJSchema`); no row of an earlier migration changes.
-        migrator.registerMigration("v9-bjj-sessions") { db in
-            try AppDatabase.createBJJSchema(db)
         }
         return migrator
     }

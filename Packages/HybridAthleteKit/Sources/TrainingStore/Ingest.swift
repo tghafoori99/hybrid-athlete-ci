@@ -275,6 +275,7 @@ extension AppDatabase {
         case .correctSet:
             guard let body = BodyCoding.decode(CorrectSetBody.self, operation), body.isValid else { return .invalid }
             if let reason = try checkWriter(db, operation) { return reason }
+            guard try loadIsAllowed(db, body.values, occurrenceID: body.occurrenceID) else { return .invalid }
             return try decideRevision(db, operation, attemptID: body.attemptID, occurrenceID: body.occurrenceID,
                                       expectedRevision: body.expectedRevision)
         case .voidSet:
@@ -443,6 +444,7 @@ extension AppDatabase {
             if try exists(db, "set_occurrence", body.occurrenceID) { return .invalid }
             return try awaitAddedSlot(db, operation, body.occurrenceID)
         }
+        guard try loadIsAllowed(db, body.values, occurrenceID: body.occurrenceID) else { return .invalid }
         if try exists(db, "set_attempt", body.attemptID) { return .idReusedWithDifferentContent }
         if let priorID = body.priorAttemptID {
             // A re-log: the attempt it follows must be here and voided first. Once the void it

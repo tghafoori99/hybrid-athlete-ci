@@ -157,7 +157,7 @@ public struct CurrentSet: Equatable, Sendable {
     public var logAccessibilityLabel: String {
         let name = kind == .warmup ? "Log warm-up \(setNumber)" : "Log set \(setNumber)"
         guard !entry.weightMissing else { return "\(name), no weight yet, \(entry.reps) reps" }
-        return "\(name), \(DisplayText.decimal(entry.weightGrams, scale: 1000)) \(DisplayText.spokenUnit(loadConvention)), \(entry.reps) reps"
+        return "\(name), \(DisplayText.spokenWeight(entry.weightGrams, loadConvention)), \(entry.reps) reps"
     }
 
     /// "Set 2 of 3", "Warm-up 1 of 1", "Set 4 (extra)".
@@ -221,7 +221,7 @@ public struct LoggedSetRow: Equatable, Sendable {
     /// "Set 2, 28 kilograms per dumbbell, 9 reps, logged, corrected".
     public func accessibilityLabel(convention: LoadConvention) -> String {
         var parts = [kind == .warmup ? "Warm-up \(setNumber)" : "Set \(setNumber)"]
-        parts.append("\(DisplayText.decimal(weightGrams, scale: 1000)) \(DisplayText.spokenUnit(convention))")
+        parts.append(DisplayText.spokenWeight(weightGrams, convention))
         parts.append("\(reps) reps")
         parts.append("logged")
         if isCorrected { parts.append("corrected") }
@@ -258,6 +258,8 @@ public struct ExerciseOverview: Equatable, Sendable {
     public internal(set) var totalReps: Int64 = 0
     public internal(set) var volumeGramReps: Int64?
     public internal(set) var progression: String?
+    /// F3-02: one step of the crown for this exercise.
+    public internal(set) var weightStepGrams = EntryLimits.weightStepGrams
 }
 
 /// F3-01b: a slot with no set yet, for the exercise screen's planned rows.
@@ -393,6 +395,10 @@ public struct WatchScreen: Equatable, Sendable {
     /// The plan Start begins, for the Today screen.
     public var planName = ""
     public var planExerciseCount = 0
+    /// F3-02: the workouts of the plan received from the phone, in its order, and the one Start
+    /// begins: the next one up, or the one picked from the list. Both nil until a plan arrived.
+    public var planChoices: [PlannedWorkoutChoice]?
+    public var planChoice: PlannedWorkoutChoice?
     /// The plan's name for the workout on screen, and when it started and finished.
     public var sessionName: String?
     public var startedAtMs: Int64?
@@ -476,6 +482,8 @@ public struct WatchScreen: Equatable, Sendable {
 public struct WatchCommand: Equatable, Sendable {
     public enum Action: Equatable, Sendable {
         case start(seedToken: UUID, token: UUID, plan: SyntheticPlan)
+        /// F3-02: starts one version of a workout of the received plan: the one Today showed.
+        case startPlanned(token: UUID, plannedSessionID: UUID)
         case log(token: UUID, occurrenceID: UUID, values: SetValues)
         case correct(token: UUID, attemptID: UUID, expectedRevision: Int64, values: SetValues)
         case remove(token: UUID, attemptID: UUID, expectedRevision: Int64)
@@ -510,6 +518,7 @@ public struct WatchCommand: Equatable, Sendable {
         switch action {
         case .log, .remove, .finish, .extendRest, .addAndLog: return true
         case .start, .correct, .addSet, .effort: return false
+        case .startPlanned: return false
         }
     }
 
@@ -523,6 +532,9 @@ public struct WatchCommand: Equatable, Sendable {
                 let newest = try store.newestPlannedSessionID() ?? seeded.plannedSessionID
                 let started = try store.startWorkout(token: token, plannedSessionID: newest, nowMs: nowMs)
                 return .started(started.workoutID)
+            case .startPlanned(let token, let plannedSessionID):
+                return .started(
+                    try store.startWorkout(token: token, plannedSessionID: plannedSessionID, nowMs: nowMs).workoutID)
             case .log(let token, let occurrenceID, let values):
                 return .recorded(try store.confirmSet(token: token, occurrenceID: occurrenceID, values: values, nowMs: nowMs))
             case .correct(let token, let attemptID, let expectedRevision, let values):
@@ -589,6 +601,8 @@ public final class WatchSession {
     // Tokens held by the screen. Each is replaced only after its command committed and moved the
     // screen on; a failed command keeps it. The log token lives in `screen.current.key`.
     private var startToken = UUID()
+    /// F3-02: the workout picked from Today's list, until one starts.
+    private var pickedWorkoutID: UUID?
     private var undoToken = UUID()
     private var finishToken = UUID()
     private var addSetToken = UUID()
@@ -737,6 +751,7 @@ public final class WatchSession {
         do {
             guard let workoutID = try store.activeWorkoutID() else {
                 showStart()
+                if inFlight == nil { showPlan(try store.watchPlan()) }
                 screen.lastWorkout = try store.lastFinishedWorkout()
                 screen.lastWorkoutKey = screen.lastWorkout.map { last -> ShownKey in
                     ShownKey(target: last.workoutID, token: lastWorkoutToken)
@@ -750,6 +765,32 @@ public final class WatchSession {
         } catch {
             screen.problem = "Could not read the store: \(Self.describe(error))"
         }
+    }
+
+    /// F3-02: Today from the received plan. Until one arrived the built-in workout stays.
+    private func showPlan(_ read: WatchPlanRead?) {
+        guard let read else { return }
+        let choice = read.choices.first { item -> Bool in item.workoutID == pickedWorkoutID } ?? read.next
+        if choice?.plannedSessionID != screen.planChoice?.plannedSessionID {
+            // Another version or workout is another command: the token and a failed start go.
+            startToken = UUID()
+            if case .notSaved = screen.status { screen.status = .idle }
+        }
+        screen.planChoices = read.choices
+        screen.planChoice = choice
+        screen.planName = choice?.name ?? ""
+        screen.planExerciseCount = choice?.exerciseCount ?? 0
+    }
+
+    /// F3-02: Today's list of workouts: `workoutID` is the one Start begins. Nothing is written.
+    @discardableResult
+    public func pickWorkout(_ workoutID: UUID, nowMs: Int64) -> Bool {
+        guard inFlight == nil, screen.phase == .start,
+              screen.planChoices?.contains(where: { item -> Bool in item.workoutID == workoutID }) == true
+        else { return false }
+        pickedWorkoutID = workoutID
+        reload(nowMs: nowMs)
+        return true
     }
 
     private func showStart() {
@@ -839,7 +880,7 @@ public final class WatchSession {
         // The prefill of each exercise's next slot follows the set of that kind confirmed last.
         var lastConfirmedByExercise: [UUID: [SlotKind: SummarySet]] = [:]
         for (position, exercise) in state.exercises.enumerated() {
-            let name = DisplayText.exerciseName(exercise.exerciseKey)
+            let name = DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName)
             // The prefill follows the set confirmed last, by its first confirmation.
             var lastConfirmed: [SlotKind: (at: Int64, ordinal: Int64, set: SummarySet)] = [:]
             var open = 0
@@ -887,6 +928,7 @@ public final class WatchSession {
             overview.totalReps = summary?.totalReps ?? 0
             overview.volumeGramReps = summary?.volumeGramReps
             overview.progression = summary?.progression
+            overview.weightStepGrams = Self.crownStep(exercise)
             overviews.append(overview)
         }
         screen.loggedSets = rows
@@ -1081,7 +1123,7 @@ public final class WatchSession {
     ) -> CurrentSet {
         var entry = CurrentSet(
             occurrenceID: occurrenceID, performedExerciseID: exercise.performedExerciseID,
-            exerciseName: DisplayText.exerciseName(exercise.exerciseKey), kind: kind, isExtra: isExtra,
+            exerciseName: DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName), kind: kind, isExtra: isExtra,
             setNumber: setNumber, setCount: setCount, perDumbbell: exercise.loadConvention == .perDumbbell,
             entry: prefill(exercise, kind: kind, lastLogged: lastLogged),
             key: ShownKey(target: occurrenceID, token: token))
@@ -1241,20 +1283,32 @@ public final class WatchSession {
     /// of that kind confirmed last. A warm-up never prefills a working set.
     static func prefill(_ exercise: ExerciseState, kind: SlotKind, lastLogged: SummarySet?) -> SetEntry {
         if let lastLogged {
-            return SetEntry(weightGrams: lastLogged.weightGrams, reps: lastLogged.reps, source: .lastLoggedSet)
+            return SetEntry(
+                weightGrams: lastLogged.weightGrams, reps: lastLogged.reps, source: .lastLoggedSet,
+                weightStepGrams: crownStep(exercise), allowsNoLoad: exercise.loadConvention == .bodyweightPlus)
         }
         if kind == .warmup, let weight = exercise.warmupSuggestedWeightGrams ?? exercise.suggestedWeightGrams.map({ $0 / 2 }) {
             return SetEntry(
                 weightGrams: weight,
                 reps: exercise.warmupSuggestedReps ?? exercise.suggestedReps ?? exercise.repTargetLow ?? 8,
-                source: .planSuggestion)
+                source: .planSuggestion, weightStepGrams: crownStep(exercise))
         }
         let reps = exercise.suggestedReps ?? exercise.repTargetLow ?? 8
         // No history and no suggestion: no weight is shown, never a sample (rule R7).
         guard let weight = exercise.suggestedWeightGrams else {
+            if let step = exercise.loadStepGrams {
+                return .withoutWeight(
+                    reps: reps, source: .planSuggestion, weightStepGrams: step,
+                    allowsNoLoad: exercise.loadConvention == .bodyweightPlus)
+            }
             return .withoutWeight(reps: reps, source: .planSuggestion)
         }
-        return SetEntry(weightGrams: weight, reps: reps, source: .planSuggestion)
+        return SetEntry(weightGrams: weight, reps: reps, source: .planSuggestion, weightStepGrams: crownStep(exercise))
+    }
+
+    /// F3-02: the exercise's own step, or half a kilogram for a plan without one.
+    static func crownStep(_ exercise: ExerciseState) -> Int64 {
+        exercise.loadStepGrams ?? EntryLimits.weightStepGrams
     }
 
     // MARK: Moving between exercises
@@ -1307,6 +1361,11 @@ public final class WatchSession {
 
     public func beginStart() -> WatchCommand? {
         guard inFlight == nil, screen.phase == .start else { return nil }
+        if screen.planChoices != nil {
+            guard let choice = screen.planChoice else { return nil }
+            return launch(WatchCommand(
+                action: .startPlanned(token: startToken, plannedSessionID: choice.plannedSessionID), origin: .main))
+        }
         return launch(WatchCommand(
             action: .start(seedToken: Self.seedToken(for: plan), token: startToken, plan: plan), origin: .main))
     }
@@ -1547,8 +1606,9 @@ public final class WatchSession {
 
         var ask = false
         switch (command.action, outcome) {
-        case (.start, .started):
+        case (.start, .started), (.startPlanned, .started):
             startToken = UUID()
+            pickedWorkoutID = nil
             screen.status = .idle
             ask = alerts.shouldAskForPermission()
             reload(nowMs: nowMs)
@@ -1739,10 +1799,18 @@ public final class WatchSession {
         guard inFlight == nil, screen.phase != .start,
               let row = screen.loggedSets.first(where: { row -> Bool in row.attemptID == attemptID })
         else { return }
+        let step = screen.exercises.first { item -> Bool in
+            item.performedExerciseID == row.performedExerciseID
+        }?.weightStepGrams ?? EntryLimits.weightStepGrams
+        let allowsNoLoad = screen.exercises.contains { item -> Bool in
+            item.performedExerciseID == row.performedExerciseID && item.loadConvention == .bodyweightPlus
+        }
         screen.editor = SetEditor(
             attemptID: row.attemptID, setNumber: row.setNumber, title: screen.name(of: row), revision: row.revision,
             original: SetValues(weightGrams: row.weightGrams, reps: row.reps, rir: row.rir),
-            entry: SetEntry(weightGrams: row.weightGrams, reps: row.reps, source: .loggedValues),
+            entry: SetEntry(
+                weightGrams: row.weightGrams, reps: row.reps, source: .loggedValues, weightStepGrams: step,
+                allowsNoLoad: allowsNoLoad),
             status: .idle, key: ShownKey(target: row.attemptID, token: UUID()), removeToken: UUID(),
             rir: row.rir)
         // Read before the write: an optional-chained write holds the screen while its value is

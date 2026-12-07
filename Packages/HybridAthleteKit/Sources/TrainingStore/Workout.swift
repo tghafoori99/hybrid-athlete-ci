@@ -290,7 +290,7 @@ public struct ExerciseSummary: Equatable, Sendable {
     /// Live attempts on warm-up slots, listed and never counted in reps, volume or completion.
     public let warmups: [SummarySet]
     public let totalReps: Int64
-    /// weight × implement count × reps, summed. Nil when the load convention is not `perDumbbell`.
+    /// weight × implement count × reps, summed. Nil for `total` and `bodyweightPlus`.
     public let volumeGramReps: Int64?
     /// Every planned working slot holds a live attempt. An extra set never makes up for a
     /// missing planned one.
@@ -298,6 +298,8 @@ public struct ExerciseSummary: Equatable, Sendable {
     public let methodID: String
     public let dataRevision: Int64
     public let progression: String
+    /// F3-02: the name in the plan version the workout was started from, if it has one.
+    public internal(set) var exerciseName: String?
 }
 
 public struct WorkoutSummary: Equatable, Sendable {
@@ -308,7 +310,8 @@ public struct WorkoutSummary: Equatable, Sendable {
     public let exercises: [ExerciseSummary]
     /// Working reps over every exercise.
     public let totalReps: Int64
-    /// Volume over every exercise; nil when any exercise has none.
+    /// Volume over every exercise; nil when any exercise has none. F3-02: also nil for a workout
+    /// from the phone's library with more than one exercise, whose loads are not one kind.
     public let volumeGramReps: Int64?
     /// Complete only when every planned working slot of every exercise has a live attempt.
     public let isComplete: Bool
@@ -331,12 +334,24 @@ public enum StrengthVolume {
     public static let methodID = "strength.volume_load.v1"
 
     static func volumeGramReps(_ sets: [SummarySet], convention: LoadConvention, implementCount: Int64) -> Int64? {
+        if let whole = wholeLoadGramReps(sets, convention: convention) { return whole }
         guard convention == .perDumbbell else { return nil }
         var total: Int64 = 0
         for item in sets {
             total += item.weightGrams * implementCount * item.reps
         }
         return total
+    }
+
+    /// F3-02: the load as entered × reps, for the conventions that name the whole load. Meaningful
+    /// within one exercise on one kind of equipment only.
+    static func wholeLoadGramReps(_ sets: [SummarySet], convention: LoadConvention) -> Int64? {
+        switch convention {
+        case .barTotal, .machinePlates, .machineStack:
+            return sets.reduce(Int64(0)) { total, item -> Int64 in total + item.weightGrams * item.reps }
+        case .perDumbbell, .total, .bodyweightPlus:
+            return nil
+        }
     }
 
     /// A candidate for review, never an automatic load change.
@@ -392,11 +407,16 @@ extension AppDatabase {
     }
 
     /// The plan a new workout starts from: the highest programme version stored (the version 1
-    /// plan when nothing newer exists). Nil when no plan is stored.
+    /// plan when nothing newer exists). Nil when no plan is stored. F3-02: only the built-in
+    /// plans; a plan received from the phone is started by its own ID.
     public func newestPlannedSessionID() throws -> UUID? {
         try dbQueue.read { db -> UUID? in
             guard let text = try String.fetchOne(
-                db, sql: "SELECT id FROM planned_session ORDER BY programme_version DESC, rowid DESC LIMIT 1")
+                db, sql: """
+                    SELECT id FROM planned_session
+                    WHERE id NOT IN (SELECT planned_session_id FROM received_plan_workout)
+                    ORDER BY programme_version DESC, rowid DESC LIMIT 1
+                    """)
             else { return nil }
             guard let id = UUID(uuidString: text) else { throw StoreError.corruptRecord("planned_session.id") }
             return id
@@ -524,6 +544,7 @@ extension AppDatabase {
                     """,
                 arguments: [occurrenceID.uuidString])
             else { throw StoreError.invalid("unknown set slot") }
+            try Self.requireLoad(db, values, occurrenceID: occurrenceID)
             let workoutID = try uuid(slot, "workout_id")
             let restSeconds = try Self.effectiveRestSeconds(slot)
             let status: String = slot["status"]
@@ -612,6 +633,7 @@ extension AppDatabase {
             guard attempt.revision == expectedRevision else {
                 throw StoreError.conflict("the set has changed since that revision")
             }
+            try Self.requireLoad(db, values, occurrenceID: attempt.occurrenceID)
             let body = CorrectSetBody(
                 attemptID: attemptID, occurrenceID: attempt.occurrenceID, expectedRevision: expectedRevision, values: values)
             let operation = try Self.makeOperation(
@@ -903,6 +925,8 @@ extension AppDatabase {
             db, sql: """
                 SELECT e.id, e.exercise_key, e.load_convention, e.implement_count,
                        p.working_sets, p.rep_target_high,
+                       (SELECT d.name FROM planned_exercise_detail d
+                        WHERE d.planned_exercise_id = e.planned_exercise_id) AS exercise_name,
                        (SELECT COUNT(*) FROM set_occurrence s
                         WHERE s.performed_exercise_id = e.id AND s.kind = 'working'
                           AND NOT EXISTS (SELECT 1 FROM set_occurrence_added x WHERE x.occurrence_id = s.id)
@@ -925,6 +949,8 @@ extension AppDatabase {
             let plannedWorkingSets: Int64? = row["working_sets"]
             let repTargetHigh: Int64? = row["rep_target_high"]
             let workingSlots: Int64 = row["working_slots"]
+            let exerciseName: String? = row["exercise_name"]
+            if exerciseName != nil, exerciseRows.count > 1 { workoutVolume = nil }
             guard let convention = LoadConvention(rawValue: conventionText) else {
                 throw StoreError.corruptRecord("performed_exercise.load_convention")
             }
@@ -969,6 +995,7 @@ extension AppDatabase {
                 methodID: StrengthVolume.methodID, dataRevision: dataRevision,
                 progression: StrengthVolume.progression(
                     plannedSets, plannedSetCount: plannedSetCount, repTargetHigh: repTargetHigh)))
+            exercises[exercises.count - 1].exerciseName = exerciseName
             workoutReps += totalReps
             if let part = volume, let sum = workoutVolume {
                 workoutVolume = sum + part
@@ -1170,6 +1197,15 @@ enum WorkoutRecords {
                         """,
                     arguments: StatementArguments(warmup))
             }
+            if let name = exercise.exerciseName, let step = exercise.loadStepGrams {
+                try db.execute(
+                    sql: """
+                        INSERT INTO planned_exercise_detail (planned_exercise_id, name, load_step_grams)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT (planned_exercise_id) DO NOTHING
+                        """,
+                    arguments: [exercise.id.uuidString, name, step])
+            }
         }
     }
 
@@ -1185,9 +1221,11 @@ enum WorkoutRecords {
                 SELECT p.id, p.position, p.exercise_key, p.equipment_key, p.load_convention, p.implement_count,
                        p.warmup_sets, p.working_sets, p.rep_target_low, p.rep_target_high, p.rest_seconds,
                        p.suggested_weight_grams, p.suggested_reps,
-                       w.suggested_weight_grams AS warmup_weight_grams, w.suggested_reps AS warmup_reps
+                       w.suggested_weight_grams AS warmup_weight_grams, w.suggested_reps AS warmup_reps,
+                       d.name AS exercise_name, d.load_step_grams
                 FROM planned_exercise p
                 LEFT JOIN planned_warmup_suggestion w ON w.planned_exercise_id = p.id
+                LEFT JOIN planned_exercise_detail d ON d.planned_exercise_id = p.id
                 WHERE p.planned_session_id = ? ORDER BY p.position
                 """,
             arguments: [sessionID.uuidString]
@@ -1212,6 +1250,8 @@ enum WorkoutRecords {
         let suggestedReps: Int64? = row["suggested_reps"]
         let warmupWeightGrams: Int64? = row["warmup_weight_grams"]
         let warmupReps: Int64? = row["warmup_reps"]
+        let exerciseName: String? = row["exercise_name"]
+        let loadStepGrams: Int64? = row["load_step_grams"]
         guard let convention = LoadConvention(rawValue: conventionText) else {
             throw StoreError.corruptRecord("planned_exercise.load_convention")
         }
@@ -1220,7 +1260,8 @@ enum WorkoutRecords {
             loadConvention: convention, implementCount: implementCount, warmupSets: warmupSets,
             workingSets: workingSets, repTargetLow: repTargetLow, repTargetHigh: repTargetHigh,
             restSeconds: restSeconds, suggestedWeightGrams: suggestedWeightGrams, suggestedReps: suggestedReps,
-            warmupSuggestedWeightGrams: warmupWeightGrams, warmupSuggestedReps: warmupReps)
+            warmupSuggestedWeightGrams: warmupWeightGrams, warmupSuggestedReps: warmupReps,
+            exerciseName: exerciseName, loadStepGrams: loadStepGrams)
     }
 
     /// Inserts the plan (if absent), the workout, its performed exercises and their slots. The
