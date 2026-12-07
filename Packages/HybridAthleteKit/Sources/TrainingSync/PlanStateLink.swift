@@ -104,7 +104,7 @@ final class PlanStateLink: @unchecked Sendable {
             case .phone(let phone):
                 let plan = Result { try store.receivePlan(phone.plan, nowMs: nowMs()) }
                 // Also when the plan is refused: the phone then learns that this watch does not hold it.
-                try store.hearPhone(phone.pairingID, of: phone.plan.phoneEpoch)
+                try store.hearPhone(phone.pairingID, installationID: phone.plan.phoneInstallationID)
                 if try plan.get() { onEvent(.planStored) }
                 return false
             case .watch(let watch):
@@ -127,6 +127,8 @@ extension LinkEngine {
     /// The session is active: reads the last state received, publishes this device's state again,
     /// and offers everything pending.
     public func activated() {
+        // F3-03: without them the plan still goes; the next connection tries again.
+        try? store.addAlternativesToPlan()
         renewSupport()
         planState.connected(readingLast: true)
         flush()
