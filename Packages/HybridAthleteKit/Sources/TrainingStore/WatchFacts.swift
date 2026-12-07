@@ -89,7 +89,7 @@ extension AppDatabase {
                         throw StoreError.corruptRecord("operation_outbox.wire")
                     }
                     corrections[body.attemptID, default: []].append(body.values)
-                case .startWorkout, .voidSet, .finishWorkout, .addSet, .sessionFigures, .changeWorkout:
+                case .startWorkout, .voidSet, .finishWorkout, .addSet, .sessionFigures:
                     break
                 }
             }

@@ -115,7 +115,7 @@ func waitingSnapshot(_ phone: AppDatabase) throws -> PlanSnapshot {
 func tell(_ watch: AppDatabase, of phone: AppDatabase) throws {
     let state = try phoneState(phone)
     try watch.receivePlan(state.plan, nowMs: 20)
-    try watch.hearPhone(state.pairingID)
+    try watch.hearPhone(state.pairingID, of: state.plan.phoneEpoch)
 }
 
 /// Brings the plan to the watch and the watch's state back.

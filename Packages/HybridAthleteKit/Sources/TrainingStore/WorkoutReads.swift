@@ -37,8 +37,6 @@ public struct ExerciseState: Equatable, Sendable {
     /// F3-02: the exercise's name and load step in the plan version the workout was started from.
     public internal(set) var exerciseName: String?
     public internal(set) var loadStepGrams: Int64?
-    /// F3-03: what was changed about this exercise in this workout.
-    public internal(set) var change = ExerciseChange.none
 }
 
 /// Everything the watch's logging screen shows for one workout, read in one transaction.
@@ -48,10 +46,6 @@ public struct WorkoutState: Equatable, Sendable {
     public let restTimer: RestTimer?
     public let exercises: [ExerciseState]
     public let summary: WorkoutSummary
-    /// F3-03: there is a change that can be undone, unless a set was logged after it.
-    public internal(set) var mayUndoChange = false
-    /// F3-03: the workout's time limit on the watch, nil for none.
-    public internal(set) var timeLimitMinutes: Int64?
 }
 
 /// The newest workout this store holds, as the phone shows it.
@@ -88,13 +82,9 @@ extension AppDatabase {
     /// The slots, their live attempts, the plan's suggestion, the rest state and the summary.
     public func workoutState(workoutID: UUID) throws -> WorkoutState {
         try dbQueue.read { db -> WorkoutState in
-            let (summary, layout) = try Self.summaryAndLayout(db, workoutID: workoutID)
+            let summary = try Self.summary(db, workoutID: workoutID)
             guard let workoutRow = try Row.fetchOne(
-                db, sql: """
-                    SELECT rest_occurrence_id, rest_deadline_ms,
-                           (SELECT t.minutes FROM workout_time_limit t WHERE t.workout_id = workout.id) AS time_limit
-                    FROM workout WHERE id = ?
-                    """,
+                db, sql: "SELECT rest_occurrence_id, rest_deadline_ms FROM workout WHERE id = ?",
                 arguments: [workoutID.uuidString])
             else { throw StoreError.invalid("unknown workout") }
             let restOccurrence: String? = workoutRow["rest_occurrence_id"]
@@ -109,17 +99,13 @@ extension AppDatabase {
             let exerciseRows = try Row.fetchAll(
                 db, sql: """
                     SELECT e.id, e.exercise_key, e.load_convention, e.implement_count, e.rest_seconds,
-                           p.suggested_weight_grams, p.suggested_reps,
-                           COALESCE(p.rep_target_low, s.rep_target_low) AS rep_target_low,
-                           COALESCE(p.rep_target_high, s.rep_target_high) AS rep_target_high,
+                           p.suggested_weight_grams, p.suggested_reps, p.rep_target_low, p.rep_target_high,
                            w.suggested_weight_grams AS warmup_weight_grams, w.suggested_reps AS warmup_reps,
-                           COALESCE(d.name, s.name) AS exercise_name,
-                           COALESCE(d.load_step_grams, s.load_step_grams) AS load_step_grams
+                           d.name AS exercise_name, d.load_step_grams
                     FROM performed_exercise e
                     LEFT JOIN planned_exercise p ON p.id = e.planned_exercise_id
                     LEFT JOIN planned_exercise_detail d ON d.planned_exercise_id = e.planned_exercise_id
                     LEFT JOIN planned_warmup_suggestion w ON w.planned_exercise_id = e.planned_exercise_id
-                    LEFT JOIN swapped_exercise s ON s.performed_exercise_id = e.id
                     WHERE e.workout_id = ?
                     ORDER BY e.position
                     """,
@@ -178,7 +164,7 @@ extension AppDatabase {
                     return SlotState(
                         occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added,
                         live: live, liveConfirmedAtMs: confirmedAtMs)
-                }.filter { slot -> Bool in layout.map { today -> Bool in !today.closedSlots.contains(slot.occurrenceID) } ?? true }
+                }
                 exercises.append(ExerciseState(
                     performedExerciseID: exerciseID, exerciseKey: exerciseKey, loadConvention: convention,
                     implementCount: implementCount, restSeconds: restSeconds, suggestedWeightGrams: suggestedWeight,
@@ -186,19 +172,8 @@ extension AppDatabase {
                     warmupSuggestedReps: warmupReps, repTargetLow: repTargetLow, repTargetHigh: repTargetHigh,
                     slots: slots, exerciseName: exerciseName, loadStepGrams: loadStepGrams))
             }
-            if let layout {
-                exercises = layout.arrange(exercises.map { item -> (id: UUID, item: ExerciseState) in
-                    (id: item.performedExerciseID, item: item)
-                })
-                for index in exercises.indices {
-                    exercises[index].change = layout.change(exercises[index].performedExerciseID)
-                }
-            }
-            var state = WorkoutState(
+            return WorkoutState(
                 workoutID: workoutID, status: summary.status, restTimer: rest, exercises: exercises, summary: summary)
-            state.mayUndoChange = layout?.mayUndo ?? false
-            state.timeLimitMinutes = workoutRow["time_limit"]
-            return state
         }
     }
 

@@ -300,11 +300,6 @@ public struct ExerciseSummary: Equatable, Sendable {
     public let progression: String
     /// F3-02: the name in the plan version the workout was started from, if it has one.
     public internal(set) var exerciseName: String?
-    /// F3-03: what was changed about this exercise in this workout.
-    public internal(set) var change = ExerciseChange.none
-    /// F3-03: the working sets that were its to do. The sets a swap handed over are the other
-    /// exercise's, so they are not missing here; every other one is.
-    public var dueSetCount: Int64 { plannedSetCount - change.handedOverSetCount }
 }
 
 public struct WorkoutSummary: Equatable, Sendable {
@@ -897,18 +892,12 @@ extension AppDatabase {
         try outbox(.blocked)
     }
 
-    /// F3-03: the pending ones without those the phone has not said it takes (`sendable`).
     func outbox(_ status: OutboxStatus) throws -> [OutboxEntry] {
         try dbQueue.read { db -> [OutboxEntry] in
-            let rows = try Row.fetchAll(
-                db, sql: """
-                    SELECT wire, status, receipt_reason,
-                           EXISTS (SELECT 1 FROM workout_change)
-                           AND NOT EXISTS (SELECT 1 FROM phone_support WHERE kind = 'changeWorkout') AS holds_back
-                    FROM operation_outbox WHERE status = ? ORDER BY sequence
-                    """,
-                arguments: [status.rawValue])
-            let entries = try rows.map { row -> OutboxEntry in
+            try Row.fetchAll(
+                db, sql: "SELECT wire, status, receipt_reason FROM operation_outbox WHERE status = ? ORDER BY sequence",
+                arguments: [status.rawValue]
+            ).map { row -> OutboxEntry in
                 let wire: Data = row["wire"]
                 let reasonText: String? = row["receipt_reason"]
                 guard case .operation(let operation) = try LinkWire.decode(wire) else {
@@ -923,8 +912,6 @@ extension AppDatabase {
                 }
                 return OutboxEntry(operation: operation, wire: wire, status: status, reason: reason)
             }
-            guard status == .pending, let first = rows.first, first["holds_back"] as Bool else { return entries }
-            return try Self.sendable(db, entries)
         }
     }
 
@@ -937,13 +924,6 @@ extension AppDatabase {
     }
 
     static func summary(_ db: Database, workoutID: UUID) throws -> WorkoutSummary {
-        try summaryAndLayout(db, workoutID: workoutID).summary
-    }
-
-    /// F3-03: with the layout it was made from, nil for a workout that was not changed.
-    static func summaryAndLayout(
-        _ db: Database, workoutID: UUID
-    ) throws -> (summary: WorkoutSummary, layout: WorkoutLayout?) {
         guard let workoutRow = try Row.fetchOne(
             db, sql: "SELECT status, revision FROM workout WHERE id = ?", arguments: [workoutID.uuidString])
         else { throw StoreError.invalid("unknown workout") }
@@ -952,16 +932,12 @@ extension AppDatabase {
         // agree on this workout report the same revision whatever else they hold.
         let dataRevision: Int64 = workoutRow["revision"]
         guard let status = WorkoutStatus(rawValue: statusText) else { throw StoreError.corruptRecord("workout.status") }
-        var exerciseRows = try Row.fetchAll(
+        let exerciseRows = try Row.fetchAll(
             db, sql: """
                 SELECT e.id, e.exercise_key, e.load_convention, e.implement_count,
-                       EXISTS (SELECT 1 FROM workout_change c WHERE c.workout_id = e.workout_id) AS is_changed,
-                       p.working_sets, COALESCE(p.rep_target_high, (SELECT s.rep_target_high FROM swapped_exercise s
-                                                                    WHERE s.performed_exercise_id = e.id)) AS rep_target_high,
-                       COALESCE((SELECT d.name FROM planned_exercise_detail d
-                                 WHERE d.planned_exercise_id = e.planned_exercise_id),
-                                (SELECT s.name FROM swapped_exercise s
-                                 WHERE s.performed_exercise_id = e.id)) AS exercise_name,
+                       p.working_sets, p.rep_target_high,
+                       (SELECT d.name FROM planned_exercise_detail d
+                        WHERE d.planned_exercise_id = e.planned_exercise_id) AS exercise_name,
                        (SELECT COUNT(*) FROM set_occurrence s
                         WHERE s.performed_exercise_id = e.id AND s.kind = 'working'
                           AND NOT EXISTS (SELECT 1 FROM set_occurrence_added x WHERE x.occurrence_id = s.id)
@@ -972,16 +948,6 @@ extension AppDatabase {
                 ORDER BY e.position
                 """,
             arguments: [workoutID.uuidString])
-        // An exercise whose swap was undone is no part of the workout, so not of its volume either.
-        var layout: WorkoutLayout?
-        if let first = exerciseRows.first, first["is_changed"] as Bool {
-            let today = try workoutLayout(db, workoutID: workoutID)
-            exerciseRows = try exerciseRows.filter { row -> Bool in
-                let id = try uuid(row, "id")
-                return today?.order.contains(id) ?? true
-            }
-            layout = today
-        }
         var exercises: [ExerciseSummary] = []
         var workoutReps: Int64 = 0
         var workoutVolume: Int64? = 0
@@ -1049,19 +1015,9 @@ extension AppDatabase {
             }
             if !isComplete { workoutComplete = false }
         }
-        if let layout {
-            exercises = layout.arrange(exercises.map { item -> (id: UUID, item: ExerciseSummary) in
-                (id: item.performedExerciseID, item: item)
-            })
-            for index in exercises.indices {
-                exercises[index].change = layout.change(exercises[index].performedExerciseID)
-            }
-            workoutComplete = exercises.allSatisfy { item -> Bool in item.loggedPlannedSetCount == item.dueSetCount }
-        }
-        let summary = WorkoutSummary(
+        return WorkoutSummary(
             workoutID: workoutID, status: status, dataRevision: dataRevision, exercises: exercises,
             totalReps: workoutReps, volumeGramReps: workoutVolume, isComplete: workoutComplete)
-        return (summary: summary, layout: layout)
     }
 
     /// The slot's number among its exercise's slots of the same kind, for a query over `o`.

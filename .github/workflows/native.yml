@@ -7,7 +7,7 @@
 # CI cost (owner, 3 Dec; docs/engineering-workflow.md "CI cost change"):
 # - A push (any branch, main included) runs only `kit-linux`: toolchain, the shard tests, `swift test`
 #   and the GRDB pin check.
-# - workflow_dispatch also runs the mutations, as 20 parallel Linux shards (`kit-mutations`).
+# - workflow_dispatch also runs the mutations, as 16 parallel Linux shards (`kit-mutations`).
 # - `apps-macos` (macOS minutes bill 10x) runs only on workflow_dispatch, and only when `changes`
 #   finds that the branch, against its merge base with origin/main, touches Apps/**, project.yml,
 #   Packages/**/Sources/**, Packages/**/Package.swift or Package.resolved, or this workflow. A run on
@@ -94,7 +94,7 @@ jobs:
       fail-fast: false
       matrix:
         # n is the number of shards in this list (strategy.job-total); keep it 1..n.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v4
 
@@ -170,6 +170,14 @@ jobs:
       - name: Toolchain
         run: |
           { sw_vers; uname -m; xcodebuild -version; swift --version; xcodebuild -showsdks | grep -E "iOS|watchOS"; } 2>&1 | tee toolchain-macos.txt
+
+      # F3-05: CryptoKit does not exist on Linux, so the backup's real cipher is tested only here. The
+      # grep fails the step if the filter ever matches nothing.
+      - name: swift test (the backup's cipher)
+        run: |
+          set -o pipefail
+          swift test --package-path Packages/HybridAthleteKit --filter BackupCipherTests 2>&1 | tee cipher-test-macos.txt
+          grep -q "testARealStoreGoesIntoAFileAndBack.*passed" cipher-test-macos.txt
 
       - name: Generate the Xcode project
         run: |
