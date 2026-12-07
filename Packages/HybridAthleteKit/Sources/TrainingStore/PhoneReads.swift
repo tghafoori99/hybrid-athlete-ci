@@ -205,6 +205,9 @@ extension AppDatabase {
                 """,
             arguments: [workoutID.uuidString])
         let changed = try valuesChanged(db, workoutID: workoutID)
+        // F3-03: in today's order, without the slots that were not to be done.
+        let layout = try workoutLayout(db, workoutID: workoutID)
+        let closed = layout?.closedSlots ?? []
         var exercises: [PhoneExerciseRead] = []
         for row in rows {
             let exerciseID = try uuid(row, "id")
@@ -248,7 +251,7 @@ extension AppDatabase {
                     occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added, live: live,
                     followsRemovedSet: live != nil && priorText != nil,
                     valuesCorrected: live.map { set -> Bool in changed.contains(set.attemptID) } ?? false)
-            }
+            }.filter { slot -> Bool in !closed.contains(slot.occurrenceID) }
             let exerciseKey: String = row["exercise_key"]
             let equipmentKey: String = row["equipment_key"]
             let implementCount: Int64 = row["implement_count"]
@@ -263,7 +266,10 @@ extension AppDatabase {
                 loadConvention: convention, implementCount: implementCount, slots: slots,
                 lastWorkingSetAtMs: lastWorkingSetAtMs))
         }
-        return exercises
+        guard let layout else { return exercises }
+        return layout.arrange(exercises.map { item -> (id: UUID, item: PhoneExerciseRead) in
+            (id: item.performedExerciseID, item: item)
+        })
     }
 
     static func phonePlans(_ db: Database) throws -> [PhonePlannedSession] {

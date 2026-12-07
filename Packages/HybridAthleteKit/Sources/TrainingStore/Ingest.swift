@@ -51,9 +51,7 @@ extension AppDatabase {
                            body, reason
                     FROM operation_inbox WHERE operation_id = ?
                     """,
-                arguments: [operation.operationID.uuidString]),
-                // F3-05: figures a backup left out are decided as if they had never arrived.
-                try !Self.forgetWithheldFigures(db, stored, operation)
+                arguments: [operation.operationID.uuidString])
             {
                 guard Self.inboxRow(stored, matches: operation) else {
                     // The stored row stays as it is; the same refusal follows from it every time.
@@ -140,10 +138,6 @@ extension AppDatabase {
             throw StoreError.invalid("receipt reason does not match its disposition")
         }
         return try transaction("acknowledgeOperation") { db -> Bool in
-            // F3-05: however late it arrives, it says nothing about the store that is there now.
-            guard try !Self.isReplacedPhoneEpoch(db, receipt.receiverEpoch) else {
-                throw StoreError.conflict("the receipt is from a store that was replaced")
-            }
             guard let row = try Row.fetchOne(
                 db, sql: """
                     SELECT wire, status, receiver_installation_id, receiver_epoch, receipt_reason
@@ -151,6 +145,7 @@ extension AppDatabase {
                     """,
                 arguments: [receipt.operationID.uuidString])
             else { throw StoreError.conflict("receipt is for an operation this database never wrote") }
+            try Self.heard(db, phone: receipt.receiverInstallationID)
             // The stored bytes are decoded, never re-encoded; the comparison is of values.
             let wire: Data = row["wire"]
             guard case .operation(let stored) = try LinkWire.decode(wire) else {
@@ -302,6 +297,8 @@ extension AppDatabase {
             return try decideAddSet(db, operation, body)
         case .sessionFigures:
             return try decideSessionFigures(db, operation)
+        case .changeWorkout:
+            return try decideChange(db, operation)
         }
     }
 
@@ -347,6 +344,8 @@ extension AppDatabase {
             entity = "void"
         case .startWorkout, .correctSet, .finishWorkout, .sessionFigures:
             return
+        case .changeWorkout:
+            return try recordRefusedSwap(db, operation)
         }
         guard try checkWriter(db, operation) == nil else { return }
         try db.execute(
@@ -405,12 +404,11 @@ extension AppDatabase {
             let parentRefused = try Bool.fetchOne(
                 db, sql: """
                     SELECT EXISTS (SELECT 1 FROM refused_start
-                        WHERE workout_id = ? AND sender_installation_id = ? AND sender_epoch = ?
-                          AND \(markCounts("refused_start")))
+                        WHERE workout_id = ? AND sender_installation_id = ? AND sender_epoch = ?)
                     """,
                 arguments: [
                     operation.workoutID.uuidString, operation.senderInstallationID.uuidString,
-                    operation.senderEpoch.uuidString, try earlierOperationsDecided(db, operation),
+                    operation.senderEpoch.uuidString,
                 ]) ?? false
             return parentRefused ? .parentRefused : .missingWorkout
         }
@@ -485,7 +483,8 @@ extension AppDatabase {
         let exerciseInWorkout = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM performed_exercise WHERE id = ? AND workout_id = ?)",
             arguments: [body.performedExerciseID.uuidString, operation.workoutID.uuidString]) ?? false
-        guard exerciseInWorkout else { return .invalid }
+        // F3-03: a swap still on its way may bring the exercise.
+        guard exerciseInWorkout else { return try awaitExercise(db, operation, body.performedExerciseID) ?? .invalid }
         if try exists(db, "set_occurrence", body.occurrenceID) { return .idReusedWithDifferentContent }
         let ordinalTaken = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM set_occurrence WHERE performed_exercise_id = ? AND ordinal = ?)",
@@ -501,6 +500,7 @@ extension AppDatabase {
     /// nothing that could still add the slot is deferred or missing, it is `invalid`.
     static func awaitAddedSlot(_ db: Database, _ operation: WorkoutOperation, _ occurrenceID: UUID) throws -> ReceiptReason {
         if try deferredAddSet(db, operation, adding: occurrenceID) { return .missingSlot }
+        if try deferredSwap(db, operation, adding: occurrenceID) { return .missingSlot }
         if try parentWasRefused(db, operation, "occurrence", occurrenceID) { return .parentRefused }
         return try earlierOperationsArrived(db, operation) ? .invalid : .missingSlot
     }
@@ -540,25 +540,12 @@ extension AppDatabase {
             db, sql: """
                 SELECT EXISTS (SELECT 1 FROM refused_parent
                     WHERE entity = ? AND workout_id = ? AND sender_installation_id = ? AND sender_epoch = ?
-                      AND \(markCounts("refused_parent"))
                       AND writer_generation = ? AND entity_id = ?)
                 """,
             arguments: [
                 entity, operation.workoutID.uuidString, operation.senderInstallationID.uuidString,
-                operation.senderEpoch.uuidString, try earlierOperationsDecided(db, operation),
-                operation.writerGeneration, id.uuidString,
+                operation.senderEpoch.uuidString, operation.writerGeneration, id.uuidString,
             ]) ?? false
-    }
-
-    /// F3-05: what was refused because a lost operation had its number, its slot or its parent may come
-    /// again under a new number (`takeBack`). Its mark counts once nothing earlier can bring it any more
-    /// (`earlierOperationsDecided`), which the argument says.
-    private static func markCounts(_ table: String) -> String {
-        """
-        (? OR NOT EXISTS (SELECT 1 FROM operation_inbox i
-            WHERE i.operation_id = \(table).operation_id
-              AND i.reason IN ('sequenceReused', 'staleOrCompeting', 'parentRefused')))
-        """
     }
 
     /// Every operation this sender numbered before this one has arrived (decided in any way).
@@ -567,20 +554,6 @@ extension AppDatabase {
             db, sql: "SELECT contiguous_through FROM sender_progress WHERE sender_installation_id = ? AND sender_epoch = ?",
             arguments: [operation.senderInstallationID.uuidString, operation.senderEpoch.uuidString]) ?? 0
         return through >= operation.sequence - 1
-    }
-
-    /// Every one of them arrived and none of them still waits for another.
-    private static func earlierOperationsDecided(_ db: Database, _ operation: WorkoutOperation) throws -> Bool {
-        guard try earlierOperationsArrived(db, operation) else { return false }
-        let waits = try Bool.fetchOne(
-            db, sql: """
-                SELECT EXISTS (SELECT 1 FROM operation_inbox
-                    WHERE sender_installation_id = ? AND sender_epoch = ? AND sequence < ? AND disposition = 'deferred')
-                """,
-            arguments: [
-                operation.senderInstallationID.uuidString, operation.senderEpoch.uuidString, operation.sequence,
-            ]) ?? false
-        return !waits
     }
 
     /// For a correction or a void of an existing attempt.
@@ -652,6 +625,8 @@ extension AppDatabase {
             try WorkoutRecords.applyAddSet(db, operation, body)
         case .sessionFigures:
             try applySessionFigures(db, operation)
+        case .changeWorkout:
+            try applyChange(db, operation)
         }
     }
 

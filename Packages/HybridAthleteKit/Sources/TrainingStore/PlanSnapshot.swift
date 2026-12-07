@@ -46,6 +46,8 @@ public struct PlanSnapshot: Codable, Equatable, Sendable {
     public let revision: Int64
     /// In the owner's order. May be empty: every workout was archived.
     let workouts: [SnapshotWorkout]
+    /// F3-03: what to offer instead of the plan's exercises. Absent when nothing is listed.
+    var alternatives: [SnapshotAlternatives]? = nil
 
     var isValid: Bool {
         guard revision > 0 else { return false }
@@ -86,13 +88,15 @@ enum PlanPublishing {
         }
         let sent = try current(db)
         if let sent {
-            guard sent.workouts != workouts else { return }
+            let listed = try sendable(db, me, workouts, sent.revision + 1)
+            guard sent.workouts != workouts || sent.alternatives != listed else { return }
         } else if workouts.isEmpty {
             return
         }
+        let next = (sent?.revision ?? 0) + 1
         let snapshot = PlanSnapshot(
-            phoneInstallationID: me.installationID, phoneEpoch: me.databaseEpoch, revision: (sent?.revision ?? 0) + 1,
-            workouts: workouts)
+            phoneInstallationID: me.installationID, phoneEpoch: me.databaseEpoch, revision: next,
+            workouts: workouts, alternatives: try sendable(db, me, workouts, next))
         let state = PlanState.phone(PhonePlanState(pairingID: UUID(), plan: snapshot))
         guard (try? PlanStateWire.encode(state)) != nil else {
             throw StoreError.invalid("Too much for the watch. Archive a workout first.")
@@ -106,6 +110,18 @@ enum PlanPublishing {
         try db.execute(
             sql: "INSERT INTO plan_watch (id, pairing_id, revision) VALUES (1, ?, 0) ON CONFLICT (id) DO NOTHING",
             arguments: [UUID().uuidString])
+    }
+
+    /// The alternatives, or nil when the plan has no room for them: they never stand in its way.
+    private static func sendable(
+        _ db: Database, _ me: InstallationIdentity, _ workouts: [SnapshotWorkout], _ revision: Int64
+    ) throws -> [SnapshotAlternatives]? {
+        let listed = try alternatives(db, for: workouts)
+        let snapshot = PlanSnapshot(
+            phoneInstallationID: me.installationID, phoneEpoch: me.databaseEpoch, revision: revision, workouts: workouts,
+            alternatives: listed)
+        let state = PlanState.phone(PhonePlanState(pairingID: UUID(), plan: snapshot))
+        return (try? PlanStateWire.encode(state)) == nil ? nil : listed
     }
 
     /// The plan as last published.
@@ -253,16 +269,8 @@ extension AppDatabase {
         guard snapshot.isValid else { throw StoreError.invalid("the plan is out of range") }
         let body = try BodyCoding.encode(snapshot.workouts)
         return try transaction("receivePlan") { db -> Bool in
-            // F3-05: the plan of a restored phone takes the place of a plan from the store it replaced,
-            // whatever their revisions; a late plan of a replaced store is refused.
-            guard try !Self.isReplacedPhoneEpoch(db, snapshot.phoneEpoch) else {
-                throw StoreError.conflict("the plan is from a store that was replaced")
-            }
             if let held = try Row.fetchOne(
-                db, sql: """
-                    SELECT phone_installation_id, phone_epoch, revision, body FROM received_plan
-                    WHERE id = 1 AND phone_epoch NOT IN (SELECT epoch FROM replaced_phone_epoch)
-                    """)
+                db, sql: "SELECT phone_installation_id, phone_epoch, revision, body FROM received_plan WHERE id = 1")
             {
                 let installation = try uuid(held, "phone_installation_id")
                 let epoch = try uuid(held, "phone_epoch")
@@ -274,6 +282,8 @@ extension AppDatabase {
                 if snapshot.revision == revision, heldBody != body {
                     throw StoreError.conflict("the plan differs under the same revision")
                 }
+                // F3-03: an older build of this app kept the plan without them.
+                if snapshot.revision == revision { return try Self.storeAlternatives(db, snapshot.alternatives) }
                 if snapshot.revision <= revision { return false }
             }
             try db.execute(sql: "UPDATE received_plan_workout SET position = NULL")
@@ -293,13 +303,13 @@ extension AppDatabase {
                 sql: """
                     INSERT INTO received_plan (id, phone_installation_id, phone_epoch, revision, body, received_at_ms)
                     VALUES (1, ?, ?, ?, ?, ?)
-                    ON CONFLICT (id) DO UPDATE SET phone_installation_id = excluded.phone_installation_id,
-                        phone_epoch = excluded.phone_epoch, revision = excluded.revision, body = excluded.body,
+                    ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, body = excluded.body,
                         received_at_ms = excluded.received_at_ms
                     """,
                 arguments: [
                     snapshot.phoneInstallationID.uuidString, snapshot.phoneEpoch.uuidString, snapshot.revision, body, nowMs,
                 ])
+            _ = try Self.storeAlternatives(db, snapshot.alternatives)
             return true
         }
     }

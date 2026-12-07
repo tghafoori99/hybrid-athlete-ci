@@ -86,7 +86,6 @@ final class WatchWorkoutModel: ObservableObject {
         self.workoutSession = workoutSession
         figures = SessionFiguresReporter(store: store)
         probe.onStartRequest = { [weak self] request in self?.startRequested(request) }
-        probe.onFinishTakenBack = { [weak self] workoutID in self?.finishCommitted(workoutID) }
         probe.addListener { [weak self] in self?.storeChanged() }
         settings = (try? store.watchSettings()) ?? .defaults
         // A session left by a process that was killed is recovered before any new one starts
@@ -119,6 +118,29 @@ final class WatchWorkoutModel: ObservableObject {
     func finish(_ shown: ShownKey?) { run(session?.beginFinish(shown)) }
     func saveCorrection(_ shown: ShownKey?) { run(session?.beginCorrect(shown)) }
     func removeSet(_ shown: ShownKey?) { run(session?.beginRemove(shown)) }
+
+    // F3-03: changes to today's workout. The plan stays as it is.
+    func openSwap(_ exerciseID: UUID) {
+        session?.openSwap(exerciseID)
+        publish()
+    }
+
+    func closeSwap(_ shown: ShownKey?) {
+        session?.closeSwap(shown)
+        publish()
+    }
+
+    func swap(_ optionID: String, _ shown: ShownKey?) { run(session?.beginSwap(optionID, shown)) }
+    func skipExercise(_ shown: ShownKey?) { run(session?.beginSkip(shown)) }
+    func doLater(_ shown: ShownKey?) { run(session?.beginLater(shown)) }
+    func doNow(_ exerciseID: UUID, from shown: UUID?) { run(session?.beginDoNow(exerciseID, from: shown)) }
+    func undoChange(_ shown: ShownKey?) { run(session?.beginUndoChange(shown)) }
+    func leaveOut(_ plan: TimePlan) { run(session?.beginLeaveOut(plan)) }
+
+    func setTimeLimit(_ minutes: Int64?) {
+        if session?.setTimeLimit(minutes, nowMs: WallClock.nowMs()) == true { click() }
+        publish()
+    }
 
     /// "+30 s": the click on the tap, the write after.
     func extendRest(_ shown: ShownKey?) {
@@ -216,13 +238,22 @@ final class WatchWorkoutModel: ObservableObject {
             if case .startRequested = command.action { fromPhone = true }
             workoutSession?.workoutStarted(workoutID, fromPhone: fromPhone, nowMs: WallClock.nowMs())
         }
-        if case .finished(let workoutID) = outcome { finishCommitted(workoutID) }
+        if case .finished(let workoutID) = outcome {
+            workoutSession?.workoutFinished(workoutID, nowMs: WallClock.nowMs())
+            figures?.workoutFinished(workoutID)
+            reportFigures()
+        }
         if feedback.askForNotificationPermission {
             notificationAskWaiting = true
             askForNotificationsIfFree()
         }
         if case .finish = command.action, session.screen.phase == .summary {
             listDetail = nil
+        }
+        if case .change(_, _, let request, let shownExerciseID) = command.action, case .changed(let change) = outcome {
+            listDetail = nil
+            // To the entry when the exercise on screen is another one now.
+            if request.action == .now || change.currentExerciseID != shownExerciseID { page = .now }
         }
         if case .start = command.action, session.screen.phase == .logging {
             page = .now
@@ -235,13 +266,6 @@ final class WatchWorkoutModel: ObservableObject {
             page = .now
         }
         publish()
-    }
-
-    /// A finish is in the store: the tap's, or one the watch had lost and has again (F3-05).
-    private func finishCommitted(_ workoutID: UUID) {
-        workoutSession?.workoutFinished(workoutID, nowMs: WallClock.nowMs())
-        figures?.workoutFinished(workoutID)
-        reportFigures()
     }
 
     /// The notification question, once Health's question (asked at the same first Start) has

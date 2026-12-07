@@ -21,8 +21,6 @@ struct HybridApp: App {
     var body: some Scene {
         WindowGroup {
             PhoneRootView(model: phone, probe: probe)
-                // F3-05: after a restore nothing but "open again".
-                .modifier(RestoredCover(model: BackupModel.shared))
                 // Decision D1: dark only, one palette with the watch.
                 .preferredColorScheme(.dark)
                 .tint(Theme.suggested)

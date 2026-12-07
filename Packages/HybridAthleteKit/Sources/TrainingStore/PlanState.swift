@@ -129,9 +129,10 @@ extension AppDatabase {
     // MARK: The watch
 
     /// Records the pairing ID of the phone's state just read, whether or not its plan is taken.
-    public func hearPhone(_ pairingID: UUID) throws {
+    public func hearPhone(_ pairingID: UUID, installationID: UUID? = nil) throws {
         try requireWatch()
         try transaction("hearPhone") { db -> Void in
+            if let installationID { try Self.heard(db, phone: installationID) }
             try db.execute(
                 sql: """
                     INSERT INTO heard_phone (id, pairing_id) VALUES (1, ?)

@@ -171,14 +171,6 @@ jobs:
         run: |
           { sw_vers; uname -m; xcodebuild -version; swift --version; xcodebuild -showsdks | grep -E "iOS|watchOS"; } 2>&1 | tee toolchain-macos.txt
 
-      # F3-05: CryptoKit does not exist on Linux, so the backup's real cipher is tested only here. The
-      # grep fails the step if the filter ever matches nothing.
-      - name: swift test (the backup's cipher)
-        run: |
-          set -o pipefail
-          swift test --package-path Packages/HybridAthleteKit --filter BackupCipherTests 2>&1 | tee cipher-test-macos.txt
-          grep -q "testARealStoreGoesIntoAFileAndBack.*passed" cipher-test-macos.txt
-
       - name: Generate the Xcode project
         run: |
           brew install xcodegen

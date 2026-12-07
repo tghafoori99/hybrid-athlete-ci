@@ -37,8 +37,6 @@ final class ProbeModel: ObservableObject {
     private var listeners: [@MainActor () -> Void] = []
     /// F3-07b, the watch: the phone asks to start a workout. Set before the first event arrives.
     var onStartRequest: (@MainActor (StartRequest) -> Void)?
-    /// F3-05, the watch: a finish it had lost is back. Set before the first event arrives.
-    var onFinishTakenBack: (@MainActor (UUID) -> Void)?
 
     private init(role: DeviceRole) {
         snapshot.build = Self.buildLabel()
@@ -122,10 +120,6 @@ final class ProbeModel: ObservableObject {
     private func handle(_ event: LinkEvent) {
         retry?.note(event)
         if case .startRequested(let request) = event { onStartRequest?(request) }
-        if case .operationsTakenBack(let finished) = event {
-            for workoutID in finished { onFinishTakenBack?(workoutID) }
-            retry?.pendingMayHaveChanged()
-        }
         refresh()
     }
 

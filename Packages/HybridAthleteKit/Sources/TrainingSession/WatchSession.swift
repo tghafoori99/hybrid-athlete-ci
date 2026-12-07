@@ -120,6 +120,10 @@ public struct CurrentSet: Equatable, Sendable {
     public internal(set) var repTargetHigh: Int64?
     /// The set an untouched prefill was copied from in this workout ("set 1", "warm-up 1").
     public internal(set) var copiedFrom: String?
+    /// F3-03: one step of the exercise, while last time allows more weight. A hint, never filled in.
+    public internal(set) var maybeStepGrams: Int64?
+    /// F3-03: the exercise this one was swapped in for.
+    public internal(set) var standsInForName: String?
     /// This slot's own Log that did not save. It stays with the slot (also as a draft) until its
     /// retry commits, and is shown only where this entry is shown.
     public internal(set) var failure: String?
@@ -136,6 +140,7 @@ public struct CurrentSet: Equatable, Sendable {
         case (.working, true): return "Extra · \(exerciseName)"
         case (.working, false):
             let base = "Set \(setNumber) of \(setCount)"
+            if setNumber == 1, let standsInForName { return "\(base) · for \(standsInForName)" }
             guard let range = DisplayText.repRange(repTargetLow, repTargetHigh) else { return base }
             return "\(base) · \(range)"
         }
@@ -260,6 +265,10 @@ public struct ExerciseOverview: Equatable, Sendable {
     public internal(set) var progression: String?
     /// F3-02: one step of the crown for this exercise.
     public internal(set) var weightStepGrams = EntryLimits.weightStepGrams
+    /// F3-03: what was changed about it today, and its working sets before a swap took the rest.
+    public internal(set) var change = ExerciseChange.none
+    public internal(set) var originalSetCount: Int64 = 0
+    public internal(set) var restSeconds: Int64 = 0
 }
 
 /// F3-01b: a slot with no set yet, for the exercise screen's planned rows.
@@ -429,6 +438,16 @@ public struct WatchScreen: Equatable, Sendable {
     public var pendingAdd: PendingAddInfo?
     /// The rest whose end brought the set entry to the front (D3), once.
     public var restEndedKey: RestKey?
+    /// F3-03: "Swap or skip" while it is open, the change being saved, the last change while it can
+    /// be undone, and whether the last change was not saved.
+    public internal(set) var swapMenu: SwapMenu?
+    public internal(set) var changeInFlight: WorkoutChangeRequest?
+    public internal(set) var changeUndo: ChangeUndo?
+    public internal(set) var changeFailed = false
+    /// F3-03: the workout's time limit, nil for none.
+    public internal(set) var timeLimitMinutes: Int64?
+    /// F3-03: the rest after a warm-up, from the watch's settings, for the time estimate.
+    public internal(set) var warmupRestSeconds = WatchSettings.defaults.warmupRestSeconds
 
     public init() {}
 
@@ -498,6 +517,8 @@ public struct WatchCommand: Equatable, Sendable {
         case effort(token: UUID, attemptID: UUID, expectedRevision: Int64, values: SetValues)
         /// F3-07b: a start the phone asked for. The store answers it: it starts, or it does not.
         case startRequested(StartRequest)
+        /// F3-03: a swap, skip, move or leaving out, or the undo of one.
+        case change(token: UUID, workoutID: UUID, request: WorkoutChangeRequest, shownExerciseID: UUID?)
     }
 
     enum Origin: Equatable, Sendable {
@@ -522,6 +543,7 @@ public struct WatchCommand: Equatable, Sendable {
         case .start, .correct, .addSet, .effort: return false
         case .startPlanned: return false
         case .startRequested: return false
+        case .change: return false
         }
     }
 
@@ -564,6 +586,9 @@ public struct WatchCommand: Equatable, Sendable {
                 case .started(let started): return .started(started.workoutID)
                 case .refused(let refusal): return .notStarted(refusal)
                 }
+            case .change(let token, let workoutID, let request, let shownExerciseID):
+                return .changed(try store.changeWorkout(
+                    token: token, workoutID: workoutID, request, shownExerciseID: shownExerciseID, nowMs: nowMs))
             }
         } catch {
             return .failed(WatchSession.describe(error))
@@ -579,6 +604,7 @@ public enum WatchOutcome: Equatable, Sendable {
     case restExtended(RestTimer)
     /// F3-07b: the phone's request started nothing.
     case notStarted(StartRefusal)
+    case changed(WorkoutChange)
     case failed(String)
 }
 
@@ -722,6 +748,16 @@ public final class WatchSession {
     private var restEndSwitched: RestKey?
     /// The facts read with the workout: start and finish, corrected sets, the phone's copy.
     private var facts: WatchWorkoutFacts?
+    /// F3-03: last time, per exercise of the workout on screen. Read once for its exercises, not at
+    /// every log.
+    private var lastTimes: [UUID: LastTime] = [:]
+    private var lastTimesReadFor: Set<UUID> = []
+    /// F3-03: the token of the next change. Kept for the same change after a failure.
+    private var changeToken = UUID()
+    private var changeSent: WorkoutChangeRequest?
+    private var changeUndoToken = UUID()
+    /// S9: a Log just committed, and its haptic has not played.
+    private var justLogged = false
 
     /// `plan` is the synthetic plan seeded at Start (the newest stored plan is started).
     /// `alerts` decides the end-of-rest buzz and the notification; without it the in-app haptic
@@ -746,7 +782,9 @@ public final class WatchSession {
     /// the summary it reads the finished workout again, so an edit after finishing shows at once.
     public func reload(nowMs: Int64) {
         screen.restAlertHint = alerts.hint
-        screen.askEffort = (try? store.watchSettings().askEffort) ?? false
+        let settings = try? store.watchSettings()
+        screen.askEffort = settings?.askEffort ?? false
+        screen.warmupRestSeconds = (settings ?? .defaults).warmupRestSeconds
         if screen.phase == .summary {
             guard let workoutID = screen.workoutID else { return }
             do {
@@ -855,6 +893,10 @@ public final class WatchSession {
         screen.finishConfirmKey = nil
         screen.lastWorkout = nil
         screen.lastWorkoutKey = nil
+        screen.swapMenu = nil
+        screen.changeUndo = nil
+        screen.changeFailed = false
+        screen.timeLimitMinutes = nil
         undoArmedUntilMs = nil
         restKeysFor = nil
     }
@@ -928,7 +970,7 @@ public final class WatchSession {
             }
             var overview = ExerciseOverview(
                 performedExerciseID: exercise.performedExerciseID, name: name, position: position + 1,
-                plannedSetCount: summary?.plannedSetCount ?? 0,
+                plannedSetCount: summary?.dueSetCount ?? 0,
                 loggedPlannedSetCount: summary?.loggedPlannedSetCount ?? 0, openSlotCount: open)
             overview.openWorkingSlotCount = openWorking
             overview.loggedWorkingSetCount = loggedWorking
@@ -939,13 +981,18 @@ public final class WatchSession {
             overview.volumeGramReps = summary?.volumeGramReps
             overview.progression = summary?.progression
             overview.weightStepGrams = Self.crownStep(exercise)
+            overview.change = exercise.change
+            overview.restSeconds = exercise.restSeconds
+            overview.originalSetCount = summary?.plannedSetCount ?? 0
             overviews.append(overview)
         }
         screen.loggedSets = rows
         screen.exercises = overviews
         screen.openSlots = openRows
+        readChangeUndo(state)
         if let added = addedSlotID, !openSlots.contains(added) { addedSlotID = nil }
 
+        readLastTimes(state)
         selectExerciseForScreen(overviews)
         var target: CurrentSet?
         if let selected = selectedExerciseID,
@@ -957,7 +1004,9 @@ public final class WatchSession {
             target = Self.entry(
                 exercise, occurrenceID: slot.occurrenceID, kind: slot.kind, isExtra: slot.isExtra,
                 setNumber: Int(slot.number), setCount: sameKind.count,
-                lastLogged: lastConfirmedByExercise[selected]?[slot.kind], token: screen.current?.key.token ?? UUID())
+                lastLogged: lastConfirmedByExercise[selected]?[slot.kind], token: screen.current?.key.token ?? UUID(),
+                lastTime: lastTimes[selected])
+            target?.standsInForName = screen.exerciseName(exercise.change.standsInFor)
         }
         // An extra set or warm-up chosen from Actions takes the entry while its exercise is on
         // screen; the planned slot's entry is kept as its draft.
@@ -971,7 +1020,7 @@ public final class WatchSession {
                     exercise, occurrenceID: pending.slotID, kind: pending.kind, isExtra: true,
                     setNumber: sameKind.count + 1, setCount: planned.count,
                     lastLogged: lastConfirmedByExercise[pending.exerciseID]?[pending.kind],
-                    token: screen.current?.key.token ?? UUID())
+                    token: screen.current?.key.token ?? UUID(), lastTime: lastTimes[pending.exerciseID])
                 added.isPendingAdd = true
                 target = added
             } else {
@@ -1026,6 +1075,7 @@ public final class WatchSession {
                     refreshed.focus = shown.entry.focus
                     shown.entry = refreshed
                     shown.copiedFrom = target.copiedFrom
+                    shown.maybeStepGrams = target.maybeStepGrams
                     shown.key = ShownKey(target: shown.occurrenceID, token: UUID())
                     screen.current = shown
                 }
@@ -1119,6 +1169,32 @@ public final class WatchSession {
         }
     }
 
+    /// F3-03: a read that fails is tried again with the next one; the entry then has no suggestion.
+    private func readLastTimes(_ state: WorkoutState) {
+        let exercises = Set(state.exercises.map { item -> UUID in item.performedExerciseID })
+        guard exercises != lastTimesReadFor, let read = try? store.lastTimes(workoutID: state.workoutID) else { return }
+        lastTimes = read
+        lastTimesReadFor = exercises
+    }
+
+    /// F3-03: the last change while it can be undone, and a menu left open on an exercise that has
+    /// nothing left to swap closes. S9: after a Log there is nothing to undo, so nothing is read
+    /// between its commit and its haptic.
+    private func readChangeUndo(_ state: WorkoutState) {
+        var last: UndoableChange?
+        if state.status == .active, state.mayUndoChange, !justLogged {
+            last = try? store.undoableChange(workoutID: state.workoutID)
+        }
+        screen.timeLimitMinutes = state.timeLimitMinutes
+        if last?.number != screen.changeUndo?.number { changeUndoToken = UUID() }
+        screen.changeUndo = last.map { change -> ChangeUndo in
+            ChangeUndo(change, key: ShownKey(target: state.workoutID, token: changeUndoToken))
+        }
+        if let open = screen.swapMenu, state.status != .active || !screen.exercises.contains(where: { item -> Bool in
+            item.performedExerciseID == open.exerciseID && item.openSlotCount > 0
+        }) { screen.swapMenu = nil }
+    }
+
     private func disarmUndo() {
         screen.undoConfirmKey = nil
         undoArmedUntilMs = nil
@@ -1129,13 +1205,14 @@ public final class WatchSession {
     /// another slot gives the entry a new one, in `apply`.
     static func entry(
         _ exercise: ExerciseState, occurrenceID: UUID, kind: SlotKind, isExtra: Bool, setNumber: Int, setCount: Int,
-        lastLogged: SummarySet?, token: UUID
+        lastLogged: SummarySet?, token: UUID, lastTime: LastTime? = nil
     ) -> CurrentSet {
         var entry = CurrentSet(
             occurrenceID: occurrenceID, performedExerciseID: exercise.performedExerciseID,
             exerciseName: DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName), kind: kind, isExtra: isExtra,
             setNumber: setNumber, setCount: setCount, perDumbbell: exercise.loadConvention == .perDumbbell,
-            entry: prefill(exercise, kind: kind, lastLogged: lastLogged),
+            entry: lastTimePrefill(exercise, kind: kind, number: setNumber, lastLogged: lastLogged, lastTime: lastTime)
+                ?? prefill(exercise, kind: kind, lastLogged: lastLogged),
             key: ShownKey(target: occurrenceID, token: token))
         entry.loadConvention = exercise.loadConvention
         entry.repTargetLow = exercise.repTargetLow
@@ -1143,6 +1220,7 @@ public final class WatchSession {
         entry.copiedFrom = lastLogged.map { set -> String in
             kind == .warmup ? "warm-up \(set.number)" : "set \(set.number)"
         }
+        entry.maybeStepGrams = maybeStep(exercise, kind: kind, lastLogged: lastLogged, lastTime: lastTime)
         return entry
     }
 
@@ -1244,6 +1322,13 @@ public final class WatchSession {
         guard let selected = selectedExerciseID,
               let index = overviews.firstIndex(where: { item -> Bool in item.performedExerciseID == selected })
         else {
+            // F3-03: after a restart, the exercise the last commit left on screen.
+            if let workoutID = screen.workoutID, let last = try? store.currentExerciseID(workoutID: workoutID),
+               overviews.contains(where: { item -> Bool in item.performedExerciseID == last })
+            {
+                selectedExerciseID = last
+                return
+            }
             selectedExerciseID = (overviews.first { item -> Bool in item.openSlotCount > 0 } ?? overviews.first)?
                 .performedExerciseID
             return
@@ -1581,6 +1666,104 @@ public final class WatchSession {
         return launch(WatchCommand(action: .startRequested(request), origin: .main))
     }
 
+    // MARK: F3-03. Swap, skip, do later, do now and their undo
+
+    /// Opens "Swap or skip" for an exercise with sets left. Nothing is written.
+    @discardableResult
+    public func openSwap(_ exerciseID: UUID) -> Bool {
+        guard inFlight == nil, let workoutID = screen.workoutID, screen.canSwapOrSkip(exerciseID),
+              let name = screen.exerciseName(exerciseID)
+        else { return false }
+        do {
+            // Only planned sets can be handed over: with none left there is nothing to swap.
+            let hasPlannedSet = screen.openSlots.contains { slot -> Bool in
+                slot.performedExerciseID == exerciseID && slot.kind == .working && !slot.isExtra
+            }
+            let choices = try hasPlannedSet ? store.swapChoices(workoutID: workoutID, exerciseID: exerciseID) : []
+            screen.changeFailed = false
+            screen.swapMenu = SwapMenu(
+                exerciseID: exerciseID, exerciseName: name, key: ShownKey(target: exerciseID, token: UUID()),
+                emptyText: hasPlannedSet ? SwapMenu.noAlternatives : SwapMenu.noPlannedSet,
+                rows: choices.map { choice -> SwapMenuRow in SwapMenuRow(choice) }, choices: choices)
+            return true
+        } catch {
+            screen.problem = "Could not read the store: \(Self.describe(error))"
+            return false
+        }
+    }
+
+    public func closeSwap(_ shown: ShownKey?) {
+        guard inFlight == nil, shown != nil, shown == screen.swapMenu?.key else { return }
+        screen.swapMenu = nil
+        if screen.changeFailed { screen.sideStatus = .idle }
+        screen.changeFailed = false
+    }
+
+    /// Does the listed exercise instead, for the sets that are left.
+    public func beginSwap(_ optionID: String, _ shown: ShownKey?) -> WatchCommand? {
+        guard let menu = screen.swapMenu, shown == menu.key,
+              let choice = menu.choices.first(where: { item -> Bool in item.option.id == optionID })
+        else { return nil }
+        return beginChange(.swap(exerciseID: menu.exerciseID, option: choice.option))
+    }
+
+    public func beginSkip(_ shown: ShownKey?) -> WatchCommand? {
+        guard let menu = screen.swapMenu, shown == menu.key else { return nil }
+        return beginChange(.skip(exerciseID: menu.exerciseID))
+    }
+
+    public func beginLater(_ shown: ShownKey?) -> WatchCommand? {
+        guard let menu = screen.swapMenu, shown == menu.key else { return nil }
+        return beginChange(.later(exerciseID: menu.exerciseID))
+    }
+
+    /// `shownExerciseID` is the exercise on screen when the button was drawn.
+    public func beginDoNow(_ exerciseID: UUID, from shownExerciseID: UUID?) -> WatchCommand? {
+        guard shownExerciseID == screen.exerciseID, screen.canDoNow(exerciseID) else { return nil }
+        return beginChange(.now(exerciseID: exerciseID))
+    }
+
+    public func beginUndoChange(_ shown: ShownKey?) -> WatchCommand? {
+        guard let undo = screen.changeUndo, shown == undo.key else { return nil }
+        return beginChange(.undo(number: undo.number))
+    }
+
+    /// Accepts the sets the time plan proposed, as it was drawn. A tap drawn before one of them was
+    /// logged or closed does nothing.
+    public func beginLeaveOut(_ plan: TimePlan) -> WatchCommand? {
+        let open = Set(screen.openSlots.map { slot -> UUID in slot.occurrenceID })
+        guard !plan.leaveOut.isEmpty, Set(plan.leaveOut).isSubset(of: open) else { return nil }
+        return beginChange(.leaveOut(slots: plan.leaveOut))
+    }
+
+    /// 30, 45 or 60 minutes from the start of the workout, or none. Leaves every set as it is.
+    @discardableResult
+    public func setTimeLimit(_ minutes: Int64?, nowMs: Int64) -> Bool {
+        guard inFlight == nil, screen.phase == .logging, let workoutID = screen.workoutID else { return false }
+        do {
+            try store.setTimeLimit(workoutID: workoutID, minutes: minutes)
+            screen.changeFailed = false
+        } catch {
+            screen.changeFailed = true
+            return false
+        }
+        reload(nowMs: nowMs)
+        return true
+    }
+
+    private func beginChange(_ request: WorkoutChangeRequest) -> WatchCommand? {
+        guard inFlight == nil, screen.phase == .logging, let workoutID = screen.workoutID else { return nil }
+        // The same change after a failure keeps its token; another one is another command.
+        if changeSent != request { changeToken = UUID() }
+        changeSent = request
+        screen.changeInFlight = request
+        screen.changeFailed = false
+        return launch(WatchCommand(
+            action: .change(
+                token: changeToken, workoutID: workoutID, request: request, shownExerciseID: screen.exerciseID),
+            origin: .side))
+    }
+
     private func launch(_ command: WatchCommand) -> WatchCommand {
         inFlight = command
         screen.isBusy = true
@@ -1616,6 +1799,7 @@ public final class WatchSession {
         guard let inFlight, inFlight == command else { return .nothing }
         self.inFlight = nil
         screen.isBusy = false
+        screen.changeInFlight = nil
 
         if case .startRequested = command.action {
             // F3-07b: the phone says when nothing started; here the screen stays as it was.
@@ -1630,6 +1814,7 @@ public final class WatchSession {
         if case .failed(let message) = outcome {
             switch command.action {
             case .log, .addAndLog: screen.current?.failure = message
+            case .change: screen.changeFailed = true
             default: break
             }
             switch command.origin {
@@ -1658,9 +1843,11 @@ public final class WatchSession {
             screen.effortAnswer = nil
             effortTarget = nil
             advanceAfterLog = true
+            justLogged = true
             reload(nowMs: nowMs)
             markSaved(record.attemptID)
             askEffortIfLast(record.attemptID, nowMs: nowMs)
+            justLogged = false
         case (.correct, .recorded(let record)):
             screen.editor = nil
             undoTarget = nil
@@ -1687,6 +1874,20 @@ public final class WatchSession {
             addedSlotID = added.occurrenceID
             if screen.exercises.contains(where: { item -> Bool in item.performedExerciseID == added.performedExerciseID }) {
                 selectedExerciseID = added.performedExerciseID
+            }
+            reload(nowMs: nowMs)
+        case (.change(_, _, let request, _), .changed(let change)):
+            changeToken = UUID()
+            changeSent = nil
+            screen.swapMenu = nil
+            screen.sideStatus = .idle
+            // A change that leaves the exercise on screen leaves its rest, its effort question and
+            // an extra set chosen for it too.
+            let next = change.currentExerciseID ?? selectedExerciseID
+            if next != selectedExerciseID || request.exerciseID == selectedExerciseID {
+                pendingAdd = nil
+                screen.showsRest = false
+                selectedExerciseID = next
             }
             reload(nowMs: nowMs)
         case (.extendRest, .restExtended):
