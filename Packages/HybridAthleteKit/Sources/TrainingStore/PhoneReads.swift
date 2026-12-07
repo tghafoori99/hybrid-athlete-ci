@@ -35,6 +35,8 @@ public struct PhoneExerciseRead: Equatable, Sendable {
     public let implementCount: Int64
     /// In slot order (ordinal).
     public let slots: [PhoneSlot]
+    /// F4-04: when the last of its live working sets was confirmed. Nil without one.
+    public internal(set) var lastWorkingSetAtMs: Int64?
 }
 
 /// One workout as the phone holds it.
@@ -241,9 +243,16 @@ extension AppDatabase {
             let exerciseKey: String = row["exercise_key"]
             let equipmentKey: String = row["equipment_key"]
             let implementCount: Int64 = row["implement_count"]
+            let lastWorkingSetAtMs = try Int64.fetchOne(
+                db, sql: """
+                    SELECT MAX(a.confirmed_at_ms) FROM set_attempt a JOIN set_occurrence o ON o.id = a.occurrence_id
+                    WHERE o.performed_exercise_id = ? AND o.kind = 'working' AND a.status = 'live'
+                    """,
+                arguments: [exerciseID.uuidString])
             exercises.append(PhoneExerciseRead(
                 performedExerciseID: exerciseID, exerciseKey: exerciseKey, equipmentKey: equipmentKey,
-                loadConvention: convention, implementCount: implementCount, slots: slots))
+                loadConvention: convention, implementCount: implementCount, slots: slots,
+                lastWorkingSetAtMs: lastWorkingSetAtMs))
         }
         return exercises
     }

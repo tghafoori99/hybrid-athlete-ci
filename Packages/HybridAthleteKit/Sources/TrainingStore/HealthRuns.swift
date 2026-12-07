@@ -300,39 +300,42 @@ extension AppDatabase {
 
     /// The run screens' read. Read-only and one read transaction.
     public func healthRunsRead() throws -> HealthRunsRead {
-        try dbQueue.read { db -> HealthRunsRead in
-            let runs = try Row.fetchAll(
-                db, sql: """
-                    SELECT health_uuid, source_name, source_bundle, device, started_at_ms, ended_at_ms, duration_ms,
-                           distance_m, average_heart_rate_bpm, active_energy_kcal, is_indoor
-                    FROM health_run ORDER BY started_at_ms DESC, health_uuid
-                    """
-            ).map { row -> HealthRun in
-                let sourceName: String = row["source_name"]
-                let sourceBundle: String = row["source_bundle"]
-                let device: String? = row["device"]
-                let startedAtMs: Int64 = row["started_at_ms"]
-                let endedAtMs: Int64 = row["ended_at_ms"]
-                let durationMs: Int64? = row["duration_ms"]
-                let distanceMeters: Int64? = row["distance_m"]
-                let averageHeartRateBpm: Int64? = row["average_heart_rate_bpm"]
-                let activeEnergyKcal: Int64? = row["active_energy_kcal"]
-                let isIndoor: Bool? = row["is_indoor"]
-                return HealthRun(
-                    healthUUID: try uuid(row, "health_uuid"), sourceName: sourceName, sourceBundle: sourceBundle,
-                    device: device, startedAtMs: startedAtMs, endedAtMs: endedAtMs, durationMs: durationMs,
-                    distanceMeters: distanceMeters, averageHeartRateBpm: averageHeartRateBpm,
-                    activeEnergyKcal: activeEnergyKcal, isIndoor: isIndoor)
-            }
-            var decisions: [RunPair: RunPairDecision] = [:]
-            for row in try Row.fetchAll(db, sql: "SELECT first_uuid, second_uuid, decision FROM health_run_decision") {
-                let text: String = row["decision"]
-                guard let decision = RunPairDecision(rawValue: text) else {
-                    throw StoreError.corruptRecord("health_run_decision.decision")
-                }
-                decisions[RunPair(try uuid(row, "first_uuid"), try uuid(row, "second_uuid"))] = decision
-            }
-            return HealthRunsRead(runs: runs, decisions: decisions, status: try Self.healthRunImportStatus(db))
+        try dbQueue.read { db -> HealthRunsRead in try Self.healthRunsRead(db) }
+    }
+
+    /// The same inside a transaction (F4-04).
+    static func healthRunsRead(_ db: Database) throws -> HealthRunsRead {
+        let runs = try Row.fetchAll(
+            db, sql: """
+                SELECT health_uuid, source_name, source_bundle, device, started_at_ms, ended_at_ms, duration_ms,
+                       distance_m, average_heart_rate_bpm, active_energy_kcal, is_indoor
+                FROM health_run ORDER BY started_at_ms DESC, health_uuid
+                """
+        ).map { row -> HealthRun in
+            let sourceName: String = row["source_name"]
+            let sourceBundle: String = row["source_bundle"]
+            let device: String? = row["device"]
+            let startedAtMs: Int64 = row["started_at_ms"]
+            let endedAtMs: Int64 = row["ended_at_ms"]
+            let durationMs: Int64? = row["duration_ms"]
+            let distanceMeters: Int64? = row["distance_m"]
+            let averageHeartRateBpm: Int64? = row["average_heart_rate_bpm"]
+            let activeEnergyKcal: Int64? = row["active_energy_kcal"]
+            let isIndoor: Bool? = row["is_indoor"]
+            return HealthRun(
+                healthUUID: try uuid(row, "health_uuid"), sourceName: sourceName, sourceBundle: sourceBundle,
+                device: device, startedAtMs: startedAtMs, endedAtMs: endedAtMs, durationMs: durationMs,
+                distanceMeters: distanceMeters, averageHeartRateBpm: averageHeartRateBpm,
+                activeEnergyKcal: activeEnergyKcal, isIndoor: isIndoor)
         }
+        var decisions: [RunPair: RunPairDecision] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT first_uuid, second_uuid, decision FROM health_run_decision") {
+            let text: String = row["decision"]
+            guard let decision = RunPairDecision(rawValue: text) else {
+                throw StoreError.corruptRecord("health_run_decision.decision")
+            }
+            decisions[RunPair(try uuid(row, "first_uuid"), try uuid(row, "second_uuid"))] = decision
+        }
+        return HealthRunsRead(runs: runs, decisions: decisions, status: try Self.healthRunImportStatus(db))
     }
 }

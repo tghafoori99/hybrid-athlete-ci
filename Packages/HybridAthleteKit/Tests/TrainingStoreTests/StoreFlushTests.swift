@@ -241,6 +241,33 @@ final class StoreFlushTests: XCTestCase {
         XCTAssertEqual(phone.flushStatus.failures, 0)
     }
 
+    func testEachEffortForAWorkoutAndARunIsFlushed() throws {
+        // F4-04's writes use the same transaction.
+        let calls = SyncCalls()
+        let phone = try AppDatabase(
+            path: path, role: .phone, nowMs: 1,
+            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        let watch = try AppDatabase(path: path + "-watch", role: .watch, nowMs: 1)
+        let workout = try WatchWorkout.start(watch)
+        _ = try watch.finishWorkout(token: UUID(), workoutID: workout.workoutID, nowMs: 2_000)
+        try syncOperations(watch, phone)
+        let run = UUID()
+        try phone.commitHealthRuns(
+            HealthRunPage(
+                added: [HealthRunSample(
+                    healthUUID: run, activity: .running, sourceName: "Source", sourceBundle: "com.example.runner",
+                    device: nil, startedAtMs: 1_000, endedAtMs: 1_801_000, durationSeconds: 1_800, distanceMeters: 5_000,
+                    averageHeartRate: nil, activeEnergyKilocalories: nil, isIndoor: nil)],
+                deleted: [], anchor: Data([1])),
+            nowMs: 2_000_000)
+        _ = calls.take()
+        try phone.rateWorkout(workout.workoutID, effort: 7, nowMs: 2_000_001)
+        XCTAssertEqual(calls.take().count, 1)
+        try phone.rateRun(run, recordings: [run], effort: 7, nowMs: 2_000_002)
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertEqual(phone.flushStatus.failures, 0)
+    }
+
     func testTheSystemCallReportsAFailure() {
         let result = WALFlusher.systemSync(-1)
         let error = errno

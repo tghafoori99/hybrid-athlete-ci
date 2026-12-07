@@ -178,6 +178,11 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v9-bjj-sessions") { db in
             try AppDatabase.createBJJSchema(db)
         }
+        // F4-04. Additive and independent of v6 to v9: the effort of workouts and runs, on the phone (see
+        // `createSessionEffortSchema`); no row of an earlier migration changes.
+        migrator.registerMigration("v10-session-effort") { db in
+            try AppDatabase.createSessionEffortSchema(db)
+        }
         return migrator
     }
 

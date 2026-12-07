@@ -8,13 +8,16 @@ public struct SessionLoad: Equatable, Sendable {
     /// The method and its version. A changed calculation gets a new one.
     public static let method = "load.session_rpe.v1"
 
+    /// The minutes a load is worked out for: at most a day.
+    public static let minuteRange: ClosedRange<Int64> = 1...1_440
+
     /// Arbitrary units.
     public let value: Int64
     public let method: String
 
     /// Nil without effort (J2), and for minutes or an effort no session can have.
     public static func make(minutes: Int64, effort: Int64?) -> SessionLoad? {
-        guard let effort, (1...10).contains(effort), (1...1_440).contains(minutes) else { return nil }
+        guard let effort, (1...10).contains(effort), minuteRange.contains(minutes) else { return nil }
         return SessionLoad(value: effort * minutes, method: method)
     }
 }

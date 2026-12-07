@@ -52,6 +52,9 @@ struct WorkoutDetailView: View {
                 .listRowBackground(Color.clear)
             }
             .listRowSeparator(.hidden)
+            if detail.isFinished {
+                EffortSection(model: EffortModel.shared, subject: .workout(workoutID))
+            }
             ForEach(detail.exercises, id: \.performedExerciseID) { block in
                 Section {
                     ForEach(Array(block.rows.enumerated()), id: \.offset) { _, row in
