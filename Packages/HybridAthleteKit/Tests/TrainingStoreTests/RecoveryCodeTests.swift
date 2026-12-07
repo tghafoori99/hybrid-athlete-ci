@@ -8,7 +8,7 @@ final class RecoveryCodeTests: XCTestCase {
 
     func testACodeIsSevenGroupsOfFourAndReadsBackHoweverItIsTyped() throws {
         let code = try RecoveryCode.make(with: cipher)
-        let groups = code.text.split(separator: "-").map { group -> Int in group.count }
+        let groups = code.text.components(separatedBy: "-").map { group -> Int in group.count }
         XCTAssertEqual(groups, [4, 4, 4, 4, 4, 4, 4])
         XCTAssertEqual(RecoveryCode(code.text), code)
         XCTAssertEqual(RecoveryCode(code.text.lowercased()), code)

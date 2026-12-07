@@ -186,7 +186,7 @@ final class ReplacementLinkTests: XCTestCase {
         let first = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: try LinkWire.encode(.phoneHoldings(holdings))) as? [String: Any])
         let watch = try dir.open("watch", .watch)
-        for other in [LinkMessage.phoneSupport(PhoneSupport(senderInstallationID: UUID())), .ping(try watch.createPing())] {
+        for other in [LinkMessage.phoneSupport(PhoneSupport(senderInstallationID: UUID())), .ping(try watch.createPing(nowMs: 1))] {
             var both = try XCTUnwrap(
                 try JSONSerialization.jsonObject(with: try LinkWire.encode(other)) as? [String: Any])
             both["phoneHoldings"] = first["phoneHoldings"]
