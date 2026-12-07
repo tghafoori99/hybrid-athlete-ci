@@ -70,8 +70,6 @@ public enum OperationKind: String, Codable, Sendable, CaseIterable {
     case addSet
     /// F3-07b: a finished workout's duration, average heart rate and active energy.
     case sessionFigures
-    /// F3-03: a swap, skip, move or leaving out in a running workout, or the undo of one.
-    case changeWorkout
 }
 
 /// One durable change made by the writer, as it travels to the phone.
@@ -513,10 +511,10 @@ public enum LinkWire {
         case .ping, .receipt:
             return true
         case .operation(let operation):
-            return operation.kind != .addSet && operation.kind != .sessionFigures && operation.kind != .changeWorkout
+            return operation.kind != .addSet && operation.kind != .sessionFigures
         case .operationReceipt(let receipt):
             return receipt.operation.kind != .addSet && receipt.reason != .missingSlot
-                && receipt.operation.kind != .sessionFigures && receipt.operation.kind != .changeWorkout
+                && receipt.operation.kind != .sessionFigures
         case .startRequest, .healthAccess, .phoneSupport:
             return false
         }

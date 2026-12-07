@@ -296,8 +296,6 @@ extension AppDatabase {
             return try decideAddSet(db, operation, body)
         case .sessionFigures:
             return try decideSessionFigures(db, operation)
-        case .changeWorkout:
-            return try decideChange(db, operation)
         }
     }
 
@@ -343,8 +341,6 @@ extension AppDatabase {
             entity = "void"
         case .startWorkout, .correctSet, .finishWorkout, .sessionFigures:
             return
-        case .changeWorkout:
-            return try recordRefusedSwap(db, operation)
         }
         guard try checkWriter(db, operation) == nil else { return }
         try db.execute(
@@ -482,8 +478,7 @@ extension AppDatabase {
         let exerciseInWorkout = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM performed_exercise WHERE id = ? AND workout_id = ?)",
             arguments: [body.performedExerciseID.uuidString, operation.workoutID.uuidString]) ?? false
-        // F3-03: a swap still on its way may bring the exercise.
-        guard exerciseInWorkout else { return try awaitExercise(db, operation, body.performedExerciseID) ?? .invalid }
+        guard exerciseInWorkout else { return .invalid }
         if try exists(db, "set_occurrence", body.occurrenceID) { return .idReusedWithDifferentContent }
         let ordinalTaken = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM set_occurrence WHERE performed_exercise_id = ? AND ordinal = ?)",
@@ -499,7 +494,6 @@ extension AppDatabase {
     /// nothing that could still add the slot is deferred or missing, it is `invalid`.
     static func awaitAddedSlot(_ db: Database, _ operation: WorkoutOperation, _ occurrenceID: UUID) throws -> ReceiptReason {
         if try deferredAddSet(db, operation, adding: occurrenceID) { return .missingSlot }
-        if try deferredSwap(db, operation, adding: occurrenceID) { return .missingSlot }
         if try parentWasRefused(db, operation, "occurrence", occurrenceID) { return .parentRefused }
         return try earlierOperationsArrived(db, operation) ? .invalid : .missingSlot
     }
@@ -624,8 +618,6 @@ extension AppDatabase {
             try WorkoutRecords.applyAddSet(db, operation, body)
         case .sessionFigures:
             try applySessionFigures(db, operation)
-        case .changeWorkout:
-            try applyChange(db, operation)
         }
     }
 

@@ -300,11 +300,6 @@ public struct ExerciseSummary: Equatable, Sendable {
     public let progression: String
     /// F3-02: the name in the plan version the workout was started from, if it has one.
     public internal(set) var exerciseName: String?
-    /// F3-03: what was changed about this exercise in this workout.
-    public internal(set) var change = ExerciseChange.none
-    /// F3-03: the working sets that were its to do. The sets a swap handed over are the other
-    /// exercise's, so they are not missing here.
-    public var dueSetCount: Int64 { change.swappedFor == nil ? plannedSetCount : loggedPlannedSetCount }
 }
 
 public struct WorkoutSummary: Equatable, Sendable {
@@ -889,11 +884,7 @@ extension AppDatabase {
 
     /// Operations not yet acknowledged or blocked, in sequence order. Empty on the phone.
     public func pendingOperations() throws -> [OutboxEntry] {
-        // F3-03: without those the phone has not said it takes.
-        let entries = try outbox(.pending)
-        guard !entries.isEmpty else { return [] }
-        let withheld = try withheldOperationIDs()
-        return entries.filter { entry -> Bool in !withheld.contains(entry.operation.operationID) }
+        try outbox(.pending)
     }
 
     /// Operations the phone refused. They stay listed so the person can see them.
@@ -944,12 +935,9 @@ extension AppDatabase {
         let exerciseRows = try Row.fetchAll(
             db, sql: """
                 SELECT e.id, e.exercise_key, e.load_convention, e.implement_count,
-                       p.working_sets, COALESCE(p.rep_target_high, (SELECT s.rep_target_high FROM swapped_exercise s
-                                                                    WHERE s.performed_exercise_id = e.id)) AS rep_target_high,
-                       COALESCE((SELECT d.name FROM planned_exercise_detail d
-                                 WHERE d.planned_exercise_id = e.planned_exercise_id),
-                                (SELECT s.name FROM swapped_exercise s
-                                 WHERE s.performed_exercise_id = e.id)) AS exercise_name,
+                       p.working_sets, p.rep_target_high,
+                       (SELECT d.name FROM planned_exercise_detail d
+                        WHERE d.planned_exercise_id = e.planned_exercise_id) AS exercise_name,
                        (SELECT COUNT(*) FROM set_occurrence s
                         WHERE s.performed_exercise_id = e.id AND s.kind = 'working'
                           AND NOT EXISTS (SELECT 1 FROM set_occurrence_added x WHERE x.occurrence_id = s.id)
@@ -1026,15 +1014,6 @@ extension AppDatabase {
                 workoutVolume = nil
             }
             if !isComplete { workoutComplete = false }
-        }
-        if let layout = try workoutLayout(db, workoutID: workoutID) {
-            exercises = layout.arrange(exercises.map { item -> (id: UUID, item: ExerciseSummary) in
-                (id: item.performedExerciseID, item: item)
-            })
-            for index in exercises.indices {
-                exercises[index].change = layout.change(exercises[index].performedExerciseID)
-            }
-            workoutComplete = exercises.allSatisfy { item -> Bool in item.loggedPlannedSetCount == item.dueSetCount }
         }
         return WorkoutSummary(
             workoutID: workoutID, status: status, dataRevision: dataRevision, exercises: exercises,

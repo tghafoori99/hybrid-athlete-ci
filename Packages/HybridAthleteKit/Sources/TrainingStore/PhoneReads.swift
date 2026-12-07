@@ -86,6 +86,11 @@ public struct PhonePlannedSession: Equatable, Sendable {
     public let programmeVersion: Int64
     /// In plan order.
     public let exercises: [PhonePlannedExercise]
+    /// F5-01: the library workout this is the current version of. Nil for a plan that came from the watch.
+    public internal(set) var libraryWorkoutID: UUID?
+
+    /// F5-01: the workout, whichever version of it: an edit does not change this ID.
+    public var workoutID: UUID { libraryWorkoutID ?? plannedSessionID }
 }
 
 /// Everything the phone's screens show, read in one transaction.
@@ -205,9 +210,6 @@ extension AppDatabase {
                 """,
             arguments: [workoutID.uuidString])
         let changed = try valuesChanged(db, workoutID: workoutID)
-        // F3-03: in today's order, without the slots that were not to be done.
-        let layout = try workoutLayout(db, workoutID: workoutID)
-        let closed = layout?.closedSlots ?? []
         var exercises: [PhoneExerciseRead] = []
         for row in rows {
             let exerciseID = try uuid(row, "id")
@@ -251,7 +253,7 @@ extension AppDatabase {
                     occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added, live: live,
                     followsRemovedSet: live != nil && priorText != nil,
                     valuesCorrected: live.map { set -> Bool in changed.contains(set.attemptID) } ?? false)
-            }.filter { slot -> Bool in !closed.contains(slot.occurrenceID) }
+            }
             let exerciseKey: String = row["exercise_key"]
             let equipmentKey: String = row["equipment_key"]
             let implementCount: Int64 = row["implement_count"]
@@ -266,10 +268,7 @@ extension AppDatabase {
                 loadConvention: convention, implementCount: implementCount, slots: slots,
                 lastWorkingSetAtMs: lastWorkingSetAtMs))
         }
-        guard let layout else { return exercises }
-        return layout.arrange(exercises.map { item -> (id: UUID, item: PhoneExerciseRead) in
-            (id: item.performedExerciseID, item: item)
-        })
+        return exercises
     }
 
     static func phonePlans(_ db: Database) throws -> [PhonePlannedSession] {

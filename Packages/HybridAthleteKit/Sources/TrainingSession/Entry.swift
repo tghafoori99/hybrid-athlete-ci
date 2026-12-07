@@ -18,8 +18,6 @@ public enum EntrySource: String, Sendable, CaseIterable {
     case adjusted
     /// The values of a set already logged, opened for correction.
     case loggedValues
-    /// F3-03: from the last finished workout with the same exercise, equipment and load convention.
-    case lastTime
 }
 
 /// What the crown may set. Weight moves in 0.5 kg steps from one step up to the store's limit;
@@ -119,7 +117,7 @@ public struct SetEntry: Equatable, Sendable {
 
     /// True while the values are a prefill the person has not changed. The screen marks them as
     /// a suggestion; they are never a logged set.
-    public var isSuggestion: Bool { source == .planSuggestion || source == .lastLoggedSet || source == .lastTime }
+    public var isSuggestion: Bool { source == .planSuggestion || source == .lastLoggedSet }
 
     public var values: SetValues { SetValues(weightGrams: weightGrams, reps: reps, rir: nil) }
 
@@ -216,7 +214,6 @@ public struct SetEntry: Equatable, Sendable {
         if field == .weight && weightMissing { return .missing }
         switch origin {
         case .planSuggestion, .lastLoggedSet: return isChanged(field) ? .yours : .suggested
-        case .lastTime: return isChanged(field) ? .yours : .suggested
         case .adjusted, .loggedValues: return .yours
         }
     }

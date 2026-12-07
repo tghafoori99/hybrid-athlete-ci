@@ -278,16 +278,6 @@ private struct WorkoutPager: View {
         .navigationDestination(isPresented: finishShown) {
             FinishScreen(model: model)
         }
-        // From Actions. From an exercise in the list, that screen pushes it (`ExerciseScreen`).
-        .navigationDestination(isPresented: swapShown) {
-            SwapScreen(model: model)
-        }
-    }
-
-    private var swapShown: Binding<Bool> {
-        Binding(
-            get: { model.screen.swapMenu != nil && model.listDetail == nil },
-            set: { shown in if !shown { model.closeSwap(model.screen.swapMenu?.key) } })
     }
 
     /// Back retires the Finish screen's key, as Keep going does.
@@ -1020,7 +1010,6 @@ private struct ActionsPage: View {
 
     var body: some View {
         let screen = model.screen
-        ScrollView {
         VStack(spacing: Theme.gap) {
             // Heart rate and energy from the running workout session (F3-07a): no reading, no number.
             let status = model.sessionStatus
@@ -1048,61 +1037,21 @@ private struct ActionsPage: View {
                 cell(kind: .warmup, title: "+ Warm-up", spoken: screen.addWarmupAccessibilityLabel,
                      glyph: "dumbbell", key: screen.addWarmupKey)
             }
-            HStack(spacing: Theme.gap) {
-                // F3-03: for the exercise on screen.
-                let current = screen.exerciseID
-                Button {
-                    if let current { model.openSwap(current) }
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text("Swap or skip")
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Theme.cellHeight)
-                }
-                .buttonStyle(CellButtonStyle(fill: Theme.raised, label: Theme.yours))
-                .disabled(!screen.canSwapOrSkip(current))
-                .accessibilityLabel("Swap or skip \(screen.exerciseOnScreenName ?? "")")
-                let finishKey = screen.finishKey
-                Button {
-                    model.openFinish(finishKey)
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "flag.checkered")
-                        Text("Finish").font(.system(size: 13, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Theme.cellHeight)
-                }
-                .buttonStyle(CellButtonStyle(fill: Theme.yours, label: Theme.onFill))
-                .disabled(screen.isBusy || screen.finishKey == nil)
-            }
-            if screen.changeFailed {
-                ChangeFailedLine()
-            }
-            if let undo = screen.changeUndo {
-                Button { model.undoChange(undo.key) } label: {
-                    Label(undo.label, systemImage: "arrow.uturn.backward")
-                        .font(Theme.row)
-                        .frame(maxWidth: .infinity, minHeight: Theme.minTarget)
-                }
-                .buttonStyle(CellButtonStyle(fill: Theme.raised, label: Theme.yours))
-                .disabled(screen.isBusy)
-            }
-            NavigationLink {
-                TimeLimitScreen(model: model)
+            let finishKey = screen.finishKey
+            Button {
+                model.openFinish(finishKey)
             } label: {
-                Label(screen.timeLimitMinutes.map { "\($0) min" } ?? "Time limit", systemImage: "timer")
-                    .font(Theme.row)
-                    .frame(maxWidth: .infinity, minHeight: Theme.minTarget)
+                VStack(spacing: 2) {
+                    Image(systemName: "flag.checkered")
+                    Text("Finish").font(.system(size: 13, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: Theme.cellHeight)
             }
-            .buttonStyle(CellButtonStyle(fill: Theme.raised, label: Theme.yours))
-            .accessibilityLabel(screen.timeLimitMinutes.map { "Time limit, \($0) minutes" } ?? "Time limit, none")
+            .buttonStyle(CellButtonStyle(fill: Theme.yours, label: Theme.onFill))
+            .disabled(screen.isBusy || screen.finishKey == nil)
         }
         .padding(.horizontal, Theme.sideMargin)
-        }
+        .frame(maxHeight: .infinity, alignment: .top)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -1224,12 +1173,6 @@ private struct ExerciseRowView: View {
             case .open:
                 Image(systemName: "circle")
                     .foregroundStyle(Theme.quiet)
-            case .swapped:
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .foregroundStyle(Theme.quiet)
-            case .skipped:
-                Image(systemName: "nosign")
-                    .foregroundStyle(Theme.quiet)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.name)
@@ -1273,8 +1216,9 @@ private struct ExerciseScreen: View {
                     Label("Add set", systemImage: "plus")
                 }
                 .disabled(!screen.canAddToExercise)
-            } else if screen.phase != .logging {
-                // On the summary: shows this exercise to add or log a forgotten set. Nothing is written.
+            } else {
+                // Shows this exercise on the Now page; its sets and the other exercise's stay as
+                // they are. Nothing is written.
                 let shown = screen.exerciseID
                 Button {
                     if model.selectExercise(exerciseID, from: shown) {
@@ -1289,196 +1233,9 @@ private struct ExerciseScreen: View {
                 .buttonStyle(FillButtonStyle(fill: Theme.yours, label: Theme.onFill))
                 .disabled(screen.isBusy)
                 .listRowBackground(Color.clear)
-            } else if screen.canDoNow(exerciseID) || screen.isBusy {
-                // F3-03: saved, so that a restart comes back to it. The model leaves this screen
-                // once it is.
-                let shown = screen.exerciseID
-                Button {
-                    model.doNow(exerciseID, from: shown)
-                } label: {
-                    Text("Do now")
-                        .font(Theme.row)
-                        .frame(maxWidth: .infinity, minHeight: Theme.minTarget)
-                }
-                .buttonStyle(FillButtonStyle(fill: Theme.yours, label: Theme.onFill))
-                .disabled(screen.isBusy)
-                .listRowBackground(Color.clear)
-            }
-            if screen.changeFailed, screen.swapMenu == nil {
-                ChangeFailedLine()
-                    .listRowBackground(Color.clear)
-            }
-            if screen.canSwapOrSkip(exerciseID) {
-                Button {
-                    model.openSwap(exerciseID)
-                } label: {
-                    Label("Swap or skip", systemImage: "arrow.triangle.2.circlepath")
-                }
             }
         }
         .navigationTitle(name)
-        .navigationDestination(isPresented: swapShown) {
-            SwapScreen(model: model)
-        }
-    }
-
-    private var swapShown: Binding<Bool> {
-        Binding(
-            get: { model.screen.swapMenu?.exerciseID == exerciseID && model.listDetail == exerciseID },
-            set: { shown in if !shown { model.closeSwap(model.screen.swapMenu?.key) } })
-    }
-}
-
-// MARK: W7. Swap or skip
-
-private struct ChangeFailedLine: View {
-    var body: some View {
-        Label(WatchScreen.changeNotSaved, systemImage: "exclamationmark.triangle")
-            .font(Theme.label)
-            .foregroundStyle(Theme.failed)
-    }
-}
-
-/// Another exercise for the sets that are left, later, or not today. A row acts at once.
-private struct SwapScreen: View {
-    @ObservedObject var model: WatchWorkoutModel
-    /// The menu as it was opened, for the moment in which this screen goes away.
-    @State private var opened: SwapMenu?
-
-    var body: some View {
-        let screen = model.screen
-        List {
-            if screen.changeFailed {
-                ChangeFailedLine()
-                    .listRowBackground(Color.clear)
-            }
-            if let menu = screen.swapMenu ?? opened {
-                Section {
-                    if menu.rows.isEmpty {
-                        Text(SwapMenu.emptyText)
-                            .font(Theme.label)
-                            .foregroundStyle(Theme.quiet)
-                            .listRowBackground(Color.clear)
-                    }
-                    ForEach(menu.rows) { row in
-                        ChoiceRow(
-                            title: row.name, detail: row.detail, spoken: row.spoken, isSaving: screen.savingSwapID == row.id
-                        ) { model.swap(row.id, menu.key) }
-                    }
-                } header: {
-                    Text(menu.caption)
-                }
-                Section {
-                    ChoiceRow(
-                        title: "Do later", detail: "Moves it to the end of today",
-                        spoken: "Do later, moves it to the end of today", isSaving: screen.changeInFlight?.action == .later
-                    ) { model.doLater(menu.key) }
-                    ChoiceRow(
-                        title: "Skip today", detail: "Recorded as not done", spoken: "Skip today, recorded as not done",
-                        isSaving: screen.changeInFlight?.action == .skip
-                    ) { model.skipExercise(menu.key) }
-                } header: {
-                    Text("OR")
-                }
-            }
-        }
-        .disabled(screen.isBusy)
-        .navigationTitle("Swap or skip")
-        .navigationBarBackButtonHidden(screen.isBusy)
-        .onAppear { if opened == nil { opened = screen.swapMenu } }
-    }
-}
-
-private struct ChoiceRow: View {
-    let title: String
-    let detail: String
-    let spoken: String
-    let isSaving: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(Theme.row)
-                    .lineLimit(2)
-                HStack(spacing: 4) {
-                    if isSaving {
-                        ProgressView()
-                            .frame(width: 14, height: 14)
-                            .scaleEffect(0.6)
-                    }
-                    Text(isSaving ? "Saving…" : detail)
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.quiet)
-                }
-            }
-            .frame(minHeight: Theme.minTarget)
-        }
-        .accessibilityLabel(isSaving ? "\(title), saving" : spoken)
-    }
-}
-
-/// F3-03: how long today may take, an estimate of what is left, and what to leave out to fit.
-private struct TimeLimitScreen: View {
-    @ObservedObject var model: WatchWorkoutModel
-
-    var body: some View {
-        let screen = model.screen
-        List {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                if let plan = screen.timePlan(nowMs: milliseconds(context.date)) {
-                    VStack(alignment: .leading, spacing: Theme.gap) {
-                        Label(plan.neededText, systemImage: "hourglass")
-                            .font(Theme.row)
-                        if plan.fits == true {
-                            Label("Fits", systemImage: "checkmark.circle")
-                                .font(Theme.label)
-                                .foregroundStyle(Theme.saved)
-                        } else if plan.fits == false {
-                            Label("Too long", systemImage: "exclamationmark.triangle")
-                                .font(Theme.label)
-                                .foregroundStyle(Theme.caution)
-                        }
-                        if !plan.leaveOut.isEmpty {
-                            Text(plan.leaveOutNames.joined(separator: " · "))
-                                .font(Theme.label)
-                                .foregroundStyle(Theme.quiet)
-                            Button { model.leaveOut(plan) } label: {
-                                Text(plan.acceptLabel)
-                                    .font(Theme.row)
-                                    .frame(maxWidth: .infinity, minHeight: Theme.minTarget)
-                            }
-                            .buttonStyle(FillButtonStyle(fill: Theme.yours, label: Theme.onFill))
-                            .disabled(screen.isBusy)
-                        }
-                    }
-                }
-            }
-            .listRowBackground(Color.clear)
-            if screen.changeFailed {
-                ChangeFailedLine()
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(TimePlan.choices, id: \.self) { minutes in
-                choice("\(minutes) min", minutes: minutes)
-            }
-            choice("None", minutes: nil)
-        }
-        .navigationTitle("Time limit")
-    }
-
-    private func choice(_ title: String, minutes: Int64?) -> some View {
-        let isChosen = model.screen.timeLimitMinutes == minutes
-        return Button { model.setTimeLimit(minutes) } label: {
-            HStack {
-                Text(title).font(Theme.row)
-                Spacer(minLength: 0)
-                if isChosen { Image(systemName: "checkmark").foregroundStyle(Theme.saved) }
-            }
-        }
-        .disabled(model.screen.isBusy)
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 }
 

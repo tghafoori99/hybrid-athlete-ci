@@ -189,10 +189,10 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v10-session-effort") { db in
             try AppDatabase.createSessionEffortSchema(db)
         }
-        // F3-03. Additive and independent of v11 and v13: changes to a running workout (see
-        // `createWorkoutChangesSchema`); no stored row changes.
-        migrator.registerMigration("v12-workout-changes") { db in
-            try AppDatabase.createWorkoutChangesSchema(db)
+        // F5-01. Additive, after v7 and independent of v6: training blocks, on the phone (see
+        // `createTrainingBlockSchema`); no row of an earlier migration changes.
+        migrator.registerMigration("v11-training-block") { db in
+            try AppDatabase.createTrainingBlockSchema(db)
         }
         return migrator
     }

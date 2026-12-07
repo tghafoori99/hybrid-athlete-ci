@@ -221,6 +221,27 @@ extension AppDatabase {
         }
     }
 
+    /// F5-01: the library workout this is a version of, or the version itself when it came from the watch:
+    /// `PhonePlannedSession.workoutID`.
+    public func workoutToStart(_ plannedSessionID: UUID) throws -> UUID {
+        try dbQueue.read { db -> UUID in
+            let library = try String.fetchOne(
+                db, sql: "SELECT workout_id FROM plan_version WHERE planned_session_id = ?",
+                arguments: [plannedSessionID.uuidString])
+            return library.flatMap { text -> UUID? in UUID(uuidString: text) } ?? plannedSessionID
+        }
+    }
+
+    /// F5-01: the phone's plan still has this workout, edited since or not. False once it is archived.
+    public func canStillStart(_ workoutID: UUID) throws -> Bool {
+        try dbQueue.read { db -> Bool in
+            guard let plan = try PlanPublishing.current(db) else { return true }
+            return plan.workouts.contains { item -> Bool in
+                item.workoutID == workoutID || item.plan.session.id == workoutID
+            }
+        }
+    }
+
     /// One plan version, or two versions of one workout in the library (F3-02).
     private static func isSameWorkout(_ db: Database, _ first: UUID, _ second: UUID) throws -> Bool {
         if first == second { return true }
