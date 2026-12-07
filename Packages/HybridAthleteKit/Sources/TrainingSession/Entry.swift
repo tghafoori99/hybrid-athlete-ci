@@ -333,7 +333,7 @@ public enum DisplayText {
     }
 
     /// The same for the watch's summary: one line.
-    static func shortProgression(_ code: String) -> String {
+    public static func shortProgression(_ code: String) -> String {
         switch code {
         case "INCOMPLETE_SESSION": return "Not all sets logged"
         case "REVIEW_MIXED_LOAD": return "Mixed weights: check"
