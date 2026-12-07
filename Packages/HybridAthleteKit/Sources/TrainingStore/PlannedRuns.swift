@@ -128,12 +128,13 @@ extension BlockStoreRead {
         return Array(runs.prefix(max(0, limit)))
     }
 
-    /// The runs since the start of the active block that have no plan yet, however late they were imported.
+    /// The runs since the start of the active block that have no plan yet, however late they were imported, and
+    /// the earlier ones that had one before a restore.
     public func runsWithoutPlan(today: TrainingDay, timeZone: TimeZone) -> [UUID] {
         guard let block = active(on: today) else { return [] }
         return records.filter { record -> Bool in
             record.sport == .running && record.plan == nil
-                && TrainingDay(record.startedAtMs, timeZone: timeZone) >= block.startDay
+                && (record.isPlanWithheld || TrainingDay(record.startedAtMs, timeZone: timeZone) >= block.startDay)
         }.map { record -> UUID in record.id }
     }
 }
@@ -176,7 +177,7 @@ extension AppDatabase {
         try dbQueue.read { db -> Bool? in try Self.plannedRunsAreOn(db) }
     }
 
-    private static func plannedRunsAreOn(_ db: Database) throws -> Bool? {
+    static func plannedRunsAreOn(_ db: Database) throws -> Bool? {
         try Bool.fetchOne(db, sql: "SELECT is_on FROM planned_run_setting WHERE id = 1")
     }
 
@@ -205,7 +206,11 @@ extension AppDatabase {
                 else { continue }
                 let changes = owner.versions.count + (owner.end == nil ? 0 : 1)
                 try db.execute(
-                    sql: "INSERT INTO health_run_plan (health_uuid, plan_id, changes_before) VALUES (?, ?, ?)",
+                    // F3-05: of a link that a backup left out, what was known at each approval is still there.
+                    sql: """
+                        INSERT INTO health_run_plan (health_uuid, plan_id, changes_before) VALUES (?, ?, ?)
+                        ON CONFLICT (health_uuid) DO UPDATE SET plan_id = excluded.plan_id
+                        """,
                     arguments: [record.id.uuidString, planID.uuidString, changes])
                 isStored = true
             }
@@ -216,10 +221,18 @@ extension AppDatabase {
     /// Per run, its plan. Inside a transaction the caller holds.
     static func runPlans(_ db: Database) throws -> [UUID: RunPlanLink] {
         var links: [UUID: RunPlanLink] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT health_uuid, plan_id, changes_before FROM health_run_plan") {
+        for row in try Row.fetchAll(
+            db, sql: "SELECT health_uuid, plan_id, changes_before FROM health_run_plan WHERE plan_id <> ''")
+        {
             let changes: Int = row["changes_before"]
             links[try uuid(row, "health_uuid")] = RunPlanLink(planID: try uuid(row, "plan_id"), changesBefore: changes)
         }
         return links
+    }
+
+    /// F3-05: the runs whose plan a backup left out, because Apple's Health said it. It is asked for again.
+    static func withheldRunPlans(_ db: Database) throws -> Set<UUID> {
+        Set(try Row.fetchAll(db, sql: "SELECT health_uuid FROM health_run_plan WHERE plan_id = ''")
+            .map { row -> UUID in try uuid(row, "health_uuid") })
     }
 }

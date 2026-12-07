@@ -101,6 +101,17 @@ private actor FakeWorkoutApp: PlannedRunScheduler {
     }
 }
 
+/// Seals nothing. What a backup does with its cipher is tested with the store.
+private struct OpenCipher: BackupCipher {
+    func randomBytes(_ count: Int) throws -> Data {
+        Data((0..<count).map { _ -> UInt8 in UInt8.random(in: 0...255) })
+    }
+    func hash(_ data: Data) -> Data { data }
+    func keyCheck(secret: Data, salt: Data) -> Data { Data(salt.prefix(16)) }
+    func seal(_ plain: Data, secret: Data, salt: Data, authenticating header: Data) throws -> Data { plain }
+    func open(_ sealed: Data, secret: Data, salt: Data, authenticating header: Data) throws -> Data { sealed }
+}
+
 /// F4-05: the syncer with a fake Workout app, and the switch and the marks as values.
 final class PlannedRunSyncTests: XCTestCase {
     private let utc = TimeZone(identifier: "UTC")!
@@ -262,6 +273,108 @@ final class PlannedRunSyncTests: XCTestCase {
         _ = await makeSyncer(phone, app).sync()
         scheduled = await days(app)
         XCTAssertEqual(scheduled, [1, 5, 8, 12])
+    }
+
+    // MARK: F3-05. After a restore
+
+    private func makeFiles(_ folder: StoreFolder, _ name: String) throws -> StoreFiles {
+        let url = folder.url.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return StoreFiles(folder: url)
+    }
+
+    private func launch(_ files: StoreFiles) throws -> AppDatabase {
+        try AppDatabase(path: try files.pathAtLaunch(), role: .phone, nowMs: 1)
+    }
+
+    private func restore(_ file: Data, _ code: RecoveryCode, over phone: AppDatabase, _ files: StoreFiles) throws -> AppDatabase {
+        let prepared = try files.prepareRestore(file, code: code, cipher: OpenCipher(), replacing: phone)
+        try files.install(prepared, closing: phone, nowMs: noon(0))
+        return try launch(files)
+    }
+
+    /// The runs the block asks for, and the plans the Workout app holds, one per entry.
+    private func wantedAndHeld(_ phone: AppDatabase, _ app: FakeWorkoutApp) async throws -> (wanted: [String], held: [String]) {
+        let read = try phone.trainingBlocks(timeZone: utc, nowMs: noon(0))
+        let wanted = read.plannedRuns(today: monday, timeZone: utc, limit: 50).map(\.id.uuidString).sorted()
+        let entries = await app.entries
+        return (wanted: wanted, held: entries.map { entry -> String in entry.planID.uuidString }.sorted())
+    }
+
+    /// The Workout app still holds the runs of the store that gave way, and the backup may know nothing of it: it
+    /// can be from before the switch was ever on.
+    func testOneSyncAfterARestoreOnThisPhoneLeavesOneEntryPerRun() async throws {
+        for isOnInBackup in [false, true] {
+            let folder = try StoreFolder()
+            let files = try makeFiles(folder, "phone")
+            let code = try RecoveryCode.make(with: OpenCipher())
+            var phone = try launch(files)
+            try phone.approveBlock(draft(), timeZone: utc, nowMs: noon(0))
+            let app = FakeWorkoutApp()
+            if isOnInBackup { _ = try await makeSyncer(phone, app).turnOn() }
+            let file = try files.makeBackup(of: phone, code: code, cipher: OpenCipher(), app: "", nowMs: noon(0)).data
+            _ = try await makeSyncer(phone, app).turnOn()
+            var plan = try block(phone).plan
+            plan.name = "Changed"
+            try phone.approveBlock(
+                BlockDraft(
+                    blockID: try block(phone).id, versionID: UUID(), basedOn: 1, effectiveDay: monday.adding(3), plan: plan),
+                timeZone: utc, nowMs: noon(0) + 1)
+            _ = await makeSyncer(phone, app).sync()
+            let old = try await wantedAndHeld(phone, app)
+            XCTAssertEqual(old.held, old.wanted)
+
+            phone = try restore(file, code, over: phone, files)
+            let between = try await wantedAndHeld(phone, app)
+            XCTAssertEqual(between.wanted.count, 4)
+            XCTAssertNotEqual(between.held, between.wanted, "of a version this store does not have")
+            let outcome = await makeSyncer(phone, app).sync()
+            guard case .done = outcome else { return XCTFail("\(outcome)") }
+            let new = try await wantedAndHeld(phone, app)
+            XCTAssertEqual(new.held, between.wanted, "one entry per run")
+            let scheduled = await days(app)
+            XCTAssertEqual(scheduled, [1, 5, 8, 12])
+
+            // Off on this phone stays off, whatever the backup says, and takes out what is left.
+            try makeSyncer(phone, app).turnOff()
+            phone = try restore(file, code, over: phone, files)
+            XCTAssertEqual(try phone.plannedRunsAreOn(), false)
+            let off = await makeSyncer(phone, app).sync()
+            XCTAssertEqual(off, .done([]))
+            let left = await app.entries.count
+            XCTAssertEqual(left, 0)
+        }
+    }
+
+    /// On another phone Apple has not asked yet. The switch is on as in the backup, and nothing happens until the
+    /// owner turns it on there.
+    func testARestoreOnAnotherPhoneSchedulesEachRunOnceWhenTheOwnerAllowsIt() async throws {
+        let folder = try StoreFolder()
+        let files = try makeFiles(folder, "phone")
+        let code = try RecoveryCode.make(with: OpenCipher())
+        let phone = try launch(files)
+        try phone.approveBlock(draft(), timeZone: utc, nowMs: noon(0))
+        let first = FakeWorkoutApp()
+        _ = try await makeSyncer(phone, first).turnOn()
+        _ = await makeSyncer(phone, first).sync()
+        let file = try files.makeBackup(of: phone, code: code, cipher: OpenCipher(), app: "", nowMs: noon(0)).data
+
+        let otherFiles = try makeFiles(folder, "other")
+        let other = try restore(file, code, over: try launch(otherFiles), otherFiles)
+        let app = FakeWorkoutApp()
+        XCTAssertEqual(try other.plannedRunsAreOn(), true)
+        let refused = await makeSyncer(other, app).sync()
+        XCTAssertEqual(refused, .notAllowed(.notAsked))
+        let calls = await app.log
+        XCTAssertFalse(calls.contains(.request), "a sync never asks")
+        _ = try await makeSyncer(other, app).turnOn()
+        _ = await makeSyncer(other, app).sync()
+        _ = await makeSyncer(other, app).sync()
+        let found = try await wantedAndHeld(other, app)
+        XCTAssertEqual(found.wanted.count, 4)
+        XCTAssertEqual(found.held, found.wanted)
+        let there = try await wantedAndHeld(phone, first)
+        XCTAssertEqual(there.held, found.held, "the same plans as on the first phone")
     }
 
     func testNoMoreIsScheduledThanAppleTakes() async throws {

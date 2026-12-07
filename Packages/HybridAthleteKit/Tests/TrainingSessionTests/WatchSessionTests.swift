@@ -495,6 +495,7 @@ final class WatchSessionTests: XCTestCase {
         let workoutID = try XCTUnwrap(session.screen.workoutID)
 
         session.openEditor(attemptID: row.attemptID)
+        XCTAssertEqual(session.screen.editor?.entry.weightGrams, 300, "shown as it was logged")
         XCTAssertEqual(session.screen.editor?.values, SetValues(weightGrams: 300, reps: 8, rir: 2))
         session.focus(.reps)
         session.setCrownValue(9)

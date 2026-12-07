@@ -452,8 +452,8 @@ final class PlannedRunsTests: XCTestCase {
         try add(phone, [sample(ids[0], day: 3), sample(ids[1], day: 3, from: "com.example.two")])
         try phone.settleRunPair(RunPair(ids[0], ids[1]), as: .same, nowMs: BlockSample.noon(6))
 
-        let v12 = try DatabaseQueue(path: folder.path("v12"))
-        try AppDatabase.migrator.migrate(v12, upTo: "v12-workout-changes")
+        let v13 = try DatabaseQueue(path: folder.path("v13"))
+        try AppDatabase.migrator.migrate(v13, upTo: "v13-recovery")
         let filled = [
             "phone": ["health_run", "health_run_decision", "health_run_import", "training_block_session", "operation_inbox"],
             "watch": [
@@ -462,11 +462,11 @@ final class PlannedRunsTests: XCTestCase {
             ],
         ]
         for (name, store, role) in [("phone", phone, DeviceRole.phone), ("watch", watch, DeviceRole.watch)] {
-            // Back to v12, which the schema confirms.
+            // Back to v13, which the schema confirms.
             try store.rawWrite("DROP TABLE planned_run_setting")
             try store.rawWrite("DROP TABLE health_run_plan")
             try store.rawWrite("DELETE FROM grdb_migrations WHERE identifier = 'v14-planned-runs'")
-            XCTAssertEqual(try schema(store.dbQueue), try schema(v12))
+            XCTAssertEqual(try schema(store.dbQueue), try schema(v13))
             let before = try rows(store)
             for table in filled[name] ?? [] { XCTAssertNotEqual(before[table]?.count ?? 0, 0, table) }
             try store.dbQueue.close()

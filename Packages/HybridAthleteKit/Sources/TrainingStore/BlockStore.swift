@@ -15,13 +15,19 @@ public struct BlockRecord: Hashable, Sendable {
     public let libraryWorkoutID: UUID?
     /// F4-05: the plan Apple says a run was started from.
     public let plan: RunPlanLink?
+    /// F3-05: it had one, and a backup left it out.
+    public let isPlanWithheld: Bool
 
-    public init(id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil, plan: RunPlanLink? = nil) {
+    public init(
+        id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil, plan: RunPlanLink? = nil,
+        isPlanWithheld: Bool = false
+    ) {
         self.id = id
         self.sport = sport
         self.startedAtMs = startedAtMs
         self.libraryWorkoutID = libraryWorkoutID
         self.plan = plan
+        self.isPlanWithheld = isPlanWithheld
     }
 }
 
@@ -271,9 +277,11 @@ enum BlockRecords {
         }
         let runs = try AppDatabase.healthRunsRead(db)
         let plans = try AppDatabase.runPlans(db)
+        let withheld = try AppDatabase.withheldRunPlans(db)
         for run in RunLedger(runs: runs.runs, decisions: runs.decisions).countedRuns {
             records.append(BlockRecord(
-                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID]))
+                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID],
+                isPlanWithheld: withheld.contains(run.healthUUID)))
         }
         for row in try Row.fetchAll(
             db, sql: """

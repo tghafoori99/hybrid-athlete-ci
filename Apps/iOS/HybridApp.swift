@@ -16,11 +16,14 @@ struct HybridApp: App {
         // hand over a queued transfer before any window exists, and the link must be live then.
         _ = ProbeModel.shared
         _ = PhoneModel.shared
+        _ = BackupModel.shared
     }
 
     var body: some Scene {
         WindowGroup {
             PhoneRootView(model: phone, probe: probe)
+                // F3-05: after a restore nothing but "open again".
+                .modifier(RestoredCover(model: BackupModel.shared))
                 // Decision D1: dark only, one palette with the watch.
                 .preferredColorScheme(.dark)
                 .tint(Theme.suggested)
