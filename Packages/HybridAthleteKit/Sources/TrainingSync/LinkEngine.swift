@@ -234,6 +234,19 @@ public final class LinkEngine: @unchecked Sendable {
         let support = PhoneSupport(senderInstallationID: store.identity.installationID)
         guard let payload = try? LinkWire.encode(.phoneSupport(support)) else { return }
         deliver(payload)
+        offerHoldings()
+    }
+
+    /// F3-05: a phone whose store was restored says so as often as it says what it takes, so a watch
+    /// that missed it, or is updated later, hears it at the next connection.
+    private func offerHoldings() {
+        do {
+            guard let holdings = try store.phoneHoldings() else { return }
+            deliver(try LinkWire.encode(.phoneHoldings(holdings)))
+        } catch {
+            renewSupport()
+            onEvent(.refused(Self.describe(error)))
+        }
     }
 
     /// The watch tells the phone its Health access: once per process and on every change. Always
@@ -400,6 +413,13 @@ public final class LinkEngine: @unchecked Sendable {
             case .phoneSupport(let support):
                 // Figures that waited for this phone have their operations now.
                 if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
+                return nil
+            case .phoneHoldings(let holdings):
+                if try store.adoptPhone(holdings) {
+                    // The restored phone's plan may have arrived, and been refused, before this.
+                    planState.connected(readingLast: true)
+                    flush()
+                }
                 return nil
             }
         } catch {

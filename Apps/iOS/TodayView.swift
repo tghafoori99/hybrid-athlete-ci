@@ -9,7 +9,6 @@ struct TodayView: View {
     @ObservedObject var probe: ProbeModel
     @ObservedObject private var start = PhoneStartModel.shared
     @ObservedObject private var plan = PlanModel.shared
-    @ObservedObject private var blocks = BlockModel.shared
 
     var body: some View {
         ScrollView {
@@ -20,7 +19,7 @@ struct TodayView: View {
                 if model.problem != nil || model.read == nil {
                     StoreProblemView { DiagnosticsView(model: model, probe: probe) }
                 } else if let read = model.read {
-                    content(PhoneToday.make(read, link: model.link, nowMs: model.nowMs, clock: model.clock), read.plans)
+                    content(PhoneToday.make(read, link: model.link, nowMs: model.nowMs, clock: model.clock))
                 }
             }
             .padding(.horizontal, Theme.sideMargin)
@@ -44,8 +43,7 @@ struct TodayView: View {
             .formatted(.dateTime.weekday(.wide).day().month(.wide))
     }
 
-    @ViewBuilder private func content(_ today: PhoneToday, _ plans: [PhonePlannedSession]) -> some View {
-        let sessions = blocks.block(model)?.today ?? []
+    @ViewBuilder private func content(_ today: PhoneToday) -> some View {
         if let line = today.linkLine {
             Label(line, systemImage: "applewatch")
                 .font(Theme.supporting)
@@ -66,12 +64,7 @@ struct TodayView: View {
         case .idle:
             EmptyView()
         }
-        if !sessions.isEmpty {
-            BlockTodayView(
-                rows: sessions, canStart: today.nextUp != nil && !startButton.isAsking && model.link != .noWatchApp,
-                start: { planned in start.start(planned) })
-        }
-        if let next = today.nextUpCard(plans, block: sessions, asked: start.ask.openWorkoutID) {
+        if let next = today.nextUp {
             if let banner = startButton.banner {
                 BannerView(
                     title: banner.title, detail: banner.detail, failed: banner.tone == .failed,

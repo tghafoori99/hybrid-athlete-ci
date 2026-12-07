@@ -36,13 +36,15 @@ final class PhoneStartMigrationTests: XCTestCase {
         }
     }
 
-    /// The indexes and triggers of `table`, as their own SQL.
+    /// The indexes and triggers of `table`, as their own SQL. Without the one guard `v13-recovery`
+    /// replaces (`PhoneReplacementTests`).
     private func guards(_ queue: DatabaseQueue, _ table: String) throws -> [String] {
         try queue.read { db -> [String] in
             try String.fetchAll(
                 db, sql: """
                     SELECT name || ': ' || sql FROM sqlite_master
-                    WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name
+                    WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL
+                      AND name <> 'operation_outbox_settled_is_final' ORDER BY name
                     """,
                 arguments: [table])
         }
@@ -126,7 +128,7 @@ final class PhoneStartMigrationTests: XCTestCase {
             let rows = try dump(old, tables)
             let outboxGuards = try guards(old, "operation_outbox")
             let inboxGuards = try guards(old, "operation_inbox")
-            XCTAssertEqual(outboxGuards.count, 2)
+            XCTAssertEqual(outboxGuards.count, 1)
             XCTAssertEqual(inboxGuards.count, 2)
             XCTAssertEqual(rows["operation_outbox"]?.count, role == .watch ? 2 : 0)
             XCTAssertEqual(rows["operation_inbox"]?.count, role == .watch ? 0 : 3)
@@ -176,7 +178,7 @@ final class PhoneStartMigrationTests: XCTestCase {
         }
         let rows = try dump(old, tables)
         let outboxGuards = try guards(old, "operation_outbox")
-        XCTAssertEqual(outboxGuards.count, 3)
+        XCTAssertEqual(outboxGuards.count, 2)
         try old.close()
 
         let migrated = try AppDatabase(path: path("later"), role: .watch, nowMs: 3)
@@ -282,9 +284,9 @@ final class PhoneStartMigrationTests: XCTestCase {
 
                 let migrated = try AppDatabase(path: path(name), role: role, nowMs: 3)
                 XCTAssertEqual(
-                    try lastMigrations(migrated.dbQueue, 6),
-                    effort ? ["v9-bjj-sessions", "v10-session-effort", "v6-session-figures", "v11-training-block", "v12-workout-changes", "v14-planned-runs"]
-                        : ["v9-bjj-sessions", "v6-session-figures", "v10-session-effort", "v11-training-block", "v12-workout-changes", "v14-planned-runs"])
+                    try lastMigrations(migrated.dbQueue, 4),
+                    effort ? ["v9-bjj-sessions", "v10-session-effort", "v6-session-figures", "v13-recovery"]
+                        : ["v9-bjj-sessions", "v6-session-figures", "v10-session-effort", "v13-recovery"])
                 XCTAssertEqual(try dump(migrated.dbQueue, tables), rows, "every row and rowid of \(name)")
                 XCTAssertEqual(try guards(migrated.dbQueue, "operation_outbox"), outboxGuards)
                 XCTAssertEqual(try guards(migrated.dbQueue, "operation_inbox"), inboxGuards)

@@ -60,13 +60,6 @@ struct WorkoutDetailView: View {
                     ForEach(Array(block.rows.enumerated()), id: \.offset) { _, row in
                         setRow(row)
                     }
-                    // F3-03: swapped out, skipped or left out for time.
-                    ForEach(Array(block.facts.enumerated()), id: \.offset) { _, fact in
-                        Label(fact.text, systemImage: fact.glyph)
-                            .font(Theme.row)
-                            .foregroundStyle(Theme.quiet)
-                            .listRowBackground(Theme.surface)
-                    }
                 } header: {
                     Text(block.header)
                         .font(Theme.sectionHeader)
