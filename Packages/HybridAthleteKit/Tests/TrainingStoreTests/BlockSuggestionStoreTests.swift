@@ -325,7 +325,7 @@ final class BlockSuggestionStoreTests: XCTestCase {
         for item in cases {
             let folder = try PlanFolder()
             let phone = try folder.open("phone", .phone)
-            try phone.approve(BlockSample.draft(BlockSample.plan([6: [BlockSample.long()]])))
+            try phone.approve(BlockSample.draft(BlockSample.plan([2: [BlockSample.bjj()], 6: [BlockSample.long()]])))
             XCTAssertFalse(try phone.facts(day: 1).followsLongRun, "its own long run, \(item.name)")
             try item.change(phone)
             let start = monday.adding(item.start)
