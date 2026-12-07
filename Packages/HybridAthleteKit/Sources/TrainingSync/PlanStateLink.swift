@@ -102,11 +102,9 @@ final class PlanStateLink: @unchecked Sendable {
         do {
             switch try PlanStateWire.decode(payload) {
             case .phone(let phone):
-                let plan = Result { try store.receivePlan(phone.plan, isRestored: phone.isRestored, nowMs: nowMs()) }
+                let plan = Result { try store.receivePlan(phone.plan, nowMs: nowMs()) }
                 // Also when the plan is refused: the phone then learns that this watch does not hold it.
-                try store.hearPhone(
-                    phone.pairingID, of: phone.plan.phoneEpoch, installationID: phone.plan.phoneInstallationID,
-                    isRestored: phone.isRestored)
+                try store.hearPhone(phone.pairingID, installationID: phone.plan.phoneInstallationID)
                 if try plan.get() { onEvent(.planStored) }
                 return false
             case .watch(let watch):

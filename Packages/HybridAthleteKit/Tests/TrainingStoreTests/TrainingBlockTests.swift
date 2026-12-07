@@ -91,6 +91,32 @@ final class TrainingBlockTests: XCTestCase {
         XCTAssertNil(library.exercise("db-bench-press"))
     }
 
+    /// Gym A's bench press lists a machine that only Gym C, written after it, brings along.
+    func testAnAlternativeThatComesWithALaterWorkoutIsKept() throws {
+        let folder = try PlanFolder()
+        let phone = try folder.open("phone", .phone)
+        XCTAssertTrue(try phone.approve(try templates(phone)))
+        let library = try phone.planLibrary()
+        XCTAssertEqual(
+            library.exercise("db-bench-press")?.details.alternatives, ["machine-chest-press"],
+            "the barbell bench press is not in the library")
+        XCTAssertEqual(library.exercise("machine-chest-press")?.details.alternatives, ["db-bench-press"])
+        let sent = try phone.dbQueue.read { db -> [SnapshotAlternatives]? in try PlanPublishing.current(db)?.alternatives }
+        let bench = (sent ?? []).first { item -> Bool in item.exerciseID == "db-bench-press" }
+        XCTAssertEqual(bench?.options.map(\.id), ["machine-chest-press"], "the watch gets it too")
+
+        // The owner's own machine stands for it.
+        let other = try folder.open("other", .phone)
+        let machine = try XCTUnwrap(BlockTemplate.exercise("machine-chest-press"))
+        try other.saveExercise(
+            ExerciseDetails(
+                id: "mine", name: machine.name, bodyArea: machine.bodyArea, equipment: machine.equipment,
+                loadConvention: machine.loadConvention, loadStepGrams: machine.loadStepGrams),
+            nowMs: 5)
+        XCTAssertTrue(try other.approve(try templates(other)))
+        XCTAssertEqual(try other.planLibrary().exercise("db-bench-press")?.details.alternatives, ["mine"])
+    }
+
     /// The starter was renamed and another exercise has its name now. What the review shows is what is stored.
     func testApprovalStoresTheExercisesThatWereReviewed() throws {
         let folder = try PlanFolder()
@@ -525,9 +551,7 @@ final class TrainingBlockTests: XCTestCase {
         try copyRows(from: folder.path("phone"), tables: expected.keys.sorted(), into: queue)
         try queue.close()
         let migrated = try folder.open("old", .phone)
-        XCTAssertEqual(
-            try lastMigrations(migrated.dbQueue, 5),
-            ["v10-session-effort", "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs"])
+        XCTAssertEqual(try lastMigrations(migrated.dbQueue, 3), ["v10-session-effort", "v11-training-block", "v12-workout-changes"])
         var after = try dumpAll(migrated)
         for table in Array(after.keys) where !old.contains(table) {
             XCTAssertEqual(after.removeValue(forKey: table), [], table)
@@ -553,9 +577,7 @@ final class TrainingBlockTests: XCTestCase {
         }
         try queue.close()
         let phone = try folder.open("phone", .phone)
-        XCTAssertEqual(
-            try lastMigrations(phone.dbQueue, 5),
-            ["v11-training-block", "v6-session-figures", "v12-workout-changes", "v13-recovery", "v14-planned-runs"])
+        XCTAssertEqual(try lastMigrations(phone.dbQueue, 3), ["v11-training-block", "v6-session-figures", "v12-workout-changes"])
         XCTAssertEqual(try phone.onlyBlock().plan, draft.plan)
         XCTAssertThrowsError(try phone.rawWrite("DELETE FROM training_block_session"))
         XCTAssertEqual(try phone.rawCount("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)

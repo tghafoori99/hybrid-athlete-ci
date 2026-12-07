@@ -892,6 +892,14 @@ extension AppDatabase {
         try outbox(.pending)
     }
 
+    /// For Diagnostics: every operation without a final receipt, also those held back until the phone
+    /// is updated, which `pendingOperations` leaves out.
+    public func pendingOperationCount() throws -> Int {
+        try dbQueue.read { db -> Int in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM operation_outbox WHERE status = 'pending'") ?? 0
+        }
+    }
+
     /// Operations the phone refused. They stay listed so the person can see them.
     public func blockedOperations() throws -> [OutboxEntry] {
         try outbox(.blocked)

@@ -289,6 +289,64 @@ final class PhoneStartLinkTests: XCTestCase {
         }
     }
 
+    /// A workout with its first exercise swapped, all of it on the phone, and a slot of the new exercise.
+    private func swappedWorkout(_ pair: Pair) throws -> (id: UUID, slot: UUID) {
+        pair.phoneEngine.flush()
+        let plan = try pair.watch.seedSyntheticPlan(token: UUID())
+        let workout = try pair.watch.startWorkout(token: UUID(), plannedSessionID: plan.plannedSessionID, nowMs: 90_000)
+        let option = SwapOption(
+            id: "machine-press", name: "Machine press", equipmentKey: "stack-machine", loadConvention: .machineStack,
+            loadStepGrams: 5_000, repTargetLow: 10, repTargetHigh: 15, restSeconds: 75, isChecked: true)
+        let first = workout.exercises[0].performedExerciseID
+        _ = try pair.watch.changeWorkout(
+            token: UUID(), workoutID: workout.workoutID, .swap(exerciseID: first, option: option), shownExerciseID: first,
+            nowMs: 91_000)
+        pair.watchEngine.flush()
+        XCTAssertEqual(try pair.watch.pendingOperationCount(), 0, "the swap is on the phone")
+        let state = try pair.watch.workoutState(workoutID: workout.workoutID)
+        let added = try XCTUnwrap(state.exercises.last)
+        XCTAssertEqual(added.exerciseKey, "machine-press")
+        return (id: workout.workoutID, slot: try XCTUnwrap(added.slots.first).occurrenceID)
+    }
+
+    private func assertAllArrived(_ pair: Pair, _ workoutID: UUID, line: UInt = #line) throws {
+        XCTAssertEqual(try pair.watch.pendingOperationCount(), 0, line: line)
+        XCTAssertTrue(try pair.watch.blockedOperations().isEmpty, line: line)
+        XCTAssertEqual(
+            try pair.phone.summary(workoutID: workoutID), try pair.watch.summary(workoutID: workoutID), line: line)
+    }
+
+    // Build 13, 1: the phone's message from before its update was still in the queue, and arrives after
+    // the swap was acknowledged.
+    func testALateSupportMessageFromBeforeTheUpdateHoldsNoSetBack() throws {
+        let pair = try makePair()
+        let workout = try swappedWorkout(pair)
+        let late = PhoneSupport(senderInstallationID: pair.phone.identity.installationID, kinds: ["sessionFigures"])
+        pair.watchEngine.receive(try LinkWire.encode(.phoneSupport(late)))
+        _ = try pair.watch.confirmSet(
+            token: UUID(), occurrenceID: workout.slot, values: SetValues(weightGrams: 40_000, reps: 12), nowMs: 92_000)
+        XCTAssertEqual(try pair.watch.pendingOperations().count, 1)
+        pair.watchEngine.flush()
+        try assertAllArrived(pair, workout.id)
+    }
+
+    // Only a set waits, its swap arrived before. The support that comes after the finish sends it.
+    func testSupportThatArrivesAfterTheFinishSendsASetThatWaitsAlone() throws {
+        let pair = try makePair()
+        let workout = try swappedWorkout(pair)
+        try pair.watch.recordPhoneSupport(PhoneSupport(senderInstallationID: UUID(), kinds: []), nowMs: 91_500)
+        _ = try pair.watch.confirmSet(
+            token: UUID(), occurrenceID: workout.slot, values: SetValues(weightGrams: 40_000, reps: 12), nowMs: 92_000)
+        pair.watchEngine.flush()
+        XCTAssertEqual(try pair.watch.pendingOperations(), [], "another phone was heard: it is held back")
+        XCTAssertFalse(pair.watchEngine.hasPendingWork(), "no retry for what cannot be sent")
+        XCTAssertEqual(try pair.watch.pendingOperationCount(), 1)
+
+        _ = try pair.watch.finishWorkout(token: UUID(), workoutID: workout.id, nowMs: 95_000)
+        pair.watchEngine.flush()
+        try assertAllArrived(pair, workout.id)
+    }
+
     func testOutOfReachTheSupportWaitsInTheQueueOnce() throws {
         let pair = try makePair()
         pair.toWatch.isReachable = false
@@ -346,7 +404,7 @@ final class PhoneStartLinkTests: XCTestCase {
 
     func testTheNewEventsAreNeitherFailuresNorAcknowledgements() {
         let request = LinkEvent.startRequested(StartRequest(plannedSessionID: UUID(), madeAtMs: 1))
-        for event in [request, .healthAccessReported, .introduced] {
+        for event in [request, .healthAccessReported] {
             XCTAssertFalse(event.isFailure)
             XCTAssertFalse(event.isAcknowledgement)
             var log = LinkErrorLog()

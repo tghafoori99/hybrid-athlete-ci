@@ -241,17 +241,17 @@ final class WorkoutChangeFlowTests: XCTestCase {
         let folder = try StoreFolder()
         let store = try folder.open("watch", .watch)
         let session = try begin(store)
-        // A warm-up with 60 s rest, 3 sets with 120 s, then twice 3 sets with 90 s and a walk: 26 min
-        // 10 s with the spare.
-        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_570)
-        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededText, "About 27 min to go")
+        // A warm-up, 3 sets with 120 s rest, then twice 3 sets with 90 s and a change: 25 min with the slack.
+        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_500)
+        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededText, "About 25 min to go")
         XCTAssertNil(session.screen.timePlan(nowMs: 0)?.fits, "no limit")
         XCTAssertTrue(session.setTimeLimit(30, nowMs: 0))
         XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.fits, true)
         XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.leaveOut, [])
 
-        // Five minutes in, 25 are left: one set of the last exercise.
-        let slight = try XCTUnwrap(session.screen.timePlan(nowMs: 300_000))
+        // Just over five minutes in, not quite 25 are left: one set of the last exercise.
+        XCTAssertEqual(session.screen.timePlan(nowMs: 300_000)?.fits, true)
+        let slight = try XCTUnwrap(session.screen.timePlan(nowMs: 301_000))
         XCTAssertEqual(slight.fits, false)
         XCTAssertEqual(slight.leaveOutNames, ["Dumbbell shoulder press 1"])
         XCTAssertEqual(slight.acceptLabel, "Leave out 1 set")
@@ -284,11 +284,43 @@ final class WorkoutChangeFlowTests: XCTestCase {
         let session = try begin(store)
         try runCommand(session, session.beginLog(session.screen.current?.key), on: store, nowMs: 0)
         XCTAssertEqual(session.screen.rest?.deadlineMs, 60_000, "the warm-up's own rest")
-        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_530, "one set of 40 s less than before it")
-        XCTAssertEqual(session.screen.timePlan(nowMs: 20_000)?.neededSeconds, 1_510)
-        XCTAssertEqual(session.screen.timePlan(nowMs: 90_000)?.neededSeconds, 1_470, "over")
+        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_485, "75 s for the warm-up less, its rest of 60 s more")
+        XCTAssertEqual(session.screen.timePlan(nowMs: 20_000)?.neededSeconds, 1_465)
+        XCTAssertEqual(session.screen.timePlan(nowMs: 90_000)?.neededSeconds, 1_425, "over")
         session.skipRest(session.screen.skipKey)
-        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_470, "skipped")
+        XCTAssertEqual(session.screen.timePlan(nowMs: 0)?.neededSeconds, 1_425, "skipped")
+    }
+
+    /// Build 13, 6: what fits the block's limit is not cut at once under the same limit on the watch. The
+    /// two differ by the block's warm-up allowance, whatever rest the watch has after a warm-up.
+    func testAnUntouchedWorkoutTakesTheBlocksTimeLessItsWarmUpAllowance() throws {
+        let folder = try StoreFolder()
+        let warmedUp = [Int64(105), 120, 105].enumerated().map { index, rest -> WorkoutLine in
+            WorkoutLine(
+                exerciseID: "lift-\(index)", warmupSets: 4, workingSets: 3, repTargetLow: 8, repTargetHigh: 12, restSeconds: rest)
+        }
+        XCTAssertEqual(GymEstimate.seconds(warmedUp), 2_700, "just fits 45 minutes")
+        let cases: [(lines: [WorkoutLine], allowance: Int64)] = [
+            (lines: warmedUp, allowance: 300), (lines: BlockTemplate.gymA.short, allowance: 600),
+        ]
+        for (index, item) in cases.enumerated() {
+            let store = try folder.open("watch-\(index)", .watch)
+            try store.setWatchSettings(WatchSettings(defaultRestSeconds: 120, warmupRestSeconds: 300, askEffort: false), nowMs: 1)
+            let plan = SyntheticPlan(
+                programmeVersion: 9, sessionName: "Day",
+                exercises: item.lines.map { line -> SyntheticExercise in
+                    SyntheticExercise(
+                        exerciseKey: line.exerciseID, warmupSets: line.warmupSets, workingSets: line.workingSets,
+                        repTargetLow: line.repTargetLow, repTargetHigh: line.repTargetHigh, restSeconds: line.restSeconds)
+                })
+            let session = WatchSession(store: store, plan: plan, nowMs: 0)
+            try startWorkout(session, store, nowMs: 0)
+            XCTAssertTrue(session.setTimeLimit(45, nowMs: 0))
+            let estimate = try XCTUnwrap(session.screen.timePlan(nowMs: 0))
+            XCTAssertEqual(estimate.neededSeconds, GymEstimate.seconds(item.lines) - item.allowance)
+            XCTAssertEqual(estimate.fits, true)
+            XCTAssertEqual(estimate.leaveOut, [])
+        }
     }
 
     func testALoggedSetIsNeverLeftOutAndOneSetAlwaysStays() throws {

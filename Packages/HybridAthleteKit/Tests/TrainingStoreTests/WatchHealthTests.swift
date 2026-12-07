@@ -160,7 +160,7 @@ final class WatchHealthTests: XCTestCase {
             try db.execute(sql: "PRAGMA foreign_keys = ON")
             return tables
         }
-        let dump = { (queue: any StoreAccess) throws -> [String: [Row]] in
+        let dump = { (queue: DatabaseQueue) throws -> [String: [Row]] in
             try queue.read { db -> [String: [Row]] in
                 var rows: [String: [Row]] = [:]
                 for table in tables {

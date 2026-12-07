@@ -18,8 +18,8 @@ final class PlanScreensTests: XCTestCase {
         guard case .phone(let published) = try PlanStateWire.decode(try XCTUnwrap(try phone.planState())) else {
             return XCTFail("not a phone's state")
         }
-        try watch.receivePlan(published.plan, isRestored: published.isRestored, nowMs: 20)
-        try watch.hearPhone(published.pairingID, of: published.plan.phoneEpoch, isRestored: published.isRestored)
+        try watch.receivePlan(published.plan, nowMs: 20)
+        try watch.hearPhone(published.pairingID)
         guard case .watch(let answer) = try PlanStateWire.decode(try XCTUnwrap(try watch.planState())) else {
             return XCTFail("not a watch's state")
         }

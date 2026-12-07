@@ -90,9 +90,6 @@ struct BlockRowLabel: View {
                 Text(row.detail).font(Theme.footnote).foregroundStyle(Theme.quiet)
             }
             Spacer(minLength: Theme.space8)
-            if row.isOnWatch {
-                Image(systemName: "applewatch").font(Theme.footnote).foregroundStyle(Theme.quiet)
-            }
             Text(row.stateText).font(Theme.footnote).foregroundStyle(Theme.quiet)
             Image(systemName: row.state.symbol)
                 .foregroundStyle(row.state == .done ? Theme.saved : Theme.quiet)
@@ -166,7 +163,7 @@ struct BlockWeekView: View {
                 .padding(.horizontal, Theme.sideMargin)
             TabView(selection: $week) {
                 ForEach(block.weeks) { item in
-                    page(item, hasRuns: block.hasRuns).tag(item.number)
+                    page(item).tag(item.number)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -197,7 +194,7 @@ struct BlockWeekView: View {
     /// A new block can have fewer weeks than the one this view opened with.
     private func shown(_ block: PhoneBlock) -> Int { min(max(week, 1), block.weeks.count) }
 
-    private func page(_ week: PhoneBlockWeek, hasRuns: Bool) -> some View {
+    private func page(_ week: PhoneBlockWeek) -> some View {
         List {
             Section {
                 ForEach(week.days) { day in BlockDayRow(day: day) }
@@ -207,7 +204,6 @@ struct BlockWeekView: View {
                     .foregroundStyle(Theme.quiet)
             }
             .listRowBackground(Theme.surface)
-            if hasRuns { PlannedRunsSection(blocks: blocks) }
         }
         .planList()
     }
@@ -217,29 +213,6 @@ struct BlockWeekView: View {
         case .ended: dismiss()
         case .refused(let reason): problem = reason
         }
-    }
-}
-
-/// F4-05: the switch for the block's runs in Apple's Workout app.
-struct PlannedRunsSection: View {
-    @ObservedObject var blocks: BlockModel
-
-    var body: some View {
-        let state = blocks.plannedRuns
-        Section {
-            Toggle(isOn: Binding(
-                get: { state.isOn || state.isAsking },
-                set: { isOn in blocks.turnRuns(on: isOn) })
-            ) {
-                Label(PlannedRunsSwitch.title, systemImage: "applewatch")
-            }
-            .disabled(state.isAsking)
-        } footer: {
-            if let line = state.line {
-                Text(line).font(Theme.footnote).foregroundStyle(Theme.quiet)
-            }
-        }
-        .listRowBackground(Theme.surface)
     }
 }
 

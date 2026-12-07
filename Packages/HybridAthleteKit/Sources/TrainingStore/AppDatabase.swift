@@ -27,7 +27,7 @@ public final class AppDatabase: Sendable {
     /// with the name of the operation. The apps never set it.
     typealias BeforeCommit = @Sendable (Database, String) throws -> Void
 
-    let dbQueue: StoreQueue
+    let dbQueue: DatabaseQueue
     private let beforeCommit: BeforeCommit?
     /// F3-07c (R4): the full flush after each commit.
     let flushes: StoreFlushes
@@ -73,7 +73,7 @@ public final class AppDatabase: Sendable {
         identity = try queue.write { db -> InstallationIdentity in
             try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
         }
-        dbQueue = StoreQueue(queue)
+        dbQueue = queue
         // Once for the migrations and the identity together, not after each of their commits.
         flushes.run()
     }
@@ -198,16 +198,6 @@ public final class AppDatabase: Sendable {
         // `createWorkoutChangesSchema`); no stored row changes.
         migrator.registerMigration("v12-workout-changes") { db in
             try AppDatabase.createWorkoutChangesSchema(db)
-        }
-        // F3-05. Additive and independent of v6 to v12: the phone stores a restore replaced (see
-        // `createRecoverySchema`); no stored row changes.
-        migrator.registerMigration("v13-recovery") { db in
-            try AppDatabase.createRecoverySchema(db)
-        }
-        // F4-05. Additive and independent of every other migration: the switch for planned runs and the plans
-        // runs were started from, on the phone (see `createPlannedRunsSchema`); no stored row changes.
-        migrator.registerMigration("v14-planned-runs") { db in
-            try AppDatabase.createPlannedRunsSchema(db)
         }
         return migrator
     }

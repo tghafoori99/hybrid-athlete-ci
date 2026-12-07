@@ -5,11 +5,6 @@ import TrainingStore
 // do not fit the limit. An estimate and a proposal: nothing changes before the person accepts.
 
 public struct TimePlan: Equatable, Sendable {
-    /// About 40 s of work in a set, a minute to walk to and set up another exercise, and three
-    /// minutes spare: the research's 45-minute session in the same parts.
-    static let setSeconds: Int64 = 40
-    static let transitionSeconds: Int64 = 60
-    static let spareSeconds: Int64 = 180
     /// The limits offered, in minutes.
     public static let choices: [Int64] = [30, 45, 60]
 
@@ -34,7 +29,6 @@ public struct TimePlan: Equatable, Sendable {
     struct Exercise {
         let name: String
         let restSeconds: Int64
-        let warmupRestSeconds: Int64
         let isCurrent: Bool
         let hasLoggedSets: Bool
         var warmups: [UUID]
@@ -43,18 +37,17 @@ public struct TimePlan: Equatable, Sendable {
         var isEmpty: Bool { warmups.isEmpty && working.isEmpty }
     }
 
-    /// `runningRest`: what is left of the rest before the next set, counted once.
+    /// The training block's estimate (`GymEstimate.work`) for the sets that are left. `runningRest`: what
+    /// is left of the rest before the next set, counted once.
     static func needed(_ exercises: [Exercise], runningRest: Int64) -> Int64 {
-        var seconds: Int64 = 0
-        var lastRest: Int64 = 0
-        for exercise in exercises where !exercise.isEmpty {
-            seconds += Int64(exercise.warmups.count) * (setSeconds + exercise.warmupRestSeconds)
-            seconds += Int64(exercise.working.count) * (setSeconds + exercise.restSeconds)
-            if !exercise.isCurrent { seconds += transitionSeconds }
-            lastRest = exercise.working.isEmpty ? exercise.warmupRestSeconds : exercise.restSeconds
+        let open = exercises.filter { exercise -> Bool in !exercise.isEmpty }
+        let parts = open.map { exercise -> GymEstimate.Part in
+            GymEstimate.Part(
+                warmupSets: Int64(exercise.warmups.count), workingSets: Int64(exercise.working.count),
+                restSeconds: exercise.restSeconds)
         }
-        // No rest after the last set.
-        return seconds == 0 ? 0 : runningRest + seconds - lastRest + spareSeconds
+        let others = open.filter { exercise -> Bool in !exercise.isCurrent }
+        return open.isEmpty ? 0 : runningRest + GymEstimate.work(parts, changes: Int64(others.count))
     }
 
     /// `exercises` in today's order, with their open slots only: a logged set is never here.
@@ -99,8 +92,8 @@ extension WatchScreen {
         let rows = exercises.map { item -> TimePlan.Exercise in
             let open = openSlots.filter { slot -> Bool in slot.performedExerciseID == item.performedExerciseID }
             return TimePlan.Exercise(
-                name: item.name, restSeconds: item.restSeconds, warmupRestSeconds: warmupRestSeconds,
-                isCurrent: item.performedExerciseID == exerciseID, hasLoggedSets: item.loggedWorkingSetCount > 0,
+                name: item.name, restSeconds: item.restSeconds, isCurrent: item.performedExerciseID == exerciseID,
+                hasLoggedSets: item.loggedWorkingSetCount > 0,
                 warmups: open.filter { slot -> Bool in slot.kind == .warmup }.map { slot -> UUID in slot.occurrenceID },
                 working: open.filter { slot -> Bool in slot.kind == .working }.map { slot -> UUID in slot.occurrenceID })
         }

@@ -97,7 +97,8 @@ enum PlanPublishing {
         let snapshot = PlanSnapshot(
             phoneInstallationID: me.installationID, phoneEpoch: me.databaseEpoch, revision: next,
             workouts: workouts, alternatives: try sendable(db, me, workouts, next))
-        guard try fits(db, snapshot) else {
+        let state = PlanState.phone(PhonePlanState(pairingID: UUID(), plan: snapshot))
+        guard (try? PlanStateWire.encode(state)) != nil else {
             throw StoreError.invalid("Too much for the watch. Archive a workout first.")
         }
         try db.execute(
@@ -119,15 +120,8 @@ enum PlanPublishing {
         let snapshot = PlanSnapshot(
             phoneInstallationID: me.installationID, phoneEpoch: me.databaseEpoch, revision: revision, workouts: workouts,
             alternatives: listed)
-        return try fits(db, snapshot) ? listed : nil
-    }
-
-    /// Whether the watch can be sent this plan. Measured as it is sent: with the mark, if this store was
-    /// restored (F3-05).
-    static func fits(_ db: Database, _ snapshot: PlanSnapshot) throws -> Bool {
-        let isRestored = try AppDatabase.isRestored(db)
-        let state = PlanState.phone(PhonePlanState(pairingID: UUID(), plan: snapshot, isRestored: isRestored))
-        return (try? PlanStateWire.encode(state)) != nil
+        let state = PlanState.phone(PhonePlanState(pairingID: UUID(), plan: snapshot))
+        return (try? PlanStateWire.encode(state)) == nil ? nil : listed
     }
 
     /// The plan as last published.
@@ -271,21 +265,13 @@ extension AppDatabase {
     /// phone or epoch than the plan held, and one whose content contradicts what is already here
     /// under the same revision or IDs.
     @discardableResult
-    public func receivePlan(
-        _ snapshot: PlanSnapshot, isRestored: Bool? = nil, nowMs: Int64 = WallClock.nowMs()
-    ) throws -> Bool {
+    public func receivePlan(_ snapshot: PlanSnapshot, nowMs: Int64 = WallClock.nowMs()) throws -> Bool {
         try requireWatch()
         guard snapshot.isValid else { throw StoreError.invalid("the plan is out of range") }
         let body = try BodyCoding.encode(snapshot.workouts)
         return try transaction("receivePlan") { db -> Bool in
-            try Self.requirePhoneInUse(db, snapshot.phoneEpoch, isRestored: isRestored)
-            // F3-05: the plan of a restored phone takes the place of a plan from the store it replaced,
-            // whatever their revisions.
             if let held = try Row.fetchOne(
-                db, sql: """
-                    SELECT phone_installation_id, phone_epoch, revision, body FROM received_plan
-                    WHERE id = 1 AND phone_epoch NOT IN (SELECT epoch FROM replaced_phone_epoch)
-                    """)
+                db, sql: "SELECT phone_installation_id, phone_epoch, revision, body FROM received_plan WHERE id = 1")
             {
                 let installation = try uuid(held, "phone_installation_id")
                 let epoch = try uuid(held, "phone_epoch")
@@ -318,8 +304,7 @@ extension AppDatabase {
                 sql: """
                     INSERT INTO received_plan (id, phone_installation_id, phone_epoch, revision, body, received_at_ms)
                     VALUES (1, ?, ?, ?, ?, ?)
-                    ON CONFLICT (id) DO UPDATE SET phone_installation_id = excluded.phone_installation_id,
-                        phone_epoch = excluded.phone_epoch, revision = excluded.revision, body = excluded.body,
+                    ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, body = excluded.body,
                         received_at_ms = excluded.received_at_ms
                     """,
                 arguments: [

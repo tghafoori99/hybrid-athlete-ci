@@ -519,7 +519,7 @@ final class BJJSessionsTests: XCTestCase {
         }
     }
 
-    private func dump(_ queue: any StoreAccess, _ columnsByTable: [String: String]) throws -> [String: [Row]] {
+    private func dump(_ queue: DatabaseQueue, _ columnsByTable: [String: String]) throws -> [String: [Row]] {
         try queue.read { db -> [String: [Row]] in
             var rows: [String: [Row]] = [:]
             for (table, columns) in columnsByTable {

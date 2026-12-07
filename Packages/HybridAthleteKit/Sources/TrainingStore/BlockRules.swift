@@ -52,10 +52,15 @@ public enum BlockRule: String, CaseIterable, Sendable {
 
 /// How long a gym workout takes: general warm-up, warm-up sets, working sets, the workout's own rests,
 /// changes of equipment and some slack. A scheduling estimate, shown as one; a busy gym takes longer.
+///
+/// The block and the watch's time limit share `work`. Only the block adds the warm-up allowance: the general
+/// warm-up, and the rest of the least time for warm-up sets. So an untouched workout never takes longer on
+/// the watch than in the block.
 public enum GymEstimate {
     static let generalWarmupSeconds: Int64 = 300
     /// The least time for warm-up sets; more than four of them take longer.
     static let warmupSetsSeconds: Int64 = 300
+    /// With its short rest, whatever the watch's setting for that is.
     static let secondsPerWarmupSet: Int64 = 75
     static let secondsPerSet: Int64 = 35
     static let secondsPerChange: Int64 = 60
@@ -68,19 +73,39 @@ public enum GymEstimate {
 
     /// What the limits compare. 0 for a workout without exercises.
     public static func seconds(_ lines: [WorkoutLine]) -> Int64 {
-        guard let last = lines.last else { return 0 }
+        guard !lines.isEmpty else { return 0 }
         var warmups: Int64 = 0
-        var sets: Int64 = 0
-        // After the last set of the workout there is no rest.
-        var rest = -last.restSeconds
-        for line in lines {
-            warmups += line.warmupSets
-            sets += line.workingSets
-            rest += line.workingSets * line.restSeconds
+        for line in lines { warmups += line.warmupSets }
+        let allowance = generalWarmupSeconds + max(0, warmupSetsSeconds - warmups * secondsPerWarmupSet)
+        let parts = lines.map { line -> Part in
+            Part(warmupSets: line.warmupSets, workingSets: line.workingSets, restSeconds: line.restSeconds)
         }
-        let warmup = generalWarmupSeconds + max(warmupSetsSeconds, warmups * secondsPerWarmupSet)
-        let changes = Int64(lines.count - 1) * secondsPerChange
-        return warmup + sets * secondsPerSet + rest + changes + slackSeconds
+        return allowance + work(parts, changes: Int64(lines.count - 1))
+    }
+
+    /// The sets of one exercise that are to be done.
+    public struct Part: Equatable, Sendable {
+        public let warmupSets: Int64
+        public let workingSets: Int64
+        public let restSeconds: Int64
+
+        public init(warmupSets: Int64, workingSets: Int64, restSeconds: Int64) {
+            self.warmupSets = warmupSets
+            self.workingSets = workingSets
+            self.restSeconds = restSeconds
+        }
+    }
+
+    /// Sets, rests, `changes` of exercise and slack, in the order of `parts`. 0 without any.
+    public static func work(_ parts: [Part], changes: Int64) -> Int64 {
+        guard let last = parts.last else { return 0 }
+        var seconds = changes * secondsPerChange + slackSeconds
+        for part in parts {
+            seconds += part.warmupSets * secondsPerWarmupSet
+            seconds += part.workingSets * (secondsPerSet + part.restSeconds)
+        }
+        // After the last set of the workout there is no rest.
+        return last.workingSets > 0 ? seconds - last.restSeconds : seconds
     }
 }
 

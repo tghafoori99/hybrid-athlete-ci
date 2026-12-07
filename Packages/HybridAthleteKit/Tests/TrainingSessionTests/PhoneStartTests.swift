@@ -226,31 +226,33 @@ final class PhoneStartTests: XCTestCase {
     func testTheButtonAndBannerOfEachState() throws {
         let phone = try folder.open("phone", .phone)
         var ask = PhoneStartAsk()
-        var button = PhoneStartButton.make(ask, link: .notInReach)
+        var button = PhoneStartButton.make(ask, link: .notInReach, workoutName: "Gym B")
         XCTAssertEqual(button.title, "Start on watch")
         XCTAssertTrue(button.isEnabled, "the system can open the watch app")
         XCTAssertTrue(button.isProminent)
         XCTAssertNil(button.banner)
-        XCTAssertFalse(PhoneStartButton.make(ask, link: .noWatchApp).isEnabled)
+        XCTAssertFalse(PhoneStartButton.make(ask, link: .noWatchApp, workoutName: "Gym B").isEnabled)
 
         _ = try ask.begin(plannedSessionID: UUID(), store: phone, wallMs: 1, monotonicMs: 0)
-        button = PhoneStartButton.make(ask, link: .connected)
+        button = PhoneStartButton.make(ask, link: .connected, workoutName: "Gym B")
         XCTAssertEqual(button.title, "Starting on watch…")
         XCTAssertTrue(button.isAsking)
         XCTAssertFalse(button.isEnabled)
 
         _ = ask.checkAnswer(monotonicMs: 10_000)
-        button = PhoneStartButton.make(ask, link: .notInReach)
+        button = PhoneStartButton.make(ask, link: .notInReach, workoutName: "Gym B")
         XCTAssertEqual(button.title, "Try again")
         XCTAssertTrue(button.isEnabled)
         XCTAssertFalse(button.isProminent)
         XCTAssertEqual(button.banner?.title, "No answer from the watch")
+        XCTAssertEqual(
+            button.banner?.detail, "Choose Gym B on the watch, or try again.", "the watch may have another one ready")
         // F3-02: the watch does not hold the plan as it is now, so `Start` there is no advice.
-        let waiting = PhoneStartButton.make(ask, link: .notInReach, planWaiting: true)
+        let waiting = PhoneStartButton.make(ask, link: .notInReach, planWaiting: true, workoutName: "Gym B")
         XCTAssertEqual(waiting.banner?.title, "Plan not on the watch yet")
         XCTAssertEqual(waiting.banner?.detail, "Open the watch app, then try again.")
         XCTAssertEqual(waiting.title, "Try again")
-        XCTAssertNil(PhoneStartButton.make(PhoneStartAsk(), link: .connected, planWaiting: true).banner)
+        XCTAssertNil(PhoneStartButton.make(PhoneStartAsk(), link: .connected, planWaiting: true, workoutName: "Gym B").banner)
         XCTAssertTrue(PhoneHaptic.noAnswer.isWarning)
     }
 

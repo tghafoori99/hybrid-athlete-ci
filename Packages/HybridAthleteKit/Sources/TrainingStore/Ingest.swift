@@ -45,8 +45,6 @@ extension AppDatabase {
             throw StoreError.invalid("operation came from this installation")
         }
         return try transaction("ingest") { db -> OperationReceipt in
-            // F3-05: only in a restored store.
-            if let reason = try Self.answerWithheldFigures(db, operation) { return try Self.receipt(operation, reason, me, db) }
             if let stored = try Row.fetchOne(
                 db, sql: """
                     SELECT sender_installation_id, sender_epoch, sequence, writer_generation, workout_id, kind,
@@ -60,14 +58,14 @@ extension AppDatabase {
                     // What the refused operation would have created is refused too.
                     try Self.recordRefusedStart(db, operation, .idReusedWithDifferentContent)
                     try Self.recordRefusedParent(db, operation, .idReusedWithDifferentContent)
-                    return try Self.receipt(operation, .idReusedWithDifferentContent, me, db)
+                    return Self.receipt(operation, .idReusedWithDifferentContent, me)
                 }
                 let storedText: String = stored["reason"]
                 guard let storedReason = ReceiptReason(rawValue: storedText) else {
                     throw StoreError.corruptRecord("operation_inbox.reason")
                 }
                 if storedReason.disposition != .deferred {
-                    return try Self.receipt(operation, storedReason, me, db)
+                    return Self.receipt(operation, storedReason, me)
                 }
                 let decision = try Self.decide(db, operation)
                 if decision == .committed {
@@ -80,7 +78,7 @@ extension AppDatabase {
                 }
                 // A deferred operation refused now: what depends on it is refused too.
                 try Self.recordRefusedParent(db, operation, decision)
-                return try Self.receipt(operation, decision, me, db)
+                return Self.receipt(operation, decision, me)
             }
 
             let sequenceTaken = try Bool.fetchOne(
@@ -118,7 +116,7 @@ extension AppDatabase {
             }
             try Self.recordRefusedStart(db, operation, decision)
             try Self.recordRefusedParent(db, operation, decision)
-            return try Self.receipt(operation, decision, me, db)
+            return Self.receipt(operation, decision, me)
         }
     }
 
@@ -140,7 +138,6 @@ extension AppDatabase {
             throw StoreError.invalid("receipt reason does not match its disposition")
         }
         return try transaction("acknowledgeOperation") { db -> Bool in
-            try Self.requirePhoneInUse(db, receipt.receiverEpoch, isRestored: receipt.isRestored)
             guard let row = try Row.fetchOne(
                 db, sql: """
                     SELECT wire, status, receiver_installation_id, receiver_epoch, receipt_reason
@@ -242,12 +239,10 @@ extension AppDatabase {
 
     // MARK: Deciding
 
-    static func receipt(
-        _ operation: WorkoutOperation, _ reason: ReceiptReason, _ me: InstallationIdentity, _ db: Database
-    ) throws -> OperationReceipt {
+    static func receipt(_ operation: WorkoutOperation, _ reason: ReceiptReason, _ me: InstallationIdentity) -> OperationReceipt {
         OperationReceipt(
             operation: operation, disposition: reason.disposition, reason: reason,
-            receiverInstallationID: me.installationID, receiverEpoch: me.databaseEpoch, isRestored: try isRestored(db))
+            receiverInstallationID: me.installationID, receiverEpoch: me.databaseEpoch)
     }
 
     /// Compares what arrived with the stored row, column by column and body byte for byte.

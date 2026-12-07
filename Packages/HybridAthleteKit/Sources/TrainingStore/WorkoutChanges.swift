@@ -292,15 +292,19 @@ extension AppDatabase {
     /// removals, its extra sets), which that phone would refuse or never settle. They keep their place
     /// in the outbox and go out once the phone says so. Everything else goes on.
     static func sendable(_ db: Database, _ entries: [OutboxEntry]) throws -> [OutboxEntry] {
-        let added = Set(try String.fetchAll(db, sql: """
+        let added = try addedBySwaps(db)
+        return entries.filter { entry -> Bool in !waitsForSupport(entry.operation, added) }
+    }
+
+    /// The exercises swaps added, and their slots.
+    private static func addedBySwaps(_ db: Database) throws -> Set<String> {
+        Set(try String.fetchAll(db, sql: """
             SELECT performed_exercise_id FROM swapped_exercise
             UNION ALL
             SELECT o.id FROM set_occurrence o JOIN swapped_exercise s ON s.performed_exercise_id = o.performed_exercise_id
             """))
-        return entries.filter { entry -> Bool in !waitsForSupport(entry.operation, added) }
     }
 
-    /// `added`: the exercises swaps added, and their slots.
     private static func waitsForSupport(_ operation: WorkoutOperation, _ added: Set<String>) -> Bool {
         let subject: UUID?
         switch operation.kind {
@@ -321,13 +325,15 @@ extension AppDatabase {
             arguments: [phone.uuidString])
     }
 
-    /// Changes wait that the phone takes: there is something to offer now.
+    /// The phone takes changes, and something that is held back without that is pending: a change, or
+    /// only a set whose change arrived before. There is something to offer now.
     static func changesWait(_ db: Database) throws -> Bool {
-        try Bool.fetchOne(
-            db, sql: """
-                SELECT EXISTS (SELECT 1 FROM operation_outbox WHERE status = 'pending' AND kind = 'changeWorkout')
-                   AND EXISTS (SELECT 1 FROM phone_support WHERE kind = 'changeWorkout')
-                """) ?? false
+        let supported = try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM phone_support WHERE kind = 'changeWorkout')") ?? false
+        guard supported else { return false }
+        let added = try addedBySwaps(db)
+        let pending = try outboxOperations(db, sql: "SELECT wire FROM operation_outbox WHERE status = 'pending'", [])
+        return pending.contains { operation -> Bool in waitsForSupport(operation, added) }
     }
 
     // MARK: Reads and records, shared by both devices

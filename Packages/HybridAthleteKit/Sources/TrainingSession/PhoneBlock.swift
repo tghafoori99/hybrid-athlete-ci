@@ -153,14 +153,11 @@ public struct PhoneBlockRow: Equatable, Sendable {
     public let stateText: String
     /// What `Start on watch` asks for. Only for a gym session still to do whose workout the plan has.
     public let plannedSessionID: UUID?
-    /// F4-05: this run is in the Workout app on the watch.
-    public internal(set) var isOnWatch = false
 
     public var accessibilityText: String {
         var parts = [title, detail]
         if isOptional, stateText != Self.optional { parts.append(Self.optional) }
         parts.append(stateText)
-        if isOnWatch { parts.append("On the watch") }
         return parts.joined(separator: ", ")
     }
 
@@ -261,13 +258,6 @@ public struct PhoneBlock: Equatable, Sendable {
     /// Today's sessions. Empty on a free day and before the start.
     public let today: [PhoneBlockRow]
 
-    /// F4-05: without a run there is nothing to send to the watch.
-    public var hasRuns: Bool {
-        weeks.contains { week -> Bool in
-            week.days.contains { day -> Bool in day.sessions.contains { row -> Bool in row.sport == .running } }
-        }
-    }
-
     /// The week the card on Plan shows.
     public var cardWeek: PhoneBlockWeek { weeks[currentWeek - 1] }
 
@@ -286,10 +276,7 @@ public struct PhoneBlock: Equatable, Sendable {
     }
 
     /// Nil without an active block. Ended blocks and blocks that are over are kept, not shown.
-    /// `onWatch`: the plans the Workout app holds (F4-05).
-    public static func make(
-        _ read: BlockStoreRead, library: PlanLibrary?, onWatch: Set<UUID> = [], nowMs: Int64, clock: PhoneClock
-    ) -> PhoneBlock? {
+    public static func make(_ read: BlockStoreRead, library: PlanLibrary?, nowMs: Int64, clock: PhoneClock) -> PhoneBlock? {
         let timeZone = clock.calendar.timeZone
         let today = TrainingDay(nowMs, timeZone: timeZone)
         guard let block = read.active(on: today) else { return nil }
@@ -300,11 +287,9 @@ public struct PhoneBlock: Equatable, Sendable {
                 PhoneBlockDay(
                     day: result.day, isToday: result.day == today,
                     sessions: result.sessions.map { item -> PhoneBlockRow in
-                        var row = PhoneBlockRow.make(
+                        PhoneBlockRow.make(
                             item.session, item.state, doneOn: item.recordDay, on: result.day, workouts: workouts,
                             startable: read.startable)
-                        if item.state == .toDo, let planID = item.planID { row.isOnWatch = onWatch.contains(planID) }
-                        return row
                     },
                     extras: result.extras.map { record -> PhoneBlockRow in PhoneBlockRow.extra(record, workouts: workouts) })
             }

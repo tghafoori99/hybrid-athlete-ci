@@ -13,21 +13,12 @@ public struct BlockRecord: Hashable, Sendable {
     public let startedAtMs: Int64
     /// The library workout a gym workout was started from, whichever version of it.
     public let libraryWorkoutID: UUID?
-    /// F4-05: the plan Apple says a run was started from.
-    public let plan: RunPlanLink?
-    /// F3-05: it had one, and a backup left it out.
-    public let isPlanWithheld: Bool
 
-    public init(
-        id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil, plan: RunPlanLink? = nil,
-        isPlanWithheld: Bool = false
-    ) {
+    public init(id: UUID, sport: Sport, startedAtMs: Int64, libraryWorkoutID: UUID? = nil) {
         self.id = id
         self.sport = sport
         self.startedAtMs = startedAtMs
         self.libraryWorkoutID = libraryWorkoutID
-        self.plan = plan
-        self.isPlanWithheld = isPlanWithheld
     }
 }
 
@@ -276,12 +267,8 @@ enum BlockRecords {
                 libraryWorkoutID: library.flatMap { text -> UUID? in UUID(uuidString: text) })
         }
         let runs = try AppDatabase.healthRunsRead(db)
-        let plans = try AppDatabase.runPlans(db)
-        let withheld = try AppDatabase.withheldRunPlans(db)
         for run in RunLedger(runs: runs.runs, decisions: runs.decisions).countedRuns {
-            records.append(BlockRecord(
-                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID],
-                isPlanWithheld: withheld.contains(run.healthUUID)))
+            records.append(BlockRecord(id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs))
         }
         for row in try Row.fetchAll(
             db, sql: """
@@ -374,17 +361,35 @@ enum BlockRecords {
     /// The new workouts that a session uses, as normal library workouts.
     static func addWorkouts(_ db: Database, _ draft: BlockDraft) throws {
         let used = draft.plan.workoutIDs
+        var added: [ExerciseDetails] = []
         for item in draft.newWorkouts where used.contains(item.details.id) {
             if try isInLibrary(db, item.details.id) { throw StoreError.conflict("another workout has this ID") }
             let checked = try item.details.validated()
-            try addExercises(db, item)
+            added += try addExercises(db, item)
             try LibraryRecords.write(db, checked)
+        }
+        // Last, because an alternative can come with a later workout.
+        try addAlternatives(db, added)
+    }
+
+    /// The alternatives of new exercises that the library has: itself, or the owner's own with the same name
+    /// and equipment.
+    private static func addAlternatives(_ db: Database, _ added: [ExerciseDetails]) throws {
+        for starter in added {
+            var known: [String] = []
+            for id in starter.alternatives {
+                guard let other = BlockTemplate.exercise(id) else { continue }
+                let found = try LibraryRecords.activeTwin(db, of: other) ?? id
+                guard found != starter.id, !known.contains(found) else { continue }
+                if try LibraryRecords.details(db, found) != nil { known.append(found) }
+            }
+            try LibraryRecords.writeAlternatives(db, starter.id, known)
         }
     }
 
     /// Makes sure the library has exactly the exercises the owner reviewed, and adds the new ones. Nothing is
-    /// put in the place of one that is gone, or that meanwhile means something else.
-    private static func addExercises(_ db: Database, _ workout: BlockNewWorkout) throws {
+    /// put in the place of one that is gone, or that meanwhile means something else. Returns the new ones.
+    private static func addExercises(_ db: Database, _ workout: BlockNewWorkout) throws -> [ExerciseDetails] {
         let changed = StoreError.invalid("Your exercises changed. Make the draft again.")
         var added: [ExerciseDetails] = []
         for id in workout.details.lines.map({ line -> String in line.exerciseID }) {
@@ -404,13 +409,7 @@ enum BlockRecords {
                 added.append(starter)
             }
         }
-        for starter in added {
-            var known: [String] = []
-            for id in starter.alternatives {
-                if try LibraryRecords.details(db, id) != nil { known.append(id) }
-            }
-            try LibraryRecords.writeAlternatives(db, starter.id, known)
-        }
+        return added
     }
 
     /// The version's own row goes last: it seals the others.

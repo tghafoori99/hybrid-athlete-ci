@@ -327,6 +327,10 @@ final class WorkoutChangesTests: XCTestCase {
         }
         XCTAssertEqual(try watch.blockedOperations().count, 0)
         XCTAssertEqual(try phone.summary(workoutID: workout.workoutID).status, .finished)
+        let held = try watch.rawCount("SELECT COUNT(*) FROM operation_outbox WHERE status = 'pending'")
+        XCTAssertGreaterThan(held, 0)
+        XCTAssertEqual(try watch.pendingOperations(), [], "nothing to send")
+        XCTAssertEqual(Int64(try watch.pendingOperationCount()), Int64(held), "Diagnostics counts what is held back")
 
         // The phone is updated: everything that waited is offered.
         XCTAssertTrue(try watch.recordPhoneSupport(
@@ -351,17 +355,22 @@ final class WorkoutChangesTests: XCTestCase {
             XCTAssertEqual(try kinds(), all)
         }
 
-        // An older phone says what it takes, and changes are not among it.
+        // The same phone's message from before its update comes late: what it takes only grows.
         try newPhoneSpeaks()
+        XCTAssertTrue(try watch.recordPhoneSupport(
+            PhoneSupport(senderInstallationID: phone.identity.installationID, kinds: ["sessionFigures"]), nowMs: 6))
+        XCTAssertEqual(try kinds(), all)
+
+        // An older phone says what it takes, and changes are not among it.
         try watch.recordPhoneSupport(PhoneSupport(senderInstallationID: old, kinds: ["sessionFigures"]), nowMs: 6)
         XCTAssertEqual(try kinds(), [.startWorkout])
 
         // Another phone's plan arrives; it has said nothing about changes.
         try newPhoneSpeaks()
-        try watch.hearPhone(UUID(), of: UUID(), installationID: old)
+        try watch.hearPhone(UUID(), installationID: old)
         XCTAssertEqual(try kinds(), [.startWorkout])
         try newPhoneSpeaks()
-        try watch.hearPhone(UUID(), of: UUID(), installationID: phone.identity.installationID)
+        try watch.hearPhone(UUID(), installationID: phone.identity.installationID)
         XCTAssertEqual(try kinds(), all, "the same phone's plan changes nothing")
 
         // A receipt from another phone.
@@ -532,7 +541,7 @@ final class WorkoutChangesTests: XCTestCase {
             return tables
         }
         XCTAssertFalse(tables.contains("workout_change"))
-        func dump(_ queue: any StoreAccess) throws -> [[DumpRow]] {
+        func dump(_ queue: DatabaseQueue) throws -> [[DumpRow]] {
             try queue.read { db -> [[DumpRow]] in
                 try tables.map { table -> [DumpRow] in try DumpRow.fetchAll(db, "SELECT * FROM \"\(table)\" ORDER BY rowid") }
             }

@@ -446,8 +446,6 @@ public struct WatchScreen: Equatable, Sendable {
     public internal(set) var changeFailed = false
     /// F3-03: the workout's time limit, nil for none.
     public internal(set) var timeLimitMinutes: Int64?
-    /// F3-03: the rest after a warm-up, from the watch's settings, for the time estimate.
-    public internal(set) var warmupRestSeconds = WatchSettings.defaults.warmupRestSeconds
 
     public init() {}
 
@@ -782,9 +780,7 @@ public final class WatchSession {
     /// the summary it reads the finished workout again, so an edit after finishing shows at once.
     public func reload(nowMs: Int64) {
         screen.restAlertHint = alerts.hint
-        let settings = try? store.watchSettings()
-        screen.askEffort = settings?.askEffort ?? false
-        screen.warmupRestSeconds = (settings ?? .defaults).warmupRestSeconds
+        screen.askEffort = (try? store.watchSettings().askEffort) ?? false
         if screen.phase == .summary {
             guard let workoutID = screen.workoutID else { return }
             do {

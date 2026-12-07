@@ -103,8 +103,11 @@ public struct PhoneStartButton: Equatable, Sendable {
     public let banner: PhoneBanner?
 
     /// `planWaiting`: the watch has not said that it holds the plan as it is now (F3-02). It starts
-    /// no older version, so that is then what to say.
-    public static func make(_ ask: PhoneStartAsk, link: PhoneLinkState, planWaiting: Bool = false) -> PhoneStartButton {
+    /// no older version, so that is then what to say. `workoutName`: the workout on the card. The
+    /// watch may have another one ready, so `Start` there is no advice without it.
+    public static func make(
+        _ ask: PhoneStartAsk, link: PhoneLinkState, planWaiting: Bool = false, workoutName: String
+    ) -> PhoneStartButton {
         switch ask.phase {
         case .ready:
             let hasWatch = link != .noWatchApp
@@ -118,7 +121,8 @@ public struct PhoneStartButton: Equatable, Sendable {
                 ? PhoneBanner(
                     tone: .caution, title: "Plan not on the watch yet", detail: "Open the watch app, then try again.")
                 : PhoneBanner(
-                    tone: .caution, title: "No answer from the watch", detail: "Press Start on the watch, or try again.")
+                    tone: .caution, title: "No answer from the watch",
+                    detail: "Choose \(workoutName) on the watch, or try again.")
             return PhoneStartButton(
                 title: "Try again", isAsking: false, isEnabled: true, isProminent: false, banner: banner)
         }

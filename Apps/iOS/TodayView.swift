@@ -68,11 +68,11 @@ struct TodayView: View {
         }
         if !sessions.isEmpty {
             BlockTodayView(
-                rows: sessions, canStart: today.nextUp != nil && !startButton.isAsking && model.link != .noWatchApp,
+                rows: sessions, canStart: today.nextUp != nil && !startButton("").isAsking && model.link != .noWatchApp,
                 start: { planned in start.start(planned) })
         }
         if let next = today.nextUpCard(plans, block: sessions, asked: start.ask.openWorkoutID) {
-            if let banner = startButton.banner {
+            if let banner = startButton(next.title).banner {
                 BannerView(
                     title: banner.title, detail: banner.detail, failed: banner.tone == .failed,
                     accessibilityText: banner.accessibilityText)
@@ -170,8 +170,9 @@ struct TodayView: View {
         }
     }
 
-    private var startButton: PhoneStartButton {
-        PhoneStartButton.make(start.ask, link: model.link, planWaiting: (plan.library?.waitingChanges ?? 0) > 0)
+    private func startButton(_ workoutName: String) -> PhoneStartButton {
+        PhoneStartButton.make(
+            start.ask, link: model.link, planWaiting: (plan.library?.waitingChanges ?? 0) > 0, workoutName: workoutName)
     }
 
     private func nextUp(_ card: PhoneNextUpCard) -> some View {
@@ -186,7 +187,7 @@ struct TodayView: View {
             ForEach(Array(card.exercises.enumerated()), id: \.offset) { _, line in
                 exerciseLine(line)
             }
-            StartOnWatchView(button: startButton) {
+            StartOnWatchView(button: startButton(card.title)) {
                 start.start(card.plannedSessionID)
             }
             .padding(.top, Theme.space8)
