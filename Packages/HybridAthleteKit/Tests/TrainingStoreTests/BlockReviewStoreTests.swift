@@ -247,6 +247,7 @@ final class BlockReviewStoreTests: XCTestCase {
             startedAtMs: BlockSample.noon(1), style: .gi, classMinutes: 60, sparringMinutes: 0, effort: 5),
             nowMs: BlockSample.noon(1))
         let before = try dumpAll(phone)
+        _ = try phone.reviewBlocks()
         _ = try phone.blockReviewAnswers()
         _ = try review(phone, blockID)
         XCTAssertEqual(try dumpAll(phone), before, "nothing before a tap")
@@ -352,12 +353,12 @@ final class BlockReviewStoreTests: XCTestCase {
     func testTheReviewIsOpenUntilItIsClosedOrAnotherBlockIsApproved() throws {
         let phone = try folder.open("phone", .phone)
         func shown(_ day: Int) throws -> [UUID?] {
-            let answers = try phone.blockReviewAnswers()
+            let blocks = try phone.reviewBlocks()
             let today = monday.adding(day)
-            return [answers.toReview(on: today)?.id, answers.soFar(on: today)?.id]
+            return [blocks.toReview(on: today)?.id, blocks.soFar(on: today)?.id]
         }
         func past(_ day: Int) throws -> [UUID] {
-            try phone.blockReviewAnswers().past(on: monday.adding(day)).map { block -> UUID in block.id }
+            try phone.reviewBlocks().past(on: monday.adding(day)).map { block -> UUID in block.id }
         }
         let first = try addBlock(phone)
         XCTAssertEqual(try shown(6), [nil, nil])
@@ -387,7 +388,7 @@ final class BlockReviewStoreTests: XCTestCase {
         try phone.endBlock(second, timeZone: BlockSample.utc, nowMs: BlockSample.noon(38))
         XCTAssertEqual(try shown(38), [second, nil])
         XCTAssertEqual(try past(38), [second, first])
-        XCTAssertEqual(try phone.blockReviewAnswers().before(second)?.id, first)
+        XCTAssertEqual(try phone.reviewBlocks().before(second)?.id, first)
     }
 
     func testWhatWasToBeTriedComesBackInTheNextReview() throws {
@@ -421,6 +422,137 @@ final class BlockReviewStoreTests: XCTestCase {
         XCTAssertEqual(words(try phone.blockReviewAnswers().due(in: third)), ["Two", "New", "Newer"])
         XCTAssertEqual(try phone.blockReviewAnswers().followUp(lines[0].id, in: second), .keep)
         XCTAssertNil(try phone.blockReviewAnswers().followUp(lines[1].id, in: third))
+    }
+
+    /// The next block is approved a week before it begins.
+    func testWhatABlockIsToTryIsFixedFromItsFirstDay() throws {
+        let phone = try folder.open("phone", .phone)
+        func approveBlock(from start: Int, on day: Int) throws -> UUID {
+            let draft = BlockSample.draft(BlockSample.plan([1: [BlockSample.bjj()]], start: monday.adding(start)))
+            try phone.approve(draft, day: day)
+            return draft.blockID
+        }
+        let first = try addBlock(phone)
+        try addLine(phone, first, "One", day: 28)
+        let second = try approveBlock(from: 35, on: 28)
+        XCTAssertTrue(try addLine(phone, first, "Two", day: 34))
+        XCTAssertTrue(try addLine(phone, first, "Three", day: 34))
+        let lines = try phone.blockReviewAnswers().due(in: second)
+        XCTAssertTrue(try answer(phone, first, .removed(lines[2].id), day: 34))
+        XCTAssertEqual(try words(phone.blockReviewAnswers().due(in: second)), ["One", "Two"])
+
+        let fixed = try phone.blockReviewAnswers().due(in: second)
+        let before = try dumpAll(phone)
+        for day in [35, 80] {
+            XCTAssertEqual(problem { try self.addLine(phone, first, "Late", day: day) }, .nextHasBegun)
+            XCTAssertEqual(problem { try self.answer(phone, first, .removed(lines[0].id), day: day) }, .nextHasBegun)
+            XCTAssertFalse(try addLine(phone, first, "One", day: day), "it is there")
+        }
+        XCTAssertEqual(try dumpAll(phone), before)
+        XCTAssertTrue(try answer(phone, first, .goal(.yes), day: 35), "the goal can still be answered")
+
+        // `Try again` is about the block after, and fixed from that one's first day.
+        XCTAssertTrue(try answer(phone, second, .followUp(fixed[0].id, .again), day: 63))
+        let third = try approveBlock(from: 70, on: 63)
+        XCTAssertTrue(try answer(phone, second, .followUp(fixed[0].id, .keep), day: 69))
+        XCTAssertTrue(try answer(phone, second, .followUp(fixed[0].id, .again), day: 69))
+        XCTAssertEqual(problem { try self.answer(phone, second, .followUp(fixed[0].id, .keep), day: 70) }, .nextHasBegun)
+        XCTAssertEqual(problem { try self.answer(phone, second, .followUp(fixed[1].id, .again), day: 70) }, .nextHasBegun)
+        XCTAssertTrue(try answer(phone, second, .followUp(fixed[1].id, .keep), day: 70))
+        XCTAssertTrue(try answer(phone, second, .followUp(fixed[1].id, .drop), day: 71))
+        XCTAssertEqual(try phone.blockReviewAnswers().due(in: second), fixed)
+        XCTAssertEqual(try phone.blockReviewAnswers().due(in: third), [fixed[0]])
+    }
+
+    /// Sport, words and measure. What the exercise was called at that moment does not count.
+    func testOneDecisionIsOneLineInBothOrders() throws {
+        let squat = LiftID(exerciseKey: "squat", equipmentKey: "barbell", loadConvention: .barTotal, implementCount: 1)
+        func draft(_ name: String) -> TryNextDraft {
+            TryNextDraft(sport: .gym, words: "Hold", measure: .bestSet(squat), exerciseName: name)
+        }
+        for isAddedFirst in [false, true] {
+            let name = "phone \(isAddedFirst)"
+            let phone = try folder.open(name, .phone)
+            func add(_ draft: TryNextDraft, _ blockID: UUID, day: Int) throws -> Bool {
+                try phone.addTryNext(draft, after: blockID, timeZone: BlockSample.utc, nowMs: BlockSample.noon(day))
+            }
+            let first = try addBlock(phone)
+            XCTAssertTrue(try add(draft("Squat"), first, day: 28))
+            let line = try XCTUnwrap(try phone.blockReviewAnswers().added(in: first).first)
+            let second = try addBlock(phone, from: 28)
+            XCTAssertTrue(try addLine(phone, second, "One", day: 56))
+            XCTAssertTrue(try addLine(phone, second, "Two", day: 56))
+            if isAddedFirst {
+                // There are three, and it is one of them.
+                XCTAssertTrue(try add(draft("Back squat"), second, day: 56))
+                XCTAssertTrue(try answer(phone, second, .followUp(line.id, .again), day: 56))
+            } else {
+                XCTAssertTrue(try answer(phone, second, .followUp(line.id, .again), day: 56))
+                XCTAssertFalse(try add(draft("Back squat"), second, day: 56))
+            }
+            let third = try addBlock(phone, from: 56)
+            let due = try phone.blockReviewAnswers().due(in: third)
+            XCTAssertEqual(words(due), ["Hold", "One", "Two"], name)
+            XCTAssertEqual(due.first, line, name)
+        }
+        // Another sport or another measure is another decision.
+        let one = TryNextDraft(sport: .running, words: "Same", measure: .longestRun)
+        XCTAssertFalse(one.isSame(as: TryNextDraft(sport: .running, words: "Same", measure: .weeklyRunMinutes)))
+        XCTAssertFalse(one.isSame(as: TryNextDraft(sport: .bjj, words: "Same", measure: .longestRun)))
+        XCTAssertFalse(one.isSame(as: TryNextDraft(sport: .running, words: "Other", measure: .longestRun)))
+    }
+
+    private final class Statements: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [String] = []
+
+        func add(_ text: String) {
+            lock.lock()
+            list.append(text)
+            lock.unlock()
+        }
+
+        func all() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return list
+        }
+    }
+
+    func testPlanAndTodayReadOnlyTheBlocksDaysNamesAndWhetherAReviewIsClosed() throws {
+        let phone = try folder.open("phone", .phone)
+        let first = try addBlock(phone)
+        // The new name counts from a day after the end.
+        let late = BlockSample.change(try phone.onlyBlock(), from: 21) { plan -> Void in plan.name = "Late" }
+        XCTAssertTrue(try phone.approve(late, day: 1))
+        try phone.endBlock(first, timeZone: BlockSample.utc, nowMs: BlockSample.noon(17))
+        let second = try addBlock(phone, from: 21)
+        let newest = try XCTUnwrap(try phone.allBlocks().last)
+        let soon = BlockSample.change(newest, from: 7) { plan -> Void in plan.name = "Soon" }
+        XCTAssertTrue(try phone.approve(soon, day: 22))
+        try answer(phone, first, .isClosed(true), day: 22)
+
+        let statements = Statements()
+        try phone.dbQueue.writeWithoutTransaction { db -> Void in db.trace { event in statements.add("\(event)") } }
+        let found = try phone.reviewBlocks().all
+        try phone.dbQueue.writeWithoutTransaction { db -> Void in db.trace(nil) }
+        let reads = statements.all().filter { text -> Bool in text.contains("training_block") }
+        XCTAssertEqual(reads.count, 1, "one query for every block")
+        for table in ["training_block_session", "training_block_week", "training_block_gym_limit", "block_review_line"] {
+            XCTAssertFalse(statements.all().contains { text -> Bool in text.contains(table) }, table)
+        }
+
+        XCTAssertEqual(found.map { block -> UUID in block.id }, [first, second])
+        XCTAssertEqual(found.map { block -> String in block.name }, ["Block", "Soon"])
+        XCTAssertEqual(found.map { block -> Bool in block.isClosed }, [true, false])
+        for (block, whole) in zip(found, try phone.allBlocks()) {
+            XCTAssertEqual(block.startDay, whole.startDay)
+            XCTAssertEqual(block.lastDay, whole.lastDay)
+            XCTAssertEqual(block.name, whole.version(on: whole.lastDay).name)
+            for day in 0..<60 {
+                XCTAssertEqual(block.isActive(on: monday.adding(day)), whole.isActive(on: monday.adding(day)), "day \(day)")
+            }
+        }
     }
 
     // MARK: R8
@@ -530,8 +662,42 @@ final class BlockReviewStoreTests: XCTestCase {
         try phone.restore(file)
         XCTAssertEqual(try phone.store.blockReviewAnswers(), answers)
         XCTAssertEqual(answers.goal(first), .partly)
-        // The runs are not in a backup: unknown until Health is read again, never missed.
-        XCTAssertFalse(try review(phone.store, first).runsAreKnown)
         XCTAssertTrue(try answer(phone.store, first, .goal(.yes), day: 30))
+    }
+
+    /// A backup has no runs, and an empty read can mean that Health gives no access.
+    func testAfterARestoreRunningIsUnknownUntilTheRunsAreBack() throws {
+        for hasPlan in [false, true] {
+            let name = "plan \(hasPlan)"
+            let phone = try BackupPhone(folder.url.appendingPathComponent(name))
+            let draft = BlockSample.draft(BlockSample.plan([4: [BlockSample.easy()]]))
+            try phone.store.approve(draft)
+            let atMs = BlockSample.noon(4)
+            let run = try phone.store.addRun(atMs: atMs, minutes: 20)
+            if hasPlan {
+                try phone.store.turnPlannedRuns(on: true)
+                let block = try phone.store.onlyBlock()
+                let planID = PlannedRun.planID(versionID: draft.versionID, day: monday.adding(4), place: 0)
+                XCTAssertTrue(try phone.store.recordRunPlans([run: planID], while: block))
+            }
+            try phone.store.readRuns(day: 27)
+            func figure() throws -> ReviewFigure? {
+                let found = try review(phone.store, draft.blockID)
+                XCTAssertEqual(found.candidates.isEmpty, !found.runsAreKnown, name)
+                return found.figure(.coreSessions, sport: .running)
+            }
+            XCTAssertEqual(try figure(), .sessions(done: 1, planned: 4), name)
+
+            try phone.restore(try phone.backup())
+            XCTAssertNil(try figure(), name)
+            try phone.store.readRuns(day: 28)
+            XCTAssertNil(try figure(), "an empty read, \(name)")
+            if hasPlan {
+                try phone.store.addRun(atMs: BlockSample.noon(-10), minutes: 30)
+                XCTAssertNil(try figure(), "another run says nothing about this one")
+            }
+            try phone.store.addRun(run, atMs: atMs, minutes: 20)
+            XCTAssertEqual(try figure(), .sessions(done: 1, planned: 4), name)
+        }
     }
 }

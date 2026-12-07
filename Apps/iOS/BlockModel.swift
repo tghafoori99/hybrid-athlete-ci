@@ -2,15 +2,17 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// What the block sheet opens with: the set-up of a new block, or a change to the current one.
+/// What the block sheet opens with: the set-up of a new block, a change to the current one, or a suggestion.
 enum BlockSheet: Identifiable {
     case setup(PhoneBlockSetup)
     case edit(BlockEditor)
+    case suggestion(PhoneSuggestion)
 
     var id: UUID {
         switch self {
         case .setup(let setup): return setup.id
         case .edit(let editor): return editor.id
+        case .suggestion(let shown): return shown.id
         }
     }
 }
@@ -28,6 +30,8 @@ final class BlockModel: ObservableObject {
     @Published var sheet: BlockSheet?
     /// F4-05: `Runs on the watch`, and which runs the Workout app holds.
     @Published private(set) var plannedRuns: PlannedRunsSwitch
+    /// F5-02: the suggestion and the marks. Nil without an active block.
+    @Published private(set) var latestSuggestions: PhoneSuggestions?
     private let syncer: PlannedRunSyncer?
 
     private init() {
@@ -46,6 +50,9 @@ final class BlockModel: ObservableObject {
             // F4-05: approved, changed or ended, or something was trained.
             syncRuns()
         }
+        // F5-02: made again each time, because the time is one of the facts.
+        let facts = try? ProbeModel.shared.store?.blockFacts()
+        latestSuggestions = facts.map { facts in PhoneSuggestions(facts) }
         ReviewModel.shared.reload()
     }
 
@@ -59,7 +66,9 @@ final class BlockModel: ObservableObject {
 
     func openSetup() {
         guard let read else { return }
-        sheet = .setup(PhoneBlockSetup(read, runs: RunsModel.shared.runs, nowMs: WallClock.nowMs()))
+        let nowMs = WallClock.nowMs()
+        ReviewModel.shared.readReminder(nowMs: nowMs)
+        sheet = .setup(PhoneBlockSetup(read, runs: RunsModel.shared.runs, nowMs: nowMs))
     }
 
     func openEditor() {
@@ -72,7 +81,10 @@ final class BlockModel: ObservableObject {
     }
 
     func approve(_ editor: BlockEditor) -> BlockApproveOutcome {
-        let outcome = editor.approve(to: ProbeModel.shared.store)
+        committed(editor.approve(to: ProbeModel.shared.store))
+    }
+
+    private func committed(_ outcome: BlockApproveOutcome) -> BlockApproveOutcome {
         // New workouts reach the watch as after any other edit of the library.
         if outcome == .approved { ProbeModel.shared.commandCommitted() }
         reload()
@@ -83,6 +95,35 @@ final class BlockModel: ObservableObject {
         let outcome = BlockEndOutcome.end(blockID, on: ProbeModel.shared.store)
         reload()
         return outcome
+    }
+
+    // MARK: F5-02
+
+    /// As of `model`'s time: nothing is shown that was made for another day.
+    func suggestions(_ model: PhoneModel) -> PhoneSuggestions? {
+        guard let latest = latestSuggestions,
+              latest.isCurrent(nowMs: model.nowMs, timeZone: model.clock.calendar.timeZone)
+        else { return nil }
+        return latest
+    }
+
+    /// Nothing is stored before `Approve` or `Not now`.
+    func open(_ shown: PhoneSuggestion) { sheet = .suggestion(shown) }
+
+    func approve(_ shown: PhoneSuggestion) -> BlockApproveOutcome {
+        committed(shown.approve(to: ProbeModel.shared.store))
+    }
+
+    func decline(_ shown: PhoneSuggestion) -> String? {
+        let problem = shown.decline(on: ProbeModel.shared.store)
+        reload()
+        return problem
+    }
+
+    func mark(_ day: TrainingDay, as mark: BlockDayMark?) -> String? {
+        let problem = PhoneSuggestions.mark(day, as: mark, on: ProbeModel.shared.store)
+        reload()
+        return problem
     }
 
     // MARK: F4-05

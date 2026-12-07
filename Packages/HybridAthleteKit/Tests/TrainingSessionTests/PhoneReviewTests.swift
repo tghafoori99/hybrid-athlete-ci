@@ -79,7 +79,12 @@ final class PhoneReviewTests: XCTestCase {
     }
 
     private func reviews(day: Int) throws -> PhoneReviews {
-        PhoneReviews.make(try phone.blockReviewAnswers(), nowMs: noon(day), clock: clock)
+        PhoneReviews.make(try phone.reviewBlocks(), nowMs: noon(day), clock: clock)
+    }
+
+    private func reminder(day: Int) throws -> [String] {
+        PhoneTryNext.reminder(try phone.blockReviewAnswers(), nowMs: noon(day), clock: clock)
+            .map { line -> String in line.words }
     }
 
     private func add(_ draft: TryNextDraft, _ blockID: UUID, day: Int) -> String? {
@@ -151,18 +156,33 @@ final class PhoneReviewTests: XCTestCase {
     }
 
     func testWhatIsNotKnownIsSaidAndNeverZero() throws {
-        // Runs were planned, and Health was never read.
+        // Runs were planned, and Health gave none.
         let first = try addBlock(from: 0, name: "First")
+        try phone.recordHealthRunImport(nowMs: noon(28))
         let unread = try screen(first, day: 28)
         XCTAssertTrue(unread.runsAreUnknown)
         XCTAssertNil(unread.running)
         XCTAssertNil(unread.load)
+        XCTAssertEqual(unread.noLoad, "No gym or BJJ in these weeks. Runs not known.")
         XCTAssertEqual(unread.sports.map { sport -> String in sport.core }, ["–", "0 of 4"])
-        XCTAssertEqual(unread.sports.first?.accessibilityText, "Running, Runs were not read from Health.")
+        XCTAssertEqual(
+            unread.sports.first?.accessibilityText, "Running, Runs not known: none from Health, or not all yet.")
         XCTAssertEqual(unread.weeks.first?.accessibilityText, "Week 1, BJJ missed, Running not known")
+        // A rated session: the runs that are missing are not in the count, and its text says so.
+        try addBJJ([1], effort: 6)
+        let rated = try XCTUnwrap(try screen(first, day: 28).load).weeks
+        XCTAssertEqual(rated.map { week -> String in week.load }, ["540 AU", "–", "–", "–"])
+        XCTAssertEqual(
+            rated.prefix(2).map { week -> String in week.coverage },
+            ["1 of 1 session rated · runs not known", "No gym or BJJ · runs not known"])
+        XCTAssertTrue(rated[0].accessibilityText.hasSuffix("load 540 AU, 1 of 1 session rated · runs not known"))
+
         // Read: two runs in one week, one without a time, and one alone without a time.
         try addRuns([4: 30, 5: nil, 11: nil])
-        let running = try XCTUnwrap(try screen(first, day: 28).running)
+        let known = try screen(first, day: 28)
+        XCTAssertEqual(known.noLoad, "No sessions in these weeks.")
+        XCTAssertEqual(known.load?.weeks.last?.coverage, "No sessions")
+        let running = try XCTUnwrap(known.running)
         XCTAssertEqual(running.weeks.map { week -> String in week.text }, [
             "30 of 20 min · 1 without time", "– of 20 min · 1 without time", "0 of 20 min", "0 of 20 min",
         ])
@@ -203,13 +223,31 @@ final class PhoneReviewTests: XCTestCase {
             ["Row · Barbell", "Row · Dumbbells", "Squat"])
     }
 
+    func testABestSetSaysWhichHistoryItIs() {
+        func title(_ equipment: String, _ convention: LoadConvention, count: Int64 = 1) -> String {
+            let id = LiftID(
+                exerciseKey: "row", equipmentKey: equipment, loadConvention: convention, implementCount: count)
+            return PhoneMeasure(.bestSet(id), exerciseName: "Row").title
+        }
+        XCTAssertEqual(title("barbell", .barTotal), "Best set: Row · Barbell · bar, total")
+        XCTAssertEqual(title("barbell", .total), "Best set: Row · Barbell · total load")
+        XCTAssertEqual(title("two-dumbbells", .perDumbbell, count: 2), "Best set: Row · Dumbbells · per dumbbell")
+        XCTAssertEqual(title("two-dumbbells", .perDumbbell), "Best set: Row · Dumbbells · per dumbbell · × 1")
+        // The stored line says the same, in the review, the reminder and the follow-up.
+        let id = LiftID(exerciseKey: "row", equipmentKey: "barbell", loadConvention: .barTotal, implementCount: 1)
+        let line = TryNextLine(
+            id: UUID(), blockID: UUID(),
+            draft: TryNextDraft(sport: .gym, words: "Hold", measure: .bestSet(id), exerciseName: "Row"))
+        XCTAssertEqual(PhoneTryNext.make(line, canRemove: false).measure, "Best set: Row · Barbell · bar, total")
+    }
+
     // MARK: Decisions
 
     func testATapStoresALineAndTheNextSetUpRemindsOfIt() throws {
         let blockID = try addFirstBlock()
         let before = try phone.trainingBlocks(timeZone: zone, nowMs: noon(28))
         let offered = try XCTUnwrap(try screen(blockID, day: 28).decisions).candidates
-        XCTAssertEqual(try reviews(day: 28).reminder, [], "nothing before a tap")
+        XCTAssertEqual(try reminder(day: 28), [], "nothing before a tap")
         for item in offered {
             XCTAssertNil(add(item.draft, blockID, day: 28))
             XCTAssertNil(add(item.draft, blockID, day: 28))
@@ -239,8 +277,7 @@ final class PhoneReviewTests: XCTestCase {
         form.words = "Another"
         XCTAssertEqual(add(form.draft, blockID, day: 28), "Three at most. Take one out first.")
 
-        let reminder = try reviews(day: 28).reminder
-        XCTAssertEqual(reminder.map { line -> String in line.words }, ["Keep it as it is", "Plan fewer", "One slow run"])
+        XCTAssertEqual(try reminder(day: 28), ["Keep it as it is", "Plan fewer", "One slow run"])
         XCTAssertEqual(
             try phone.trainingBlocks(timeZone: zone, nowMs: noon(28)), before, "the set-up starts from the same")
         // A line that was taken out is offered again.
@@ -292,30 +329,41 @@ final class PhoneReviewTests: XCTestCase {
             TryNextDraft(sport: .running, words: "One slow run", measure: .longestRun),
         ]
         for draft in drafts { XCTAssertNil(add(draft, first, day: 28)) }
+        let line = try XCTUnwrap(try XCTUnwrap(try screen(first, day: 28).decisions).lines.first)
+        XCTAssertNil(answer(.removed(line.id), first, day: 28))
+        XCTAssertNil(add(drafts[0], first, day: 28))
         let second = try addBlock(from: 28, name: "Second")
-        XCTAssertFalse(try XCTUnwrap(try screen(first, day: 28).decisions).canPlanNext)
+        // It has begun: the review before it offers nothing to add or take out any more.
+        let begun = try XCTUnwrap(try screen(first, day: 28).decisions)
+        XCTAssertFalse(begun.canPlanNext)
+        XCTAssertEqual(begun.lines.map { line -> Bool in line.canRemove }, [false, false, false])
+        XCTAssertNil(begun.form)
+        XCTAssertEqual(answer(.removed(begun.lines[0].id), first, day: 28), "The next block has begun.")
         // BJJ 3 of 4; 30 and 45 minutes of running in four weeks.
         try addBJJ([29, 36, 43])
         try addRuns([32: 30, 39: 45])
 
         let soFar = try screen(second, day: 35)
-        XCTAssertEqual(soFar.tried.map { item -> String in item.result }, ["2 of 4 → 1 of 1", "30 min → 30 min", "40 min → 30 min"])
+        XCTAssertEqual(
+            soFar.tried.map { item -> String in item.result }, ["30 min → 30 min", "40 min → 30 min", "2 of 4 → 1 of 1"])
         XCTAssertNil(soFar.decisions)
 
         // 120 over 4 weeks is 30; 75 over 4 weeks is 18.75.
         var shown = try screen(second, day: 56)
-        XCTAssertEqual(shown.tried.map { item -> String in item.words }, ["Plan fewer", "Shorter weeks", "One slow run"])
+        XCTAssertEqual(shown.tried.map { item -> String in item.words }, ["Shorter weeks", "One slow run", "Plan fewer"])
         XCTAssertEqual(
-            shown.tried.map { item -> String in item.measure }, ["Core sessions done", "Running per week", "Longest run"])
-        XCTAssertEqual(shown.tried.map { item -> String in item.result }, ["2 of 4 → 3 of 4", "30 min → 19 min", "40 min → 45 min"])
-        XCTAssertEqual(shown.tried.first?.accessibilityText, "BJJ, Plan fewer, Core sessions done, from 2 of 4 to 3 of 4")
+            shown.tried.map { item -> String in item.measure }, ["Running per week", "Longest run", "Core sessions done"])
+        XCTAssertEqual(
+            shown.tried.map { item -> String in item.result }, ["30 min → 19 min", "40 min → 45 min", "2 of 4 → 3 of 4"])
+        XCTAssertEqual(shown.tried.last?.accessibilityText, "BJJ, Plan fewer, Core sessions done, from 2 of 4 to 3 of 4")
+        XCTAssertEqual(shown.tried.first?.choices, [.keep, .drop, .again])
         XCTAssertEqual(ReviewText.triedNote, "Other things changed too, so this shows what happened, not why.")
 
         // The answers, and what goes on to the block after.
-        XCTAssertNil(answer(.followUp(shown.tried[0].id, .keep), second, day: 56))
-        XCTAssertNil(answer(.followUp(shown.tried[1].id, .again), second, day: 56))
+        XCTAssertNil(answer(.followUp(shown.tried[2].id, .keep), second, day: 56))
+        XCTAssertNil(answer(.followUp(shown.tried[0].id, .again), second, day: 56))
         shown = try screen(second, day: 56)
-        XCTAssertEqual(shown.tried.map { item -> FollowUpAnswer? in item.answer }, [.keep, .again, nil])
+        XCTAssertEqual(shown.tried.map { item -> FollowUpAnswer? in item.answer }, [.again, nil, .keep])
         let lines = try XCTUnwrap(shown.decisions).lines
         XCTAssertEqual(lines.map { line -> String in line.words }, ["Shorter weeks"])
         XCTAssertEqual(lines.map { line -> Bool in line.canRemove }, [false], "it was added in the review before")
@@ -324,7 +372,36 @@ final class PhoneReviewTests: XCTestCase {
         try addRuns([46: nil])
         XCTAssertEqual(
             try screen(second, day: 56).tried.map { item -> String in item.result },
-            ["2 of 4 → 3 of 4", "Not enough to tell", "Not enough to tell"])
+            ["Not enough to tell", "Not enough to tell", "2 of 4 → 3 of 4"])
+
+        // The block after has begun: `Try again` is neither given nor taken back.
+        _ = try addBlock(from: 56, name: "Third")
+        shown = try screen(second, day: 56)
+        XCTAssertEqual(shown.tried.map { item -> [FollowUpAnswer] in item.choices }, [[], [.keep, .drop], [.keep, .drop]])
+    }
+
+    /// 2 of 4 again: what is tried again is not offered a second time.
+    func testACandidateThatIsTriedAgainIsNotOffered() throws {
+        let first = try addFirstBlock()
+        XCTAssertNil(add(TryNextDraft(sport: .bjj, words: "Plan fewer", measure: .coreSessions), first, day: 28))
+        // There is room in the first review, until the second block begins.
+        let open = try XCTUnwrap(try screen(first, day: 28).decisions)
+        XCTAssertNotNil(open.form)
+        XCTAssertEqual(open.candidates.map { item -> String in item.draft.words }, ["Keep it as it is"])
+        let second = try addBlock(from: 28, name: "Second")
+        let fixed = try XCTUnwrap(try screen(first, day: 28).decisions)
+        XCTAssertNil(fixed.form)
+        XCTAssertEqual(fixed.candidates, [])
+        try addBJJ([29, 36])
+        func offered() throws -> [String] {
+            let candidates = try XCTUnwrap(try screen(second, day: 56).decisions).candidates
+            return candidates.filter { item -> Bool in item.draft.sport == .bjj }
+                .map { item -> String in item.draft.words }
+        }
+        XCTAssertEqual(try offered(), ["Plan fewer"])
+        let tried = try XCTUnwrap(try screen(second, day: 56).tried.first)
+        XCTAssertNil(answer(.followUp(tried.id, .again), second, day: 56))
+        XCTAssertEqual(try offered(), [])
     }
 
     // MARK: R9

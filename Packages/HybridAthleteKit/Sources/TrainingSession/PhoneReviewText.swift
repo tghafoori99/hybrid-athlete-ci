@@ -17,8 +17,7 @@ public enum ReviewText {
     public static let allLifts = "All"
     public static let noLifts = "No exercise in 2 workouts."
     public static let effort = "Effort"
-    public static let noSessions = "No sessions in these weeks."
-    public static let runsUnknown = "Runs were not read from Health."
+    public static let runsUnknown = "Runs not known: none from Health, or not all yet."
 
     public static let tried = "Tried"
     public static let triedNote = "Other things changed too, so this shows what happened, not why."
@@ -41,6 +40,8 @@ public enum ReviewText {
     static let optional = "optional"
     static let extra = "extra"
     static let lighterWeek = "lighter week"
+    static let noSessions = "No sessions in these weeks."
+    static let noOtherSessions = "No gym or BJJ in these weeks. Runs not known."
     static let noReserve = "Reps in reserve not recorded"
     static let noPace = "Pace: no two runs alike with effort rated"
 
@@ -80,6 +81,15 @@ public enum ReviewText {
         case .extra: return extra
         case .unknown: return "not known"
         }
+    }
+
+    // MARK: Effort
+
+    /// As in Progress. "1 of 1 session rated · runs not known": a run that is missing is in no count.
+    static func coverage(_ totals: SessionTotals, runsAreKnown: Bool) -> String {
+        let text = ProgressText.coverage(totals)
+        if runsAreKnown { return text }
+        return totals.sessions == 0 ? "No gym or BJJ · runs not known" : "\(text) · runs not known"
     }
 
     // MARK: Gym
@@ -153,10 +163,20 @@ public enum ReviewText {
     static func measure(_ measure: ReviewMeasure, exerciseName: String?) -> String {
         switch measure {
         case .coreSessions: return "Core sessions done"
-        case .bestSet(let id): return "Best set: \(DisplayText.exerciseName(id.exerciseKey, planned: exerciseName))"
+        case .bestSet(let id): return "Best set: \(history(id, exerciseName: exerciseName))"
         case .weeklyRunMinutes: return "Running per week"
         case .longestRun: return "Longest run"
         }
+    }
+
+    /// "Row · Barbell · bar, total": what tells one history from another.
+    private static func history(_ id: LiftID, exerciseName: String?) -> String {
+        var parts = [
+            DisplayText.exerciseName(id.exerciseKey, planned: exerciseName), PhoneWords.equipmentName(id.equipmentKey),
+            PhoneWords.countedAs(id.loadConvention).lowercased(),
+        ]
+        if id.implementCount != id.loadConvention.libraryImplementCount { parts.append("× \(id.implementCount)") }
+        return parts.joined(separator: " · ")
     }
 
     static func figure(_ figure: ReviewFigure) -> String {
@@ -178,6 +198,7 @@ public enum ReviewText {
         case .full: return "Three at most. Take one out first."
         case .notOver: return "This block still runs."
         case .unknownLine: return "The review changed. Open it again."
+        case .nextHasBegun: return "The next block has begun."
         }
     }
 }

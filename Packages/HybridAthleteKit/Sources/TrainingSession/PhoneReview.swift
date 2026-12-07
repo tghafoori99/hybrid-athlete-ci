@@ -76,7 +76,7 @@ public struct PhoneReviewLift: Equatable, Identifiable, Sendable {
 
 public struct PhoneRunWeek: Equatable, Identifiable, Sendable {
     public let number: Int
-    /// Nil when no run of the week has a time, or Health was not read.
+    /// Nil when no run of the week has a time.
     public let minutes: Int64?
     public let planned: Int64
     /// "58 of 70 min".
@@ -120,11 +120,15 @@ public struct PhoneFollowUp: Equatable, Identifiable, Sendable {
     /// "8 of 12 → 9 of 10", or `Not enough to tell`.
     public let result: String
     public let answer: FollowUpAnswer?
+    /// What can be answered. Once the next block has begun, `Try again` can neither be given nor taken back.
+    public let choices: [FollowUpAnswer]
     public let accessibilityText: String
 
     static func make(
-        _ line: TryNextLine, before: BlockReview?, now: BlockReview, answer: FollowUpAnswer?
+        _ line: TryNextLine, before: BlockReview?, now: BlockReview, answer: FollowUpAnswer?, isFixed: Bool
     ) -> PhoneFollowUp {
+        var choices = FollowUpAnswer.allCases
+        if isFixed { choices = answer == .again ? [] : [.keep, .drop] }
         let draft = line.draft
         let measure = ReviewText.measure(draft.measure, exerciseName: draft.exerciseName)
         var result = ReviewText.notEnough
@@ -137,6 +141,7 @@ public struct PhoneFollowUp: Equatable, Identifiable, Sendable {
         }
         return PhoneFollowUp(
             id: line.id, sport: draft.sport, words: draft.words, measure: measure, result: result, answer: answer,
+            choices: choices,
             accessibilityText: [ProgressText.sport(draft.sport), draft.words, measure, spoken].joined(separator: ", "))
     }
 }
@@ -154,6 +159,13 @@ public struct PhoneTryNext: Equatable, Identifiable, Sendable {
         PhoneTryNext(
             id: line.id, sport: line.draft.sport, words: line.draft.words,
             measure: ReviewText.measure(line.draft.measure, exerciseName: line.draft.exerciseName), canRemove: canRemove)
+    }
+
+    /// What was to be tried, for the set-up of the next block.
+    public static func reminder(_ answers: BlockReviewAnswers, nowMs: Int64, clock: PhoneClock) -> [PhoneTryNext] {
+        answers.reminder(on: TrainingDay(nowMs, timeZone: clock.calendar.timeZone)).map { line -> PhoneTryNext in
+            PhoneTryNext.make(line, canRemove: false)
+        }
     }
 }
 
@@ -182,13 +194,13 @@ public struct PhoneReviewCandidate: Equatable, Sendable {
 public struct PhoneMeasure: Hashable, Sendable {
     public let measure: ReviewMeasure
     public let exerciseName: String?
-    public let title: String
 
-    init(_ measure: ReviewMeasure, exerciseName: String? = nil, title: String? = nil) {
+    init(_ measure: ReviewMeasure, exerciseName: String? = nil) {
         self.measure = measure
         self.exerciseName = exerciseName
-        self.title = title ?? ReviewText.measure(measure, exerciseName: exerciseName)
     }
+
+    public var title: String { ReviewText.measure(measure, exerciseName: exerciseName) }
 }
 
 /// A line the owner writes. A value only.
@@ -227,9 +239,9 @@ public struct PhoneReviewDecisions: Equatable, Sendable {
     public let goal: String?
     public let goalAnswer: GoalAnswer?
     public let lines: [PhoneTryNext]
-    /// Those not added yet. None when there is no room.
+    /// Those not added yet. None when no line can be added.
     public let candidates: [PhoneReviewCandidate]
-    /// Nil when there is no room for another line.
+    /// Nil when no line can be added: there is no room, or the next block has begun.
     public let form: PhoneTryNextForm?
     public let isClosed: Bool
     public let canPlanNext: Bool
@@ -250,12 +262,14 @@ public struct PhoneReview: Equatable, Sendable {
     public let sports: [PhoneReviewSport]
     public let weeks: [PhoneReviewWeek]
     public let lifts: [PhoneReviewLift]
-    /// Nil without a planned or a done run, and when Health was not read.
+    /// Nil without a planned or a done run, and when running is not known.
     public let running: PhoneReviewRunning?
-    /// Runs were planned, and Health was not read.
+    /// Runs were planned or done, and running is not known.
     public let runsAreUnknown: Bool
     /// Nil without a session.
     public let load: PhoneWeekPart?
+    /// What stands in the place of `load`.
+    public let noLoad: String
     /// Nil while the block runs.
     public let decisions: PhoneReviewDecisions?
 
@@ -270,7 +284,9 @@ public struct PhoneReview: Equatable, Sendable {
         let hasRuns = review.sports.contains { sport -> Bool in sport.sport == .running }
         let load = PhoneWeekPart.make(
             review.weeks.map { week -> TrainingWeek in week.training }, runsConnected: review.runsAreKnown, nowMs: nowMs,
-            clock: clock)
+            clock: clock,
+            describe: { totals -> String in ReviewText.coverage(totals, runsAreKnown: review.runsAreKnown) })
+        let isFixed = answers.blocks.nextHasBegun(after: blockID, on: today)
         let titles = liftTitles(review.lifts)
         var note: String?
         if review.isSoFar { note = ReviewText.wholeWeeks(review.weeks.count) }
@@ -278,7 +294,8 @@ public struct PhoneReview: Equatable, Sendable {
         return PhoneReview(
             blockID: blockID, name: review.name, dates: ReviewText.dates(read.block.startDay, review.lastDay), note: note,
             tried: answers.due(in: blockID).map { line -> PhoneFollowUp in
-                PhoneFollowUp.make(line, before: before, now: review, answer: answers.followUp(line.id, in: blockID))
+                PhoneFollowUp.make(
+                    line, before: before, now: review, answer: answers.followUp(line.id, in: blockID), isFixed: isFixed)
             },
             sports: review.sports.map { sport -> PhoneReviewSport in PhoneReviewSport.make(sport) },
             weeks: review.weeks.map { week -> PhoneReviewWeek in PhoneReviewWeek.make(week) },
@@ -287,7 +304,8 @@ public struct PhoneReview: Equatable, Sendable {
             },
             running: hasRuns && review.runsAreKnown ? PhoneReviewRunning.make(review) : nil,
             runsAreUnknown: hasRuns && !review.runsAreKnown, load: load.empty == nil ? load : nil,
-            decisions: review.isSoFar ? nil : decisions(review, titles: titles, answers, today: today))
+            noLoad: review.runsAreKnown ? ReviewText.noSessions : ReviewText.noOtherSessions,
+            decisions: review.isSoFar ? nil : decisions(review, answers, isFixed: isFixed, today: today))
     }
 
     static func liftTitles(_ lifts: [LiftReview]) -> [String] {
@@ -299,22 +317,23 @@ public struct PhoneReview: Equatable, Sendable {
     }
 
     private static func decisions(
-        _ review: BlockReview, titles: [String], _ answers: BlockReviewAnswers, today: TrainingDay
+        _ review: BlockReview, _ answers: BlockReviewAnswers, isFixed: Bool, today: TrainingDay
     ) -> PhoneReviewDecisions {
         let blockID = review.block.id
-        let added = answers.added(in: blockID)
         let openLines = answers.openLines(after: blockID)
-        let hasRoom = openLines.count < BlockReviewAnswers.maximumLines
+        let canAdd = !isFixed && openLines.count < BlockReviewAnswers.maximumLines
         let offered = review.candidates.map { item -> PhoneReviewCandidate in PhoneReviewCandidate.make(item) }
-            .filter { item -> Bool in !added.contains { line -> Bool in line.draft == item.draft } }
-        let lifts = zip(review.lifts, titles).map { lift, title -> PhoneMeasure in
-            PhoneMeasure(.bestSet(lift.id), exerciseName: lift.name, title: title)
+            .filter { item -> Bool in !openLines.contains { line -> Bool in line.draft.isSame(as: item.draft) } }
+        let lifts = review.lifts.map { lift -> PhoneMeasure in
+            PhoneMeasure(.bestSet(lift.id), exerciseName: lift.name)
         }
         return PhoneReviewDecisions(
             goal: review.goal, goalAnswer: answers.goal(blockID),
-            lines: openLines.map { line -> PhoneTryNext in PhoneTryNext.make(line, canRemove: line.blockID == blockID) },
-            candidates: hasRoom ? offered : [], form: hasRoom ? PhoneTryNextForm(lifts) : nil,
-            isClosed: answers.isClosed(blockID), canPlanNext: answers.isNewest(blockID, on: today))
+            lines: openLines.map { line -> PhoneTryNext in
+                PhoneTryNext.make(line, canRemove: !isFixed && line.blockID == blockID)
+            },
+            candidates: canAdd ? offered : [], form: canAdd ? PhoneTryNextForm(lifts) : nil,
+            isClosed: answers.isClosed(blockID), canPlanNext: answers.blocks.isNewest(blockID, on: today))
     }
 }
 
@@ -332,32 +351,27 @@ public struct PhonePastBlock: Equatable, Identifiable, Sendable {
         (isClosed ? [name, dates, ReviewText.closed] : [name, dates]).joined(separator: ", ")
     }
 
-    static func make(_ block: TrainingBlock, _ answers: BlockReviewAnswers) -> PhonePastBlock {
+    static func make(_ block: ReviewBlock) -> PhonePastBlock {
         PhonePastBlock(
-            id: block.id, name: block.version(on: block.lastDay).name,
-            dates: ReviewText.dates(block.startDay, block.lastDay), isClosed: answers.isClosed(block.id))
+            id: block.id, name: block.name, dates: ReviewText.dates(block.startDay, block.lastDay),
+            isClosed: block.isClosed)
     }
 }
 
-/// What Plan, the week view and the set-up of a block show of reviews.
+/// What Plan and the week view show of reviews.
 public struct PhoneReviews: Equatable, Sendable {
     public let toReview: PhonePastBlock?
     /// The running block, once a whole week of it is over.
     public let soFar: UUID?
     /// Newest first.
     public let past: [PhonePastBlock]
-    /// What was to be tried in the next block.
-    public let reminder: [PhoneTryNext]
 
-    public static func make(_ answers: BlockReviewAnswers, nowMs: Int64, clock: PhoneClock) -> PhoneReviews {
+    public static func make(_ blocks: ReviewBlocks, nowMs: Int64, clock: PhoneClock) -> PhoneReviews {
         let today = TrainingDay(nowMs, timeZone: clock.calendar.timeZone)
         return PhoneReviews(
-            toReview: answers.toReview(on: today).map { block -> PhonePastBlock in PhonePastBlock.make(block, answers) },
-            soFar: answers.soFar(on: today)?.id,
-            past: answers.past(on: today).map { block -> PhonePastBlock in PhonePastBlock.make(block, answers) },
-            reminder: answers.reminder(on: today).map { line -> PhoneTryNext in
-                PhoneTryNext.make(line, canRemove: false)
-            })
+            toReview: blocks.toReview(on: today).map { block -> PhonePastBlock in PhonePastBlock.make(block) },
+            soFar: blocks.soFar(on: today)?.id,
+            past: blocks.past(on: today).map { block -> PhonePastBlock in PhonePastBlock.make(block) })
     }
 }
 

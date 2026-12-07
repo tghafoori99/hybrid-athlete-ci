@@ -147,14 +147,18 @@ public struct PhoneWeekPart: Equatable, Sendable {
         weeks.first { week -> Bool in week.label == label } ?? weeks.last
     }
 
-    static func make(_ weeks: [TrainingWeek], runsConnected: Bool, nowMs: Int64, clock: PhoneClock) -> PhoneWeekPart {
+    /// `describe` says how much of a week is known (F5-05).
+    static func make(
+        _ weeks: [TrainingWeek], runsConnected: Bool, nowMs: Int64, clock: PhoneClock,
+        describe: (SessionTotals) -> String = { totals -> String in ProgressText.coverage(totals) }
+    ) -> PhoneWeekPart {
         var figures: [PhoneWeekFigures] = []
         var bars: [PhoneLoadBar] = []
         for week in weeks {
             let label = clock.dayAndMonth(week.weekStartMs)
             let title = clock.weekTitle(week.weekStartMs, nowMs: nowMs)
             let load = ProgressText.load(week.total.load)
-            let coverage = ProgressText.coverage(week.total)
+            let coverage = describe(week.total)
             figures.append(PhoneWeekFigures(
                 label: label, title: title, load: load, coverage: coverage,
                 sports: Sport.allCases.map { sport -> PhoneSportFigures in

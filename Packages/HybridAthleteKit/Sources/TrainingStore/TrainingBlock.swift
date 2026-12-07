@@ -303,4 +303,6 @@ public enum BlockProblem: Error, Hashable, Sendable {
     case changesEarlierDays
     case anotherBlockIsActive
     case overlapsEndedBlock
+    /// F5-02: what a suggestion was made from is no longer so (A2).
+    case factsChanged
 }

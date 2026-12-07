@@ -45,6 +45,11 @@ public struct TryNextDraft: Hashable, Sendable {
         self.exerciseName = exerciseName
     }
 
+    /// Sport, words and measure make one decision, whatever the exercise was called at that moment.
+    public func isSame(as other: TryNextDraft) -> Bool {
+        sport == other.sport && words == other.words && measure == other.measure
+    }
+
     /// As it would be stored.
     func checked() throws -> TryNextDraft {
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,9 +77,63 @@ public enum ReviewProblem: Error, Hashable, Sendable {
     case notOver
     /// The line is not one of this review.
     case unknownLine
+    /// The next block has begun, so what it is to try stays as it is.
+    case nextHasBegun
 }
 
-/// Every block and every answer, as stored. The newest answer to a question stands.
+/// A block's days, its name and whether its review is closed: all that the ways into a review need.
+public struct ReviewBlock: Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let startDay: TrainingDay
+    /// As `TrainingBlock.lastDay`.
+    public let lastDay: TrainingDay
+    let isEnded: Bool
+    /// The name it had on its last day.
+    public let name: String
+    public let isClosed: Bool
+
+    /// As `TrainingBlock.isActive`.
+    func isActive(on today: TrainingDay) -> Bool { !isEnded && today <= lastDay }
+}
+
+/// Every block except those that were ended before their first day: in these there is nothing to review.
+public struct ReviewBlocks: Equatable, Sendable {
+    /// Earliest first, also one that has not begun.
+    let all: [ReviewBlock]
+
+    /// The blocks that are over or were ended, newest first.
+    public func past(on today: TrainingDay) -> [ReviewBlock] {
+        all.filter { block -> Bool in !block.isActive(on: today) }.reversed()
+    }
+
+    /// The block to review now: the newest one, until its review is closed or another block is approved.
+    public func toReview(on today: TrainingDay) -> ReviewBlock? {
+        past(on: today).first { block -> Bool in isNewest(block.id, on: today) && !block.isClosed }
+    }
+
+    /// No other block was approved since, so the next one can be planned from here.
+    public func isNewest(_ blockID: UUID, on today: TrainingDay) -> Bool {
+        guard !all.contains(where: { block -> Bool in block.isActive(on: today) }) else { return false }
+        return past(on: today).first?.id == blockID
+    }
+
+    /// The running block, once a whole week of it is over.
+    public func soFar(on today: TrainingDay) -> ReviewBlock? {
+        all.first { block -> Bool in block.isActive(on: today) && today.days(since: block.startDay) >= 7 }
+    }
+
+    func before(_ blockID: UUID) -> ReviewBlock? {
+        all.prefix { block -> Bool in block.id != blockID }.last
+    }
+
+    /// From its first day on, what the next block is to try stays as it is.
+    public func nextHasBegun(after blockID: UUID, on today: TrainingDay) -> Bool {
+        let later = all.drop { block -> Bool in block.id != blockID }.dropFirst()
+        return later.contains { block -> Bool in block.startDay <= today }
+    }
+}
+
+/// Every answer, as stored. The newest answer to a question stands.
 public struct BlockReviewAnswers: Equatable, Sendable {
     public static let maximumLines = 3
 
@@ -83,48 +142,11 @@ public struct BlockReviewAnswers: Equatable, Sendable {
         let answer: ReviewAnswer
     }
 
-    /// Earliest first, also those that have not begun.
-    let blocks: [TrainingBlock]
+    public let blocks: ReviewBlocks
     /// In the order they were added.
     let lines: [TryNextLine]
     /// Oldest first.
     let given: [Given]
-
-    // MARK: Blocks
-
-    /// A block that was ended before its first day never began: there is nothing to review.
-    private var withDays: [TrainingBlock] {
-        blocks.filter { block -> Bool in block.lastDay >= block.startDay }
-    }
-
-    /// The blocks that are over or were ended, newest first.
-    public func past(on today: TrainingDay) -> [TrainingBlock] {
-        withDays.filter { block -> Bool in !block.isActive(on: today) }.reversed()
-    }
-
-    /// The block to review now: the newest one, until its review is closed or another block is approved.
-    public func toReview(on today: TrainingDay) -> TrainingBlock? {
-        past(on: today).first { block -> Bool in
-            isNewest(block.id, on: today) && !isClosed(block.id)
-        }
-    }
-
-    /// No other block was approved since, so the next one can be planned from here.
-    public func isNewest(_ blockID: UUID, on today: TrainingDay) -> Bool {
-        guard !blocks.contains(where: { block -> Bool in block.isActive(on: today) }) else { return false }
-        return past(on: today).first?.id == blockID
-    }
-
-    /// The running block, once a whole week of it is over.
-    public func soFar(on today: TrainingDay) -> TrainingBlock? {
-        blocks.first { block -> Bool in
-            block.isActive(on: today) && BlockReview.countedDays(block, today: today) > 0
-        }
-    }
-
-    func before(_ blockID: UUID) -> TrainingBlock? {
-        withDays.prefix { block -> Bool in block.id != blockID }.last
-    }
 
     // MARK: Answers
 
@@ -143,11 +165,7 @@ public struct BlockReviewAnswers: Equatable, Sendable {
     }
 
     public func isClosed(_ blockID: UUID) -> Bool {
-        let closed = newest(blockID) { answer -> Bool? in
-            if case .isClosed(let value) = answer { return value }
-            return nil
-        }
-        return closed ?? false
+        blocks.all.contains { block -> Bool in block.id == blockID && block.isClosed }
     }
 
     public func followUp(_ lineID: UUID, in blockID: UUID) -> FollowUpAnswer? {
@@ -168,26 +186,35 @@ public struct BlockReviewAnswers: Equatable, Sendable {
 
     /// What this block was to try: the open lines of the block before it.
     public func due(in blockID: UUID) -> [TryNextLine] {
-        before(blockID).map { block -> [TryNextLine] in openLines(after: block.id) } ?? []
+        blocks.before(blockID).map { block -> [TryNextLine] in openLines(after: block.id) } ?? []
     }
 
-    /// What the block after this one is to try: what is tried again, then what was added.
+    /// What the block after this one is to try: what is tried again, then what was added. The same decision is one
+    /// line, also when it was added before `Try again` was tapped.
     public func openLines(after blockID: UUID) -> [TryNextLine] {
         let again = due(in: blockID).filter { line -> Bool in followUp(line.id, in: blockID) == .again }
-        return again + added(in: blockID)
+        return again + added(in: blockID).filter { line -> Bool in !Self.has(line.draft, in: again) }
+    }
+
+    static func has(_ draft: TryNextDraft, in lines: [TryNextLine]) -> Bool {
+        lines.contains { line -> Bool in line.draft.isSame(as: draft) }
     }
 
     /// The reminder for the next block.
     public func reminder(on today: TrainingDay) -> [TryNextLine] {
-        past(on: today).first.map { block -> [TryNextLine] in openLines(after: block.id) } ?? []
+        blocks.past(on: today).first.map { block -> [TryNextLine] in openLines(after: block.id) } ?? []
     }
 
     // MARK: Checks
 
     func requireOver(_ blockID: UUID, today: TrainingDay) throws {
-        guard past(on: today).contains(where: { block -> Bool in block.id == blockID }) else {
+        guard blocks.past(on: today).contains(where: { block -> Bool in block.id == blockID }) else {
             throw ReviewProblem.notOver
         }
+    }
+
+    func requireOpen(_ blockID: UUID, today: TrainingDay) throws {
+        guard !blocks.nextHasBegun(after: blockID, on: today) else { throw ReviewProblem.nextHasBegun }
     }
 
     func requireRoom(_ blockID: UUID) throws {
@@ -204,18 +231,22 @@ public struct BlockReviewAnswers: Equatable, Sendable {
         }
     }
 
-    func check(_ answer: ReviewAnswer, in blockID: UUID) throws {
+    /// `Keep` and `Drop` can still be given later. `Try again` is about the next block's lines, so it can neither be
+    /// given nor taken back once that block has begun.
+    func check(_ answer: ReviewAnswer, in blockID: UUID, today: TrainingDay) throws {
         switch answer {
         case .goal, .isClosed: return
         case .removed(let lineID):
             guard added(in: blockID).contains(where: { line -> Bool in line.id == lineID }) else {
                 throw ReviewProblem.unknownLine
             }
+            try requireOpen(blockID, today: today)
         case .followUp(let lineID, let value):
-            guard due(in: blockID).contains(where: { line -> Bool in line.id == lineID }) else {
+            guard let line = due(in: blockID).first(where: { item -> Bool in item.id == lineID }) else {
                 throw ReviewProblem.unknownLine
             }
-            if value == .again { try requireRoom(blockID) }
+            if value == .again || followUp(lineID, in: blockID) == .again { try requireOpen(blockID, today: today) }
+            if value == .again, !Self.has(line.draft, in: added(in: blockID)) { try requireRoom(blockID) }
         }
     }
 }
@@ -307,14 +338,14 @@ extension AppDatabase {
             let answers = try ReviewRecords.answers(db)
             try answers.requireOver(blockID, today: today)
             if answers.stands(answer, in: blockID) { return false }
-            try answers.check(answer, in: blockID)
+            try answers.check(answer, in: blockID, today: today)
             try ReviewRecords.insert(db, answer, blockID: blockID, nowMs: nowMs)
             return true
         }
     }
 
-    /// Stores one thing to try next, and returns whether it did: a line that is already there is not added again
-    /// (R7). Throws a `ReviewProblem` with nothing stored.
+    /// Stores one thing to try next, and returns whether it did: a decision that is already there, also one that is
+    /// tried again, is not added again (R7). Throws a `ReviewProblem` with nothing stored.
     @discardableResult
     public func addTryNext(
         _ draft: TryNextDraft, after blockID: UUID, timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs()
@@ -325,14 +356,20 @@ extension AppDatabase {
         return try transaction("addTryNext") { db -> Bool in
             let answers = try ReviewRecords.answers(db)
             try answers.requireOver(blockID, today: today)
-            if answers.added(in: blockID).contains(where: { line -> Bool in line.draft == checked }) { return false }
+            if BlockReviewAnswers.has(checked, in: answers.openLines(after: blockID)) { return false }
+            try answers.requireOpen(blockID, today: today)
             try answers.requireRoom(blockID)
             try ReviewRecords.insert(db, checked, blockID: blockID, nowMs: nowMs)
             return true
         }
     }
 
-    /// Every block and every answer. Reads no training. Read-only and one read transaction.
+    /// What Plan and Today need: one query, without plans, training or answers. Read-only.
+    public func reviewBlocks() throws -> ReviewBlocks {
+        try dbQueue.read { db -> ReviewBlocks in try ReviewRecords.blocks(db) }
+    }
+
+    /// Every answer. Reads no training and no plan. Read-only and one read transaction.
     public func blockReviewAnswers() throws -> BlockReviewAnswers {
         try dbQueue.read { db -> BlockReviewAnswers in try ReviewRecords.answers(db) }
     }
@@ -341,14 +378,20 @@ extension AppDatabase {
     public func blockReview(_ blockID: UUID) throws -> BlockReviewRead {
         try dbQueue.read { db -> BlockReviewRead in
             let answers = try ReviewRecords.answers(db)
-            guard let block = answers.blocks.first(where: { item -> Bool in item.id == blockID }) else {
+            guard let block = try BlockRecords.blocks(db, only: blockID.uuidString).first else {
                 throw StoreError.invalid("no such block")
             }
-            let before = answers.due(in: blockID).isEmpty ? nil : answers.before(blockID)
+            var before: TrainingBlock?
+            if !answers.due(in: blockID).isEmpty, let earlier = answers.blocks.before(blockID) {
+                before = try BlockRecords.blocks(db, only: earlier.id.uuidString).first
+            }
+            // Whether runs are awaited does not depend on the day or the time zone.
+            let running = try SuggestionRecords.running(db, today: block.lastDay, timeZone: .current)
             let facts = BlockReviewFacts(
                 records: try BlockRecords.trained(db),
                 workouts: try ReviewRecords.workouts(db, from: (before ?? block).startDay, to: block.lastDay),
-                runs: try Self.healthRunsRead(db), efforts: try Self.sessionEfforts(db), bjj: try Self.bjjSessions(db))
+                runs: try Self.healthRunsRead(db), awaitsRuns: running.isAwaited, efforts: try Self.sessionEfforts(db),
+                bjj: try Self.bjjSessions(db))
             return BlockReviewRead(block: block, before: before, answers: answers, facts: facts)
         }
     }
@@ -356,9 +399,38 @@ extension AppDatabase {
 
 /// The rows of block reviews, inside a transaction the caller holds.
 enum ReviewRecords {
+    /// The name is that of the version in force on the last day, as `TrainingBlock.version` finds it.
+    static func blocks(_ db: Database) throws -> ReviewBlocks {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT d.block_id, d.start_day, d.last_day, d.is_ended,
+                (SELECT v.name FROM training_block_version v
+                    WHERE v.block_id = d.block_id AND v.effective_day <= d.last_day
+                    ORDER BY v.number DESC LIMIT 1) AS name,
+                COALESCE((SELECT a.value = 'closed' FROM block_review_answer a
+                    WHERE a.block_id = d.block_id AND a.question = 'review'
+                    ORDER BY a.answer DESC LIMIT 1), 0) AS is_closed
+            FROM (SELECT b.rowid AS place, b.block_id, b.start_day, e.block_id IS NOT NULL AS is_ended,
+                    COALESCE(e.last_day, b.start_day + 7 * b.weeks - 1) AS last_day
+                FROM training_block b LEFT JOIN training_block_end e ON e.block_id = b.block_id) d
+            WHERE d.last_day >= d.start_day
+            ORDER BY d.start_day, d.place
+            """)
+        return ReviewBlocks(all: try rows.map { row -> ReviewBlock in
+            let start: Int64 = row["start_day"]
+            let last: Int64 = row["last_day"]
+            let isEnded: Bool = row["is_ended"]
+            let name: String? = row["name"]
+            let isClosed: Bool = row["is_closed"]
+            guard let name else { throw StoreError.corruptRecord("training_block_version.name") }
+            return ReviewBlock(
+                id: try uuid(row, "block_id"), startDay: TrainingDay(number: start), lastDay: TrainingDay(number: last),
+                isEnded: isEnded, name: name, isClosed: isClosed)
+        })
+    }
+
     static func answers(_ db: Database) throws -> BlockReviewAnswers {
         BlockReviewAnswers(
-            blocks: try BlockRecords.blocks(db),
+            blocks: try blocks(db),
             lines: try Row.fetchAll(db, sql: "SELECT * FROM block_review_line ORDER BY rowid")
                 .map { row -> TryNextLine in try line(row) },
             given: try Row.fetchAll(db, sql: "SELECT * FROM block_review_answer ORDER BY answer")

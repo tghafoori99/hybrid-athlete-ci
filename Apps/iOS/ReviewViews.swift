@@ -80,13 +80,12 @@ struct SoFarSection: View {
 
 /// Above the questions for a new block: what was to be tried. It changes no answer.
 struct TryNextReminder: View {
-    @ObservedObject var model: PhoneModel
     @ObservedObject private var reviews = ReviewModel.shared
 
     var body: some View {
-        if let lines = reviews.reviews(model)?.reminder, !lines.isEmpty {
+        if !reviews.reminder.isEmpty {
             Section {
-                ForEach(lines) { line in TryNextLabel(line: line) }
+                ForEach(reviews.reminder) { line in TryNextLabel(line: line) }
             } header: {
                 PlanHeader(text: ReviewText.tryNext)
             }
@@ -173,7 +172,7 @@ struct ReviewScreen: View {
                 if let load = review.load {
                     VStack(alignment: .leading, spacing: Theme.space8) { WeekPartView(part: load) }
                 } else {
-                    QuietLine(text: ReviewText.noSessions)
+                    QuietLine(text: review.noLoad)
                 }
             } header: {
                 PlanHeader(text: ReviewText.effort)
@@ -200,7 +199,8 @@ struct ReviewScreen: View {
                     .accessibilityLabel(item.accessibilityText)
                     if let decisions = review.decisions {
                         ChoiceRow(
-                            choices: FollowUpAnswer.allCases, chosen: item.answer, isEnabled: !decisions.isClosed,
+                            choices: FollowUpAnswer.allCases, chosen: item.answer,
+                            isEnabled: { answer in !decisions.isClosed && item.choices.contains(answer) },
                             title: { answer in ReviewText.followUp(answer) },
                             choose: { answer in store(.followUp(item.id, answer)) })
                     }
@@ -316,14 +316,14 @@ struct ReviewScreen: View {
             Section {
                 Text(goal).font(Theme.row).foregroundStyle(Theme.yours)
                 ChoiceRow(
-                    choices: GoalAnswer.allCases, chosen: decisions.goalAnswer, isEnabled: !decisions.isClosed,
+                    choices: GoalAnswer.allCases, chosen: decisions.goalAnswer, isEnabled: { _ in !decisions.isClosed },
                     title: { answer in ReviewText.goal(answer) }, choose: { answer in store(.goal(answer)) })
             } header: {
                 PlanHeader(text: ReviewText.goalQuestion)
             }
             .listRowBackground(Theme.surface)
         }
-        if !decisions.isClosed || !decisions.lines.isEmpty { tryNextSection(decisions) }
+        if !decisions.lines.isEmpty || (!decisions.isClosed && decisions.form != nil) { tryNextSection(decisions) }
         Section {
             if decisions.isClosed {
                 Button(ReviewText.openAgain) { store(.isClosed(false)) }
@@ -432,7 +432,7 @@ private struct TryNextLabel: View {
 private struct ChoiceRow<Choice: Hashable>: View {
     let choices: [Choice]
     let chosen: Choice?
-    let isEnabled: Bool
+    let isEnabled: (Choice) -> Bool
     let title: (Choice) -> String
     let choose: (Choice) -> Void
 
@@ -443,14 +443,14 @@ private struct ChoiceRow<Choice: Hashable>: View {
                 Button { choose(choice) } label: {
                     Text(title(choice))
                         .font(Theme.supporting.weight(.semibold))
-                        .foregroundStyle(isOn ? Theme.ground : (isEnabled ? Theme.suggested : Theme.offLabel))
+                        .foregroundStyle(isOn ? Theme.ground : (isEnabled(choice) ? Theme.suggested : Theme.offLabel))
                         .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget)
                         .background(
                             isOn ? Theme.saved : Theme.raised,
                             in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(!isEnabled)
+                .disabled(!isEnabled(choice))
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }

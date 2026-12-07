@@ -2,18 +2,20 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// F5-05: the block reviews' state. The owner's answers are read whenever the block's state is
-/// (`BlockModel.reload`); what was trained, only for the review on screen. Every figure is worked out from that
-/// read by the package. Only a tap stores anything.
+/// F5-05: the block reviews' state. The blocks' days and names are read whenever the block's state is
+/// (`BlockModel.reload`); plans, training and answers only for the review on screen, and the lines to try when the
+/// set-up is opened. Every figure is worked out by the package. Only a tap stores anything.
 @MainActor
 final class ReviewModel: ObservableObject {
     static let shared = ReviewModel()
 
     /// Nil when the store could not be read: then no row is shown.
-    @Published private(set) var answers: BlockReviewAnswers?
+    @Published private(set) var blocks: ReviewBlocks?
     /// The review on screen. Nil when it could not be read.
     @Published private(set) var shown: BlockReviewRead?
     @Published private(set) var shownID: UUID?
+    /// What was to be tried, for the set-up that is open.
+    @Published private(set) var reminder: [PhoneTryNext] = []
 
     private init() {
         reload()
@@ -21,14 +23,20 @@ final class ReviewModel: ObservableObject {
 
     func reload() {
         let store = ProbeModel.shared.store
-        let next = try? store?.blockReviewAnswers()
-        if next != answers { answers = next }
+        let next = try? store?.reviewBlocks()
+        if next != blocks { blocks = next }
         let read = shownID.flatMap { blockID in try? store?.blockReview(blockID) }
         if read != shown { shown = read }
     }
 
     func reviews(_ model: PhoneModel) -> PhoneReviews? {
-        answers.map { answers in PhoneReviews.make(answers, nowMs: model.nowMs, clock: model.clock) }
+        blocks.map { blocks in PhoneReviews.make(blocks, nowMs: model.nowMs, clock: model.clock) }
+    }
+
+    func readReminder(nowMs: Int64) {
+        let answers = try? ProbeModel.shared.store?.blockReviewAnswers()
+        let clock = PhoneModel.shared.clock
+        reminder = answers.map { answers in PhoneTryNext.reminder(answers, nowMs: nowMs, clock: clock) } ?? []
     }
 
     func show(_ blockID: UUID) {

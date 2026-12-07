@@ -17,14 +17,14 @@ final class BlockReviewTests: XCTestCase {
         var runs: [HealthRun] = []
         var efforts = SessionEfforts()
         var bjj: [BJJSession] = []
-        var isImported = true
+        var awaitsRuns = false
 
         var facts: BlockReviewFacts {
             let newest = workouts.sorted { one, other -> Bool in one.startedAtMs > other.startedAtMs }
-            let status = HealthRunImportStatus(connectedAtMs: 1, anchor: nil, lastImportAtMs: isImported ? 2 : nil)
+            let status = HealthRunImportStatus(connectedAtMs: 1, anchor: nil, lastImportAtMs: 2)
             return BlockReviewFacts(
                 records: records, workouts: newest, runs: HealthRunsRead(runs: runs, decisions: [:], status: status),
-                efforts: efforts, bjj: bjj)
+                awaitsRuns: awaitsRuns, efforts: efforts, bjj: bjj)
         }
     }
 
@@ -387,6 +387,17 @@ final class BlockReviewTests: XCTestCase {
         XCTAssertEqual(try pairs(40, nil, effort: 4), 0, "no distance")
     }
 
+    func testPaceUsesOnlyTimesThatProgressAccepts() throws {
+        func found(_ minutes: Int64) throws -> RunningReview {
+            var training = Training()
+            for day in [2, 9] { addRun(&training, day, minutes: minutes, meters: 60_000, effort: 4) }
+            return try review(block(week), training, today: 28).running
+        }
+        XCTAssertEqual(try found(1_440).pace.count, 2, "a day is the longest time")
+        XCTAssertEqual(try found(1_500).pace, [])
+        XCTAssertEqual(try found(1_500).withoutTime, 2)
+    }
+
     func testLoadPerWeekIsThatOfProgress() throws {
         let found = try review(block(week), fourWeeks(), today: 28)
         let first = found.weeks[0].training
@@ -425,24 +436,43 @@ final class BlockReviewTests: XCTestCase {
 
     // MARK: What is not known
 
-    func testRunsThatWereNeverReadAreUnknownNotMissed() throws {
-        var training = Training()
-        training.isImported = false
-        for day in [0, 7, 14, 21] { addGym(&training, day, []) }
-        let found = try review(block(week), training, today: 28)
-        XCTAssertFalse(found.runsAreKnown)
-        XCTAssertEqual(found.sports.map { sport -> Bool in sport.isKnown }, [true, false, true])
-        XCTAssertEqual(found.weeks[0].marks[1], ReviewMark(sport: .running, isCore: true, state: .unknown))
-        XCTAssertEqual(found.candidates.map { item -> Sport in item.sport.sport }, [.gym], "nothing about the runs")
-        for measure in [ReviewMeasure.coreSessions, .weeklyRunMinutes, .longestRun] {
-            XCTAssertNil(found.figure(measure, sport: .running))
+    /// A read without runs can also mean that Health gives no access.
+    func testRunningIsUnknownWithoutARunFromHealthOrWhileRunsAreAwaited() throws {
+        var empty = Training()
+        for day in [0, 7, 14, 21] { addGym(&empty, day, []) }
+        // Another run came back, before the block.
+        var awaiting = empty
+        addRun(&awaiting, -10, minutes: 30)
+        var known = awaiting
+        awaiting.awaitsRuns = true
+        for training in [empty, awaiting] {
+            let found = try review(block(week), training, today: 28)
+            XCTAssertFalse(found.runsAreKnown)
+            XCTAssertEqual(found.sports.map { sport -> Bool in sport.isKnown }, [true, false, true])
+            XCTAssertEqual(found.weeks[0].marks[1], ReviewMark(sport: .running, isCore: true, state: .unknown))
+            XCTAssertEqual(found.candidates.map { item -> Sport in item.sport.sport }, [.gym], "nothing about the runs")
+            for measure in [ReviewMeasure.coreSessions, .weeklyRunMinutes, .longestRun] {
+                XCTAssertNil(found.figure(measure, sport: .running))
+            }
         }
-        // Read, and there was none: that is known.
-        training.isImported = true
-        let read = try review(block(week), training, today: 28)
+        // Health gives runs, and there was none in the block: that is known.
+        let read = try review(block(week), known, today: 28)
         XCTAssertEqual(read.figure(.coreSessions, sport: .running), .sessions(done: 0, planned: 8))
         XCTAssertEqual(read.figure(.weeklyRunMinutes, sport: .running), .minutes(0))
         XCTAssertNil(read.figure(.longestRun, sport: .running))
+        XCTAssertEqual(read.candidates.map { item -> ReviewCandidateRule in item.rule }, [.keepAsItIs, .planFewer])
+        known.awaitsRuns = true
+        XCTAssertFalse(try review(block(week), known, today: 28).runsAreKnown)
+    }
+
+    func testARunWithoutATimeInTheLastPartOfAWeekMakesWeeklyMinutesUnknown() throws {
+        // Ended on the second Tuesday.
+        let ended = block(week, endedOn: 8)
+        var training = Training()
+        addRun(&training, 2, minutes: 40)
+        XCTAssertEqual(try review(ended, training, today: 28).figure(.weeklyRunMinutes, sport: .running), .minutes(40))
+        addRun(&training, 8, minutes: nil)
+        XCTAssertNil(try review(ended, training, today: 28).figure(.weeklyRunMinutes, sport: .running))
     }
 
     func testTheMeasuresOfAFollowUp() throws {
@@ -472,11 +502,8 @@ final class BlockReviewTests: XCTestCase {
                 "\(item.sport.sport.rawValue) \(item.rule)"
             }
         }
-        // Gym 3 of 4 with the squat down; runs 7 of 8; no core BJJ.
-        XCTAssertEqual(try rules(fourWeeks(), week), ["gym holdTheWeight"])
-        let found = try review(block(week), fourWeeks(), today: 28).candidates
-        XCTAssertEqual(found.first?.lift?.id, squat)
-        XCTAssertEqual(found.first?.measure, .bestSet(squat))
+        // Gym 3 of 4; the squat is down, but in the lighter week. Runs 7 of 8; no core BJJ.
+        XCTAssertEqual(try rules(fourWeeks(), week), [])
 
         // BJJ three times a week: 12 planned. 7 is under two thirds, 8 is not, 12 is all.
         let bjj: [Int: [BlockSession]] = [0: [BlockSample.bjj()], 2: [BlockSample.bjj()], 4: [BlockSample.bjj()]]
@@ -498,5 +525,32 @@ final class BlockReviewTests: XCTestCase {
         addGym(&lifting, 14, [])
         addGym(&lifting, 21, [])
         XCTAssertEqual(try rules(lifting, gym), ["gym holdTheWeight"])
+        let found = try review(block(gym), lifting, today: 28).candidates
+        XCTAssertEqual(found.first?.lift?.id, squat)
+        XCTAssertEqual(found.first?.measure, .bestSet(squat))
+        // Without a core gym session the rule is the same; the other two are about core sessions.
+        XCTAssertEqual(try rules(lifting, [0: [BlockSample.gym(workoutID, isCore: false)]]), ["gym holdTheWeight"])
+        XCTAssertEqual(try rules(lifting, [1: [BlockSample.bjj()]]), ["gym holdTheWeight", "bjj planFewer"])
+    }
+
+    /// Less weight in the lighter week was planned.
+    func testADropInTheLighterWeekIsNoReasonToHoldTheWeight() throws {
+        let gym: [Int: [BlockSession]] = [0: [BlockSample.gym(workoutID)]]
+        func found(lastDay: Int) throws -> BlockReview {
+            var training = Training()
+            addGym(&training, 0, [lifted(squat, [made(60, 5)])])
+            for day in [7, 14, 21, 28] {
+                addGym(&training, day, day == lastDay ? [lifted(squat, [made(55, 5)])] : [])
+            }
+            let plan = BlockSample.plan(gym, weeks: 5)
+            let five = TrainingBlock(id: UUID(), startDay: monday, weekCount: 5, versions: [version(plan)], end: nil)
+            return try review(five, training, today: 35)
+        }
+        let expected: [Int: ReviewCandidateRule] = [14: .holdTheWeight, 21: .keepAsItIs, 28: .holdTheWeight]
+        for (day, rule) in expected {
+            let shown = try found(lastDay: day)
+            XCTAssertEqual(shown.lifts.map { lift -> LiftChange in lift.change }, [.down], "day \(day)")
+            XCTAssertEqual(shown.candidates.map { item -> ReviewCandidateRule in item.rule }, [rule], "day \(day)")
+        }
     }
 }
