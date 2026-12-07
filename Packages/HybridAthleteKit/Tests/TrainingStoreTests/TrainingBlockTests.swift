@@ -553,7 +553,7 @@ final class TrainingBlockTests: XCTestCase {
         let migrated = try folder.open("old", .phone)
         XCTAssertEqual(
             try lastMigrations(migrated.dbQueue, 6),
-            ["v10-session-effort", "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs", "v15-adapting-plan"])
+            ["v10-session-effort", "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs", "v16-block-review"])
         var after = try dumpAll(migrated)
         for table in Array(after.keys) where !old.contains(table) {
             XCTAssertEqual(after.removeValue(forKey: table), [], table)
@@ -581,7 +581,7 @@ final class TrainingBlockTests: XCTestCase {
         let phone = try folder.open("phone", .phone)
         XCTAssertEqual(
             try lastMigrations(phone.dbQueue, 6),
-            ["v11-training-block", "v6-session-figures", "v12-workout-changes", "v13-recovery", "v14-planned-runs", "v15-adapting-plan"])
+            ["v11-training-block", "v6-session-figures", "v12-workout-changes", "v13-recovery", "v14-planned-runs", "v16-block-review"])
         XCTAssertEqual(try phone.onlyBlock().plan, draft.plan)
         XCTAssertThrowsError(try phone.rawWrite("DELETE FROM training_block_session"))
         XCTAssertEqual(try phone.rawCount("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)

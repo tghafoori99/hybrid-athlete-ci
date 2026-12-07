@@ -215,7 +215,7 @@ private func shownLabels(_ labels: [String]) -> [String] {
 
 // MARK: Week
 
-private struct WeekPartView: View {
+struct WeekPartView: View {
     let part: PhoneWeekPart
     /// The week tapped; nil is this week.
     @State private var tapped: String? = nil

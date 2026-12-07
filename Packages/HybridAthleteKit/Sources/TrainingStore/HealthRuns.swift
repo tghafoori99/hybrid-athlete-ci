@@ -208,8 +208,6 @@ extension AppDatabase {
             for healthUUID in page.deleted {
                 try db.execute(sql: "DELETE FROM health_run WHERE health_uuid = ?", arguments: [healthUUID.uuidString])
                 removed += db.changesCount
-                // F5-02: its plan goes too. Otherwise a restore would wait for a run that is gone.
-                try db.execute(sql: "DELETE FROM health_run_plan WHERE health_uuid = ?", arguments: [healthUUID.uuidString])
             }
             if !runs.isEmpty || removed > 0 {
                 try db.execute(sql: "UPDATE health_run_import SET anchor = ? WHERE id = 1", arguments: [page.anchor])
