@@ -67,16 +67,6 @@ private struct TodayScreen: View {
                         .lineLimit(3)
                 }
                 .listRowBackground(Color.clear)
-            } else if screen.hasNoWorkouts {
-                // F3-02: the received plan has no workout.
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(WatchScreen.noWorkoutsTitle)
-                        .font(Theme.row)
-                    Text(WatchScreen.noWorkoutsDetail)
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.quiet)
-                }
-                .listRowBackground(Color.clear)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("NEXT UP")
@@ -112,15 +102,6 @@ private struct TodayScreen: View {
                     }
                 }
             }
-            if !screen.otherWorkouts.isEmpty, screen.problem == nil {
-                NavigationLink {
-                    OtherWorkoutsScreen(model: model)
-                } label: {
-                    Label("Other workouts", systemImage: "list.bullet")
-                        .font(Theme.row)
-                }
-                .disabled(screen.isBusy)
-            }
             if let line = screen.lastWorkoutLine, let last = screen.lastWorkout {
                 let shown = screen.lastWorkoutKey
                 Button { model.openLastWorkout(shown) } label: {
@@ -145,31 +126,6 @@ private struct TodayScreen: View {
             .disabled(screen.isBusy)
         }
         .navigationTitle("Today")
-    }
-}
-
-/// F3-02, W1's `Other workouts`: a tap puts that workout on Today, where Start begins it.
-private struct OtherWorkoutsScreen: View {
-    @ObservedObject var model: WatchWorkoutModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        List(model.screen.otherWorkouts) { choice in
-            Button {
-                model.pickWorkout(choice.workoutID)
-                dismiss()
-            } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(choice.name)
-                        .font(Theme.row)
-                        .lineLimit(2)
-                    Text(choice.exerciseCount == 1 ? "1 exercise" : "\(choice.exerciseCount) exercises")
-                        .font(Theme.label)
-                        .foregroundStyle(Theme.quiet)
-                }
-            }
-        }
-        .navigationTitle("Workouts")
     }
 }
 
@@ -221,7 +177,7 @@ private struct SettingsScreen: View {
                 .accessibilityLabel("Warm-up rest, \(Self.spoken(settings.warmupRestSeconds))")
                 Toggle("Ask effort", isOn: binding(\.askEffort))
             } footer: {
-                Text("Used only when an exercise sets no rest.")
+                Text("Used only when the plan or exercise sets no rest. Every exercise in Gym A sets one.")
             }
             if let problem = model.settingsProblem {
                 Text(problem)
@@ -761,8 +717,8 @@ private struct CrownEntry: View {
         .focused($crownFocused)
         .modifier(DefaultFocus(scope: defaultFocus))
         .digitalCrownRotation(
-            $crown, from: entry.crownRange.lowerBound, through: entry.crownRange.upperBound,
-            by: entry.crownStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+            $crown, from: entry.focus == .weight ? 0.5 : 1, through: entry.focus == .weight ? 500 : 100,
+            by: entry.focus == .weight ? 0.5 : 1, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
         .onChange(of: crown) { _, value in
             guard let key = crownKey, value != crownBase else { return }
             let turn = CrownTurn(
@@ -806,7 +762,7 @@ private struct CrownEntry: View {
     private func setUpCrown() {
         crownField = entry.focus
         crownKey = entryKey
-        let range = entry.crownRange
+        let range: ClosedRange<Double> = entry.focus == .weight ? 0.5...500 : 1...100
         let base = min(max(entry.focusedCrownValue, range.lowerBound), range.upperBound)
         crownBase = base
         if crown != base { crown = base }

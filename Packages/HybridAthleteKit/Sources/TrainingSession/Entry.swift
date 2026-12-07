@@ -21,8 +21,7 @@ public enum EntrySource: String, Sendable, CaseIterable {
 }
 
 /// What the crown may set. Weight moves in 0.5 kg steps from one step up to the store's limit;
-/// reps move by one within the store's limits. F3-02: an exercise from the phone's library brings
-/// its own step (`SetEntry.weightStepGrams`).
+/// reps move by one within the store's limits.
 public enum EntryLimits {
     public static let weightStepGrams: Int64 = 500
     public static let weightGrams: ClosedRange<Int64> = weightStepGrams...SetValues.weightGramsRange.upperBound
@@ -53,30 +52,13 @@ public struct SetEntry: Equatable, Sendable {
     /// No weight yet (no history and no suggestion): drawn as a dash, and Log waits for a weight.
     public private(set) var weightMissing: Bool
     private let startedWithoutWeight: Bool
-    /// F3-02: one step of the crown, from the exercise. The crown moves on whole multiples of it.
-    public let weightStepGrams: Int64
-    /// F3-02: the weight can go down to no added weight, shown as "BW" (bodyweight plus load only).
-    public let allowsNoLoad: Bool
 
-    public init(
-        weightGrams: Int64, reps: Int64, source: EntrySource, focus: EntryField = .reps,
-        weightStepGrams: Int64 = EntryLimits.weightStepGrams, allowsNoLoad: Bool = false
-    ) {
-        self.init(
-            weightGrams: weightGrams, reps: reps, source: source, focus: focus, weightMissing: false,
-            weightStepGrams: weightStepGrams, allowsNoLoad: allowsNoLoad)
+    public init(weightGrams: Int64, reps: Int64, source: EntrySource, focus: EntryField = .reps) {
+        self.init(weightGrams: weightGrams, reps: reps, source: source, focus: focus, weightMissing: false)
     }
 
-    init(
-        weightGrams: Int64, reps: Int64, source: EntrySource, focus: EntryField, weightMissing: Bool,
-        weightStepGrams: Int64 = EntryLimits.weightStepGrams, allowsNoLoad: Bool = false
-    ) {
-        let step = Self.clamp(weightStepGrams, 1...EntryLimits.weightGrams.upperBound)
-        self.weightStepGrams = step
-        self.allowsNoLoad = allowsNoLoad
-        // A value is shown as it is, also below one step of a large step (a logged 3 kg with 5 kg steps).
-        let lowest = allowsNoLoad ? 0 : min(step, EntryLimits.weightGrams.lowerBound)
-        let weight = Self.clamp(weightGrams, lowest...EntryLimits.weightGrams.upperBound)
+    init(weightGrams: Int64, reps: Int64, source: EntrySource, focus: EntryField, weightMissing: Bool) {
+        let weight = Self.clamp(weightGrams, EntryLimits.weightGrams)
         let count = Self.clamp(reps, EntryLimits.reps)
         self.weightGrams = weight
         self.reps = count
@@ -91,28 +73,10 @@ public struct SetEntry: Equatable, Sendable {
 
     /// An entry with reps but no weight: the weight field is highlighted and shows a dash; the
     /// crown's first turn sets the lowest step.
-    public static func withoutWeight(
-        reps: Int64, source: EntrySource, weightStepGrams: Int64 = EntryLimits.weightStepGrams, allowsNoLoad: Bool = false
-    ) -> SetEntry {
+    public static func withoutWeight(reps: Int64, source: EntrySource) -> SetEntry {
         SetEntry(
-            weightGrams: allowsNoLoad ? 0 : weightStepGrams, reps: reps, source: source, focus: .weight,
-            weightMissing: true, weightStepGrams: weightStepGrams, allowsNoLoad: allowsNoLoad)
-    }
-
-    /// The lowest weight the crown reaches: one step, or no added weight where that can be logged.
-    private var lowestWeightGrams: Int64 { allowsNoLoad ? 0 : weightStepGrams }
-
-    /// What the crown may set the weight to: whole steps from the lowest up to the store's limit.
-    public var weightRangeGrams: ClosedRange<Int64> {
-        lowestWeightGrams...(EntryLimits.weightGrams.upperBound / weightStepGrams * weightStepGrams)
-    }
-
-    /// `steps` from the weight shown. From a weight between two steps, the first step goes to the
-    /// next whole one in that direction.
-    private func stepped(by steps: Int64) -> Int64 {
-        let below = weightGrams / weightStepGrams
-        if steps < 0, weightGrams % weightStepGrams != 0 { return (below + 1 + steps) * weightStepGrams }
-        return (below + steps) * weightStepGrams
+            weightGrams: EntryLimits.weightGrams.lowerBound, reps: reps, source: source, focus: .weight,
+            weightMissing: true)
     }
 
     /// True while the values are a prefill the person has not changed. The screen marks them as
@@ -126,9 +90,9 @@ public struct SetEntry: Equatable, Sendable {
         switch focus {
         case .weight:
             if weightMissing {
-                setWeight(grams: lowestWeightGrams)
-            } else if steps != 0 {
-                setWeight(grams: stepped(by: steps))
+                setWeight(grams: EntryLimits.weightGrams.lowerBound)
+            } else {
+                setWeight(grams: weightGrams + steps * EntryLimits.weightStepGrams)
             }
         case .reps: setReps(reps + steps)
         }
@@ -141,35 +105,18 @@ public struct SetEntry: Equatable, Sendable {
         switch focus {
         case .weight:
             if weightMissing {
-                setWeight(grams: lowestWeightGrams)
+                setWeight(grams: EntryLimits.weightGrams.lowerBound)
                 return
             }
-            let whole = (crownValue * 1000 / Double(weightStepGrams)).rounded()
-            guard abs(whole) < 10_000_000 else { return }
-            var next = Int64(whole) * weightStepGrams
-            if weightGrams % weightStepGrams != 0 {
-                // Between two steps, a turn always moves to a whole step in its own direction.
-                let shown = focusedCrownValue
-                if crownValue > shown { next = max(next, stepped(by: 1)) }
-                if crownValue < shown { next = min(next, stepped(by: -1)) }
-            }
-            setWeight(grams: next)
+            let halfKilograms = (crownValue * 2).rounded()
+            guard abs(halfKilograms) < 1_000_000 else { return }
+            setWeight(grams: Int64(halfKilograms) * EntryLimits.weightStepGrams)
         case .reps:
             let rounded = crownValue.rounded()
             guard abs(rounded) < 1_000_000 else { return }
             setReps(Int64(rounded))
         }
     }
-
-    /// What the crown turns through for the highlighted field: kilograms or reps.
-    public var crownRange: ClosedRange<Double> {
-        switch focus {
-        case .weight: return Double(weightRangeGrams.lowerBound) / 1000...Double(weightRangeGrams.upperBound) / 1000
-        case .reps: return Double(EntryLimits.reps.lowerBound)...Double(EntryLimits.reps.upperBound)
-        }
-    }
-
-    public var crownStep: Double { focus == .weight ? Double(weightStepGrams) / 1000 : 1 }
 
     /// The focused field's value as the crown shows it.
     public var focusedCrownValue: Double {
@@ -180,7 +127,7 @@ public struct SetEntry: Equatable, Sendable {
     }
 
     public mutating func setWeight(grams: Int64) {
-        let next = Self.clamp(grams, weightRangeGrams)
+        let next = Self.clamp(grams, EntryLimits.weightGrams)
         if weightMissing || next != weightGrams {
             weightMissing = false
             weightGrams = next
@@ -223,7 +170,7 @@ public struct SetEntry: Equatable, Sendable {
     public func wasText(_ field: EntryField) -> String? {
         guard isChanged(field) else { return nil }
         switch field {
-        case .weight: return startedWithoutWeight ? nil : "was \(DisplayText.weightNumber(baselineWeightGrams))"
+        case .weight: return startedWithoutWeight ? nil : "was \(DisplayText.decimal(baselineWeightGrams, scale: 1000))"
         case .reps: return "was \(baselineReps)"
         }
     }
@@ -231,7 +178,7 @@ public struct SetEntry: Equatable, Sendable {
     /// The number in the field: "28", "28.5", "10", or "– –" for no weight.
     public func valueText(_ field: EntryField) -> String {
         switch field {
-        case .weight: return weightMissing ? DisplayText.dash : DisplayText.weightNumber(weightGrams)
+        case .weight: return weightMissing ? DisplayText.dash : DisplayText.decimal(weightGrams, scale: 1000)
         case .reps: return "\(reps)"
         }
     }
@@ -244,13 +191,12 @@ public struct SetEntry: Equatable, Sendable {
         switch field {
         case .weight:
             if weightMissing { return "no weight yet, not logged" }
-            parts.append(DisplayText.spokenWeight(weightGrams, convention))
+            parts.append("\(DisplayText.decimal(weightGrams, scale: 1000)) \(DisplayText.spokenUnit(convention))")
         case .reps:
             parts.append("\(reps) reps")
         }
         if let was = wasText(field) {
-            let before = String(was.dropFirst(4))
-            parts.append("changed from " + (before == DisplayText.noLoad ? "bodyweight" : before))
+            parts.append("changed from " + String(was.dropFirst(4)))
         } else if tone(field) == .suggested {
             parts.append("suggested")
         }
@@ -281,25 +227,7 @@ public enum DisplayText {
 
     /// "28 kg × 10", with "per dumbbell" left to the caller.
     public static func set(_ weightGrams: Int64, _ reps: Int64) -> String {
-        "\(weight(weightGrams)) × \(reps)"
-    }
-
-    /// F3-02: a set with no added weight. The store takes one only where bodyweight is lifted.
-    static let noLoad = "BW"
-
-    /// "28 kg", or "BW".
-    public static func weight(_ grams: Int64) -> String {
-        grams == 0 ? noLoad : kilograms(grams)
-    }
-
-    /// "28", or "BW".
-    static func weightNumber(_ grams: Int64) -> String {
-        grams == 0 ? noLoad : decimal(grams, scale: 1000)
-    }
-
-    /// "28 kilograms per dumbbell", or "bodyweight".
-    static func spokenWeight(_ grams: Int64, _ convention: LoadConvention) -> String {
-        grams == 0 ? "bodyweight" : "\(decimal(grams, scale: 1000)) \(spokenUnit(convention))"
+        "\(kilograms(weightGrams)) × \(reps)"
     }
 
     /// The display name of an exercise key from the synthetic plan.
@@ -310,11 +238,6 @@ public enum DisplayText {
         case "db-shoulder-press": return "Dumbbell shoulder press"
         default: return key
         }
-    }
-
-    /// F3-02: the name the plan version carries, or the built-in plan's name for its key.
-    public static func exerciseName(_ key: String, planned: String?) -> String {
-        planned ?? exerciseName(key)
     }
 
     /// The progression code of `strength.volume_load.v1` as a sentence. A candidate for review,
@@ -346,10 +269,7 @@ public enum DisplayText {
     public static func unitLine(_ convention: LoadConvention) -> String {
         switch convention {
         case .perDumbbell: return "KG EACH"
-        case .total, .barTotal: return "KG"
-        case .machinePlates: return "KG PLATES"
-        case .machineStack: return "KG STACK"
-        case .bodyweightPlus: return "BW + KG"
+        case .total: return "KG"
         }
     }
 
@@ -357,10 +277,7 @@ public enum DisplayText {
     public static func spokenUnit(_ convention: LoadConvention) -> String {
         switch convention {
         case .perDumbbell: return "kilograms per dumbbell"
-        case .total, .barTotal: return "kilograms"
-        case .machinePlates: return "kilograms of plates"
-        case .machineStack: return "kilograms on the stack"
-        case .bodyweightPlus: return "bodyweight plus kilograms"
+        case .total: return "kilograms"
         }
     }
 

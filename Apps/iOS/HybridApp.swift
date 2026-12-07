@@ -27,6 +27,8 @@ struct HybridApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             phone.scenePhaseChanged(isActive: phase == .active)
             probe.scenePhaseChanged(isActive: phase == .active)
+            // F4-01: read new runs when the app opens; nothing until runs are connected.
+            if phase == .active { RunsModel.shared.appBecameActive() }
         }
     }
 }
@@ -46,7 +48,7 @@ struct PhoneRootView: View {
                 NavigationStack { PlanView(model: model, probe: probe) }
             }
             Tab("History", systemImage: "clock.arrow.circlepath") {
-                NavigationStack { HistoryView(model: model, probe: probe) }
+                NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared) }
             }
         }
     }

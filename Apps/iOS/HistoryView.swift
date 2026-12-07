@@ -2,11 +2,15 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P3 History. Every workout the phone has received, newest first, by week and then by month.
-/// A row opens the workout (P2).
+/// P3 History. Every workout the phone has received, every run from Health (F4-01) and every BJJ
+/// session logged (F4-03), newest first, by week and then by month, with the filters All, Strength,
+/// Runs and BJJ. A row opens the workout (P2), the run or the session.
 struct HistoryView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
+    @ObservedObject var runs: RunsModel
+    @ObservedObject var bjj: BJJModel
+    @State private var filter = PhoneHistoryFilter.all
 
     var body: some View {
         Group {
@@ -16,40 +20,102 @@ struct HistoryView: View {
                         .padding(Theme.sideMargin)
                 }
             } else if let read = model.read {
-                list(PhoneHistory.make(read, nowMs: model.nowMs, clock: model.clock))
+                list(PhoneHistoryItems.make(
+                    read, runs: runs.runs, bjj: bjj.sessions, filter: filter, nowMs: model.nowMs, clock: model.clock))
             }
         }
         .background(Theme.ground)
         .navigationTitle("History")
     }
 
-    @ViewBuilder private func list(_ history: PhoneHistory) -> some View {
-        if history.isEmpty {
-            ContentUnavailableView(
-                PhoneHistory.emptyTitle, systemImage: "clock.arrow.circlepath",
-                description: Text(PhoneHistory.emptyDetail))
-        } else {
-            List {
-                ForEach(Array(history.sections.enumerated()), id: \.offset) { _, section in
-                    Section {
-                        ForEach(section.rows, id: \.workoutID) { row in
-                            NavigationLink {
-                                WorkoutDetailView(model: model, probe: probe, workoutID: row.workoutID)
-                            } label: {
-                                HistoryRowLabel(row: row)
-                            }
-                            .listRowBackground(Theme.surface)
-                        }
-                    } header: {
-                        Text(section.title)
-                            .font(Theme.sectionHeader)
-                            .textCase(.uppercase)
-                            .foregroundStyle(Theme.quiet)
+    private var runsFailed: Bool { runs.runs == nil && (filter == .all || filter == .runs) }
+    private var bjjFailed: Bool { bjj.sessions == nil && (filter == .all || filter == .bjj) }
+
+    private var emptyImage: String {
+        switch filter {
+        case .runs: return "figure.run"
+        case .bjj: return LogBJJButton.symbol
+        case .all, .strength: return "clock.arrow.circlepath"
+        }
+    }
+
+    private func list(_ history: PhoneHistoryItems) -> some View {
+        List {
+            Section {
+                Picker("Show", selection: $filter) {
+                    ForEach(PhoneHistoryFilter.allCases, id: \.self) { item in
+                        Text(item.title).tag(item)
                     }
                 }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            if runsFailed {
+                Text("Could not read the runs")
+                    .foregroundStyle(Theme.failed)
+                    .listRowBackground(Theme.surface)
+            }
+            if bjjFailed {
+                Text("Could not read BJJ")
+                    .foregroundStyle(Theme.failed)
+                    .listRowBackground(Theme.surface)
+            }
+            if history.isEmpty && !runsFailed && !bjjFailed {
+                empty(history)
+            }
+            ForEach(Array(history.sections.enumerated()), id: \.offset) { _, section in
+                Section {
+                    ForEach(section.items, id: \.id) { item in
+                        row(item)
+                            .listRowBackground(Theme.surface)
+                    }
+                } header: {
+                    Text(section.title)
+                        .font(Theme.sectionHeader)
+                        .textCase(.uppercase)
+                        .foregroundStyle(Theme.quiet)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func empty(_ history: PhoneHistoryItems) -> some View {
+        Section {
+            ContentUnavailableView(
+                history.emptyTitle, systemImage: emptyImage,
+                description: Text(history.emptyDetail))
+                .listRowBackground(Color.clear)
+            if history.offersConnect {
+                NavigationLink("Connect runs") { RunsSettingsView(model: runs, clock: model.clock) }
+                    .listRowBackground(Theme.surface)
+            }
+        }
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private func row(_ item: PhoneHistoryItem) -> some View {
+        switch item {
+        case .workout(let row):
+            NavigationLink {
+                WorkoutDetailView(model: model, probe: probe, workoutID: row.workoutID)
+            } label: {
+                HistoryRowLabel(row: row)
+            }
+        case .run(let row):
+            NavigationLink {
+                RunDetailView(model: runs, runID: row.runID, clock: model.clock)
+            } label: {
+                RunRowLabel(row: row)
+            }
+        case .bjj(let row):
+            NavigationLink {
+                BJJDetailView(model: bjj, sessionID: row.sessionID, clock: model.clock)
+            } label: {
+                BJJRowLabel(row: row)
+            }
         }
     }
 }
