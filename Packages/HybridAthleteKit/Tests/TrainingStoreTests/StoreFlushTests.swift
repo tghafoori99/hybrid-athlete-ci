@@ -264,30 +264,6 @@ final class StoreFlushTests: XCTestCase {
         XCTAssertEqual(calls.take().count, 0)
     }
 
-    func testEachMarkAndAnswerIsFlushed() throws {
-        // F5-02's writes use the same transaction.
-        let calls = SyncCalls()
-        let phone = try AppDatabase(
-            path: path, role: .phone, nowMs: 1,
-            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
-        let own = WorkoutDetails.own()
-        for exercise in [PlanSample.press, PlanSample.squat] { try phone.saveExercise(exercise, nowMs: 2) }
-        try phone.saveWorkout(own, nowMs: 3)
-        _ = calls.take()
-        let gym = [BlockSample.gym(own.id)]
-        try phone.approve(BlockSample.draft(BlockSample.plan([0: gym, 3: gym])))
-        XCTAssertEqual(calls.take().count, 1)
-        try phone.mark(3, .cannotTrain, on: 1)
-        XCTAssertEqual(calls.take().count, 1)
-        let move = try XCTUnwrap(try phone.suggestion(day: 1))
-        XCTAssertEqual(calls.take().count, 0)
-        try phone.declineSuggestion(move, nowMs: BlockSample.noon(1))
-        XCTAssertEqual(calls.take().count, 1)
-        let missed = try XCTUnwrap(try phone.suggestion(day: 1))
-        XCTAssertTrue(try phone.approve(missed, day: 1))
-        XCTAssertEqual(calls.take().count, 1)
-    }
-
     func testEachBJJSaveEditAndDeleteIsFlushed() throws {
         // F4-03's writes use the same transaction.
         let calls = SyncCalls()

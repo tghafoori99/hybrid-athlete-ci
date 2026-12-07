@@ -461,8 +461,8 @@ final class SessionEffortTests: XCTestCase {
 
             let migrated = try openPhone("fixture \(name)")
             XCTAssertEqual(
-                try migrated.launchSummary().appliedMigrations.suffix(9),
-                ["v7-plan-library", "v8-health-runs", "v9-bjj-sessions", "v10-session-effort", "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs", "v15-adapting-plan"], name)
+                try migrated.launchSummary().appliedMigrations.suffix(8),
+                ["v7-plan-library", "v8-health-runs", "v9-bjj-sessions", "v10-session-effort", "v11-training-block", "v12-workout-changes", "v13-recovery", "v14-planned-runs"], name)
             XCTAssertEqual(try migrated.sessionEfforts(), SessionEfforts(), name)
             var steps: [() throws -> Void] = [{}]
             let answers: [Int64?] = [7, 5, nil]

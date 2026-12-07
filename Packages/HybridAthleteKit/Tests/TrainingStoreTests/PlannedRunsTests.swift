@@ -463,9 +463,6 @@ final class PlannedRunsTests: XCTestCase {
         ]
         for (name, store, role) in [("phone", phone, DeviceRole.phone), ("watch", watch, DeviceRole.watch)] {
             // Back to v13, which the schema confirms.
-            try store.rawWrite("DROP TABLE block_suggestion_answer")
-            try store.rawWrite("DROP TABLE block_day_mark")
-            try store.rawWrite("DELETE FROM grdb_migrations WHERE identifier = 'v15-adapting-plan'")
             try store.rawWrite("DROP TABLE planned_run_setting")
             try store.rawWrite("DROP TABLE health_run_plan")
             try store.rawWrite("DELETE FROM grdb_migrations WHERE identifier = 'v14-planned-runs'")
@@ -477,8 +474,6 @@ final class PlannedRunsTests: XCTestCase {
             var after = try rows(upgraded)
             XCTAssertEqual(after.removeValue(forKey: "planned_run_setting"), [])
             XCTAssertEqual(after.removeValue(forKey: "health_run_plan"), [])
-            XCTAssertEqual(after.removeValue(forKey: "block_day_mark"), [])
-            XCTAssertEqual(after.removeValue(forKey: "block_suggestion_answer"), [])
             XCTAssertEqual(after, before)
         }
     }

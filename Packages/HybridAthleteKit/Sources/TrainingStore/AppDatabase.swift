@@ -209,11 +209,6 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v14-planned-runs") { db in
             try AppDatabase.createPlannedRunsSchema(db)
         }
-        // F5-02. Additive, after v11: the owner's marks on days and the answers to suggestions, on the phone (see
-        // `createAdaptingPlanSchema`); no stored row changes.
-        migrator.registerMigration("v15-adapting-plan") { db in
-            try AppDatabase.createAdaptingPlanSchema(db)
-        }
         return migrator
     }
 
