@@ -137,11 +137,10 @@ struct BJJSheet: View {
 
     private var effortSection: some View {
         Section {
-            VStack(spacing: Theme.space8) {
-                effortRow([1, 2, 3, 4, 5])
-                effortRow([6, 7, 8, 9, 10])
+            EffortTargets(effort: draft.effort) { value in
+                field = nil
+                draft.tapEffort(value)
             }
-            .padding(.vertical, Theme.space4)
         } header: {
             PlanHeader(text: "Effort")
         } footer: {
@@ -150,36 +149,6 @@ struct BJJSheet: View {
                 .foregroundStyle(Theme.quiet)
         }
         .listRowBackground(Theme.surface)
-    }
-
-    private func effortRow(_ values: [Int64]) -> some View {
-        HStack(spacing: Theme.space8) {
-            ForEach(values, id: \.self) { value in
-                effortTarget(value)
-            }
-        }
-    }
-
-    private func effortTarget(_ value: Int64) -> some View {
-        let chosen = draft.effort == value
-        return Button {
-            field = nil
-            draft.tapEffort(value)
-        } label: {
-            Text("\(value)")
-                .font(Theme.metric)
-                .lineLimit(1)
-                .minimumScaleFactor(0.4)
-                .foregroundStyle(chosen ? Theme.ground : Theme.yours)
-                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                .background(
-                    chosen ? Theme.yours : Theme.raised,
-                    in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Effort \(value)")
-        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
     private var optionalSection: some View {

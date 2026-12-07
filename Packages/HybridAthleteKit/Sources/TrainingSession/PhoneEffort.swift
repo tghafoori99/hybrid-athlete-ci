@@ -1,0 +1,74 @@
+import Foundation
+import TrainingStore
+
+// F4-04: rating a finished workout or a run on the iPhone, as values. A tap on one of the ten targets is
+// stored at once; what it stores is decided here.
+
+public enum EffortText {
+    public static let meaning = "1 easy, 10 all out. Tap again to clear."
+    public static let settleFirst = "Same run or two? Choose first."
+    public static let couldNotRead = "Could not read effort"
+    /// The store did not take it. Never the value (P7).
+    public static let notSaved = "Not saved. Try again."
+}
+
+/// What the effort targets are about.
+public enum EffortSubject: Equatable, Sendable {
+    case workout(UUID)
+    case run(UUID, PhoneRuns)
+
+    public var sessionID: UUID {
+        switch self {
+        case .workout(let workoutID): return workoutID
+        case .run(let runID, _): return runID
+        }
+    }
+}
+
+/// The effort part of a finished workout's or a run's screen.
+public enum PhoneEffort: Equatable, Sendable {
+    /// The effort stored now, nil when none was given, and the recordings of a run it is for.
+    case targets(effort: Int64?, recordings: Set<UUID>)
+    /// The recording may be any of several runs: which one to rate follows from the owner's answer.
+    case settleFirst
+    case couldNotRead
+
+    public static func make(_ subject: EffortSubject, efforts: SessionEfforts?) -> PhoneEffort {
+        guard let efforts else { return .couldNotRead }
+        switch subject {
+        case .workout(let workoutID):
+            return .targets(effort: efforts.workouts[workoutID]?.effort, recordings: [])
+        case .run(let runID, let runs):
+            let resolved = runs.efforts(efforts)
+            guard let recordings = resolved.recordings(runID) else { return .settleFirst }
+            return .targets(effort: resolved.effort(runID), recordings: recordings)
+        }
+    }
+
+    /// A tap on a target, as on the BJJ sheet: chooses it, or clears it when it was chosen. Returns whether
+    /// it was stored; `store` is nil when it did not open.
+    public func tap(
+        _ value: Int64, _ subject: EffortSubject, on store: AppDatabase?, nowMs: Int64 = WallClock.nowMs()
+    ) -> Bool {
+        guard case .targets(let effort, let recordings) = self, let store else { return false }
+        let chosen: Int64? = effort == value ? nil : value
+        do {
+            switch subject {
+            case .workout(let workoutID):
+                try store.rateWorkout(workoutID, effort: chosen, nowMs: nowMs)
+            case .run(let runID, _):
+                try store.rateRun(runID, recordings: recordings, effort: chosen, nowMs: nowMs)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+extension PhoneRuns {
+    /// Each run's one effort.
+    func efforts(_ efforts: SessionEfforts) -> RunEfforts {
+        RunEfforts(ledger: ledger, decisions: decisions, answers: efforts.recordings)
+    }
+}

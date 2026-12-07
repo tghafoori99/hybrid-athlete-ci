@@ -206,10 +206,6 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
         release(handle)
     }
 
-    func forgetBuilder(_ handle: SessionHandle) {
-        release(handle)
-    }
-
     // MARK: Recovery
 
     /// Fix round 1 (6): a session, an error (not known whether one survives) and neither
@@ -247,29 +243,20 @@ final class HealthWorkoutDriver: NSObject, WorkoutSessionDriver, @unchecked Send
             send(.nothingToRecover)
             return
         }
-        let builder = session.associatedWorkoutBuilder()
-        let named = (builder.metadata[HKMetadataKeySyncIdentifier] as? String).flatMap(UUID.init(uuidString:))
         let handle = SessionHandle()
-        if session.state != .ended {
-            builder.dataSource = HKLiveWorkoutDataSource(
-                healthStore: healthStore, workoutConfiguration: session.workoutConfiguration)
-        }
+        rule.hold(handle)
+        let builder = session.associatedWorkoutBuilder()
+        builder.dataSource = HKLiveWorkoutDataSource(
+            healthStore: healthStore, workoutConfiguration: session.workoutConfiguration)
         attach(session, builder, handle)
+        // The controller takes a recovered session as running; a later `running` state is an event.
+        reportedRunning.insert(handle)
         // Fix round 2 (5): a builder whose collection ended before the kill has an end date; its
         // save only finishes the workout.
         if builder.endDate != nil {
             collectionEnded.insert(handle)
         }
-        // F3-07c fix round 1 (2): read once the delegate is set, so an end is either seen here or
-        // reported later. Seen here, only the builder is left; the controller decides its use.
-        guard session.state != .ended else {
-            forgetSession(handle)
-            send(.recoveredEnded(handle, workoutID: named))
-            return
-        }
-        rule.hold(handle)
-        // The controller takes a recovered session as running; a later `running` state is an event.
-        reportedRunning.insert(handle)
+        let named = (builder.metadata[HKMetadataKeySyncIdentifier] as? String).flatMap(UUID.init(uuidString:))
         // Fix round 3 (N3): the native state goes with it; only a running session owns the buzz.
         send(.recovered(handle, workoutID: named, running: session.state == .running))
     }

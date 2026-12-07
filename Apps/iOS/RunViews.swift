@@ -53,7 +53,7 @@ struct RunDetailView: View {
     var body: some View {
         Group {
             if let runs = model.runs, let detail = PhoneRunDetail.make(runID, runs: runs, clock: clock) {
-                list(detail)
+                list(detail, runs)
             } else {
                 ContentUnavailableView(
                     "Not on this phone", systemImage: "questionmark.circle",
@@ -64,7 +64,7 @@ struct RunDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func list(_ detail: PhoneRunDetail) -> some View {
+    private func list(_ detail: PhoneRunDetail, _ runs: PhoneRuns) -> some View {
         List {
             Section {
                 if let banner = detail.banner {
@@ -81,6 +81,7 @@ struct RunDetailView: View {
                 metrics(detail.more)
             }
             .listRowSeparator(.hidden)
+            EffortSection(model: EffortModel.shared, subject: .run(runID, runs))
             Section {
                 LabeledContent("Source", value: detail.source)
                 if !detail.isCounted {

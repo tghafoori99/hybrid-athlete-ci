@@ -351,13 +351,6 @@ final class WatchWorkoutModel: ObservableObject {
         publish()
     }
 
-    /// F3-07c (R2), W3's `Restart heart rate`. The controller ignores a second tap while it runs.
-    func restartHeartRate() {
-        guard let workoutID = screen.workoutID else { return }
-        if workoutSession?.restartHeartRate(workoutID, nowMs: WallClock.nowMs()) == true { click() }
-        publish()
-    }
-
     /// The system relaunched the app for a workout session that was running
     /// (`handleActiveWorkoutRecovery`).
     func recoverWorkoutSession() {
@@ -387,8 +380,7 @@ final class WatchWorkoutModel: ObservableObject {
     /// An open workout with no session gets a new one when the app is in front (a relaunch, or a
     /// session that ended or failed). The controller refuses while one is asked for, starting,
     /// running, ending or being recovered, before recovery has settled, and after another workout
-    /// session took over this one, except for the one automatic restart that waited for the front
-    /// (F3-07c, R1). A recovery that ended unresolved is asked again.
+    /// session took over this one. A recovery that ended unresolved is asked again.
     private func resumeWorkoutSession() {
         guard isActive, let workoutSession, let session else { return }
         workoutSession.reconcile(nowMs: WallClock.nowMs())

@@ -28,6 +28,13 @@ enum Theme {
     /// Blocked, could not read.
     static var failed: Color { rgb(0xFF453A) }
 
+    // F4-04: one colour per sport, the same on every chart and never for anything else. Checked on Surface:
+    // contrast at least 5:1, and told apart with protan, deutan and tritan vision. Always with a name or a
+    // symbol beside it; text keeps the text colours.
+    static var gym: Color { rgb(0x9085E9) }
+    static var running: Color { rgb(0xB39B00) }
+    static var bjj: Color { rgb(0x199E8F) }
+
     private static func rgb(_ hex: UInt32) -> Color {
         Color(
             red: Double((hex >> 16) & 0xFF) / 255,

@@ -20,8 +20,7 @@ public struct LaunchSummary: Equatable, Sendable {
 }
 
 /// The app's durable store. One serial connection: every write is one SQLite transaction, and a
-/// method returns only after its transaction has committed and a full flush was asked for, also
-/// when the transaction changed nothing (a replay).
+/// method returns only after its transaction has committed.
 public final class AppDatabase: Sendable {
     /// Test seam. Runs inside a write transaction after its statements and just before COMMIT,
     /// with the name of the operation. The apps never set it.
@@ -29,8 +28,6 @@ public final class AppDatabase: Sendable {
 
     let dbQueue: DatabaseQueue
     private let beforeCommit: BeforeCommit?
-    /// F3-07c (R4): the full flush after each commit.
-    let flushes: StoreFlushes
     public let identity: InstallationIdentity
 
     /// Opens or creates the database at `path` for `role`.
@@ -39,12 +36,8 @@ public final class AppDatabase: Sendable {
         try self.init(path: path, role: role, nowMs: nowMs, beforeCommit: nil)
     }
 
-    /// `flusher` is a test seam too; the apps flush the write-ahead log.
-    init(
-        path: String, role: DeviceRole, nowMs: Int64, flusher: (any StoreFlusher)? = nil, beforeCommit: BeforeCommit?
-    ) throws {
+    init(path: String, role: DeviceRole, nowMs: Int64, beforeCommit: BeforeCommit?) throws {
         self.beforeCommit = beforeCommit
-        flushes = StoreFlushes(flusher ?? WALFlusher(databasePath: path))
         var configuration = Configuration()
         configuration.label = "hybrid.store"
         let queue = try DatabaseQueue(path: path, configuration: configuration)
@@ -74,27 +67,15 @@ public final class AppDatabase: Sendable {
             try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
         }
         dbQueue = queue
-        // Once for the migrations and the identity together, not after each of their commits.
-        flushes.run()
     }
 
-    /// One write transaction. It returns only after COMMIT succeeded and the flush was asked for;
-    /// if the body, the seam or COMMIT itself throws, nothing is kept or flushed and the error
-    /// reaches the caller.
-    ///
-    /// F3-07c (R4): `PRAGMA fullfsync` reads back as on, but that does not show what the system's
-    /// SQLite asks of the drive, so the store asks itself. It does so while it still has the
-    /// connection: no read, and so no message to the other device, sees a commit before its flush.
+    /// One write transaction. It returns only after COMMIT succeeded; if the body, the seam or
+    /// COMMIT itself throws, nothing is kept and the error reaches the caller.
     func transaction<T>(_ operation: String, _ body: (Database) throws -> T) throws -> T {
-        try dbQueue.writeWithoutTransaction { db -> T in
-            var value: T?
-            try db.inTransaction {
-                value = try body(db)
-                try beforeCommit?(db, operation)
-                return .commit
-            }
-            flushes.run()
-            return value!
+        try dbQueue.write { db -> T in
+            let value = try body(db)
+            try beforeCommit?(db, operation)
+            return value
         }
     }
 
@@ -177,6 +158,11 @@ public final class AppDatabase: Sendable {
         // `createBJJSchema`); no row of an earlier migration changes.
         migrator.registerMigration("v9-bjj-sessions") { db in
             try AppDatabase.createBJJSchema(db)
+        }
+        // F4-04. Additive and independent of v6 to v9: the effort of workouts and runs, on the phone (see
+        // `createSessionEffortSchema`); no row of an earlier migration changes.
+        migrator.registerMigration("v10-session-effort") { db in
+            try AppDatabase.createSessionEffortSchema(db)
         }
         return migrator
     }

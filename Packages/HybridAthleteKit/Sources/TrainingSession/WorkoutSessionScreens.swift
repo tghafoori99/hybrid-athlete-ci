@@ -14,7 +14,7 @@ public enum RestCorner: Equatable, Sendable {
 }
 
 /// A caution notice (W1, W3). Fix round 5 (5): a few words and an icon on screen; the sentence
-/// that explains it is its VoiceOver label. F3-07c (R2): with `restartsHeartRate` it is a button.
+/// that explains it is its VoiceOver label.
 public struct SessionNotice: Equatable, Sendable {
     public let text: String
     /// W1's Health notice offers "How to allow".
@@ -22,18 +22,12 @@ public struct SessionNotice: Equatable, Sendable {
     /// An SF Symbol name.
     public let icon: String
     public let spoken: String
-    /// A tap brings the heart rate back (`WorkoutSessionController.restartHeartRate`).
-    public let restartsHeartRate: Bool
 
-    public init(
-        text: String, showsHowToAllow: Bool, icon: String = "exclamationmark.triangle.fill", spoken: String? = nil,
-        restartsHeartRate: Bool = false
-    ) {
+    public init(text: String, showsHowToAllow: Bool, icon: String = "exclamationmark.triangle.fill", spoken: String? = nil) {
         self.text = text
         self.showsHowToAllow = showsHowToAllow
         self.icon = icon
         self.spoken = spoken ?? text
-        self.restartsHeartRate = restartsHeartRate
     }
 
     /// Fix round 5 (5): W3's rest note as the screen shows it. The note's own sentence is spoken.
@@ -162,28 +156,16 @@ extension WorkoutSessionStatus {
     }
 
     /// W3, during `workoutID`: the platform's reason when its session did not start or stopped,
-    /// while no session runs. The workout goes on. F3-07c: none while the heart rate is being
-    /// brought back (R1, R2); after another workout session it is the restart button (R2).
+    /// while no session runs. The workout goes on.
     public func workoutNotice(for workoutID: UUID?) -> SessionNotice? {
-        guard let workoutID, !isRunning, !isRestarting, lastErrorWorkoutID == workoutID, let error = lastError else {
-            return nil
-        }
+        guard let workoutID, !isRunning, lastErrorWorkoutID == workoutID, let error = lastError else { return nil }
         let reason = error.message.isEmpty ? "\(error.domain) \(error.code)" : error.message
         // Fix round 5 (5): a few words on screen; the platform's reason is spoken.
-        if error.isAnotherWorkout {
-            return SessionNotice(
-                text: "Restart heart rate", showsHowToAllow: false, icon: "arrow.clockwise",
-                spoken: "Restart heart rate. Another workout session started, so this one stopped: \(reason) Logging goes on.",
-                restartsHeartRate: true)
-        }
+        let spoken = error.isAnotherWorkout
+            ? "Another workout session started, so this one stopped: \(reason) Logging goes on."
+            : "The workout session is not running: \(reason) Logging goes on."
         return SessionNotice(
-            text: "No session", showsHowToAllow: false,
-            spoken: "The workout session is not running: \(reason) Logging goes on.")
-    }
-
-    /// F3-07c (R2): the restart button is on offer for `workoutID`.
-    public func offersRestart(for workoutID: UUID) -> Bool {
-        workoutNotice(for: workoutID)?.restartsHeartRate ?? false
+            text: error.isAnotherWorkout ? "Health stopped · keep logging" : "No session", showsHowToAllow: false, spoken: spoken)
     }
 
     /// W10 Diagnostics: the session's state, its start or error, recovery and the Health save

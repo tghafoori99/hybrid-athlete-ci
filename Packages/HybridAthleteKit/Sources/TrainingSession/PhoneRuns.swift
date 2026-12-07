@@ -9,10 +9,13 @@ import TrainingStore
 /// reading has come.
 public struct PhoneRuns: Equatable, Sendable {
     public let ledger: RunLedger
+    /// F4-04: the owner's answers about duplicates, also about runs that are no longer stored.
+    public let decisions: [RunPair: RunPairDecision]
     public let status: HealthRunImportStatus
 
     public init(_ read: HealthRunsRead) {
         ledger = RunLedger(runs: read.runs, decisions: read.decisions)
+        decisions = read.decisions
         status = read.status
     }
 

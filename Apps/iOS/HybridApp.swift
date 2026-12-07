@@ -32,12 +32,14 @@ struct HybridApp: App {
             if phase == .active { RunsModel.shared.appBecameActive() }
             // F4-03: a BJJ read that failed is tried again.
             if phase == .active { BJJModel.shared.refresh() }
+            // F4-04: the same for the effort of workouts and runs.
+            if phase == .active { EffortModel.shared.refresh() }
         }
     }
 }
 
-/// The tab bar of `docs/design/screens-v1.md` 5.2: Today, Plan, History. Progress (F4) and Coach
-/// (F5) join to the right, so no tab moves. Settings is the gear on Today.
+/// The tab bar of `docs/design/screens-v1.md` 5.2: Today, Plan, History, Progress (F4-04).
+/// Coach (F5) joins to the right, so no tab moves. Settings is the gear on Today.
 struct PhoneRootView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -52,6 +54,13 @@ struct PhoneRootView: View {
             }
             Tab("History", systemImage: "clock.arrow.circlepath") {
                 NavigationStack { HistoryView(model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared) }
+            }
+            Tab("Progress", systemImage: "chart.bar.xaxis") {
+                NavigationStack {
+                    ProgressTabView(
+                        model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared,
+                        efforts: EffortModel.shared)
+                }
             }
         }
         .modifier(BJJSheetHost(model: BJJModel.shared))

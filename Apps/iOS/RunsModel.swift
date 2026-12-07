@@ -65,7 +65,8 @@ final class RunsModel: ObservableObject {
         }
     }
 
-    private func reload() {
+    /// Reads the store again; imports nothing. F4-04: also the way back from a read that failed.
+    func reload() {
         let next = (try? store?.healthRunsRead()).map { read in PhoneRuns(read) }
         if next != runs { runs = next }
     }
