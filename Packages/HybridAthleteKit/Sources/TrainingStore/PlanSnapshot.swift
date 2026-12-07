@@ -220,7 +220,8 @@ extension AppDatabase {
                         implementCount: row.implementCount, warmupSets: row.warmupSets, workingSets: row.workingSets,
                         repTargetLow: row.repTargetLow, repTargetHigh: row.repTargetHigh, restSeconds: row.restSeconds,
                         exerciseName: row.exerciseName)
-                })
+                },
+                libraryWorkoutID: item.workoutID)
         }
     }
 }
