@@ -3,8 +3,8 @@ import TrainingSession
 import TrainingStore
 import UIKit
 
-/// P6 Settings: the watch link as the phone sees it, and About with Diagnostics. Health access
-/// (F3-07) and export, restore and pair again (F3-05) arrive with their briefs.
+/// P6 Settings: the watch link as the phone sees it, Health (the watch's access and the runs), and
+/// About with Diagnostics. Export, restore and pair again (F3-05) arrive with their brief.
 struct SettingsView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -23,6 +23,12 @@ struct SettingsView: View {
                 .listRowBackground(Theme.surface)
             }
             Section {
+                // F3-07b: as the watch last reported it.
+                if let read = model.read {
+                    LabeledContent(
+                        "Workouts and heart rate",
+                        value: PhoneWatchFacts.make(read, link: model.link, clock: model.clock).healthAccess)
+                }
                 RunsSettingsRow(model: RunsModel.shared, clock: model.clock)
             } header: {
                 PlanHeader(text: "Health")
@@ -177,6 +183,9 @@ struct DiagnosticsView: View {
         // F3-07c (R5): why, for the last five.
         for update in state.lastRefused {
             facts.append(Fact(label: "Refused", value: update.line(time: ProbeModel.dayAndTime), failed: true))
+        }
+        if let opened = PhoneStartModel.shared.lastOpen {
+            facts.append(Fact(label: "Open watch app", value: opened))
         }
         if let error = state.link.lastError {
             facts.append(Fact(

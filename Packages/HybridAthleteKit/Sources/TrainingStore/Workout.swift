@@ -410,17 +410,19 @@ extension AppDatabase {
     /// plan when nothing newer exists). Nil when no plan is stored. F3-02: only the built-in
     /// plans; a plan received from the phone is started by its own ID.
     public func newestPlannedSessionID() throws -> UUID? {
-        try dbQueue.read { db -> UUID? in
-            guard let text = try String.fetchOne(
-                db, sql: """
-                    SELECT id FROM planned_session
-                    WHERE id NOT IN (SELECT planned_session_id FROM received_plan_workout)
-                    ORDER BY programme_version DESC, rowid DESC LIMIT 1
-                    """)
-            else { return nil }
-            guard let id = UUID(uuidString: text) else { throw StoreError.corruptRecord("planned_session.id") }
-            return id
-        }
+        try dbQueue.read { db -> UUID? in try Self.newestPlannedSessionID(db) }
+    }
+
+    static func newestPlannedSessionID(_ db: Database) throws -> UUID? {
+        guard let text = try String.fetchOne(
+            db, sql: """
+                SELECT id FROM planned_session
+                WHERE id NOT IN (SELECT planned_session_id FROM received_plan_workout)
+                ORDER BY programme_version DESC, rowid DESC LIMIT 1
+                """)
+        else { return nil }
+        guard let id = UUID(uuidString: text) else { throw StoreError.corruptRecord("planned_session.id") }
+        return id
     }
 
     /// Creates the workout, its performed exercises and their set slots from a plan. One active
@@ -429,6 +431,15 @@ extension AppDatabase {
         try requireWatch()
         let me = identity
         return try transaction("startWorkout") { db -> StartedWorkout in
+            try Self.startWorkoutIn(db, me, token: token, plannedSessionID: plannedSessionID, nowMs: nowMs)
+        }
+    }
+
+    /// `startWorkout` inside a transaction the caller holds.
+    static func startWorkoutIn(
+        _ db: Database, _ me: InstallationIdentity, token: UUID, plannedSessionID: UUID, nowMs: Int64
+    ) throws -> StartedWorkout {
+        do {
             if let prior = try Self.outboxOperation(db, token) {
                 guard prior.kind == .startWorkout,
                       let body = BodyCoding.decode(StartWorkoutBody.self, prior),

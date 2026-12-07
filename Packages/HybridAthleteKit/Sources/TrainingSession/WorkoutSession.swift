@@ -170,6 +170,9 @@ public struct OneSessionRule: Sendable {
 public enum SessionStartReason: String, Sendable {
     /// Start on W1, or the Health answer after it.
     case tap
+    /// F3-07b: `Start on watch` on the phone, or the Health answer after it. If the app was not in
+    /// front then, the session waits for it and the reason is `resume`.
+    case phone
     /// The app came to the front with the workout open.
     case resume
     /// A session was released (ended, failed or discarded).
@@ -417,6 +420,8 @@ public final class WorkoutSessionController {
 
     /// The permission question was asked by this process.
     private var askedAccess = false
+    /// Who asked for the last start: the reason also once Health has been answered.
+    private var startReason = SessionStartReason.tap
     /// The workout the session is for while it is open in the store.
     private var openWorkoutID: UUID?
     /// A finish that committed while its session was still starting: saved once it runs.
@@ -551,10 +556,12 @@ public final class WorkoutSessionController {
 
     /// After the workout start committed (S1). The first Start asks for Health access once; with
     /// access the session starts, without it the workout logs as before. True when a session is
-    /// being asked for or started.
+    /// being asked for or started. `fromPhone` (F3-07b) only names the reason: every rule is the
+    /// tap's, so such a workout restarts by itself only if it was open when the process began.
     @discardableResult
-    public func workoutStarted(_ workoutID: UUID, nowMs: Int64) -> Bool {
+    public func workoutStarted(_ workoutID: UUID, fromPhone: Bool = false, nowMs: Int64) -> Bool {
         openWorkoutID = workoutID
+        startReason = fromPhone ? .phone : .tap
         status.access = driver.currentAccess()
         if status.access == .notDetermined, !askedAccess, status.phase == .idle {
             askedAccess = true
@@ -562,7 +569,7 @@ public final class WorkoutSessionController {
             driver.requestAccess()
             return true
         }
-        return startSession(for: workoutID, nowMs: nowMs, reason: .tap)
+        return startSession(for: workoutID, nowMs: nowMs, reason: startReason)
     }
 
     /// The app came to the front with the workout open and no session (a relaunch, a session
@@ -892,7 +899,7 @@ public final class WorkoutSessionController {
             guard case .askingAccess(let workoutID) = status.phase else { return }
             status.phase = .idle
             // Started only if the app is still in front; otherwise the next resume starts it.
-            _ = startSession(for: workoutID, nowMs: nowMs, reason: .tap)
+            _ = startSession(for: workoutID, nowMs: nowMs, reason: startReason)
 
         case .started(let handle):
             if endedWhileStarting.contains(handle) { return }

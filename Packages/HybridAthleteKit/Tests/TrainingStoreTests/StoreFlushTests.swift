@@ -268,6 +268,49 @@ final class StoreFlushTests: XCTestCase {
         XCTAssertEqual(phone.flushStatus.failures, 0)
     }
 
+    func testEachPhoneStartAndFiguresWriteIsFlushed() throws {
+        // F3-07b's writes use the same transaction.
+        let calls = SyncCalls()
+        func open(_ path: String, _ role: DeviceRole) throws -> AppDatabase {
+            try AppDatabase(
+                path: path, role: role, nowMs: 1,
+                flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        }
+        let watch = try open(path, .watch)
+        let phone = try open(path + "-phone", .phone)
+        let planned = try watch.seedSyntheticPlan(token: UUID()).plannedSessionID
+        let watchID = watch.identity.installationID
+        let phoneID = phone.identity.installationID
+        _ = calls.take()
+
+        let request = try phone.makeStartRequest(plannedSessionID: planned, nowMs: 100_000)
+        XCTAssertEqual(calls.take().count, 1, "the wish, before it is sent")
+        XCTAssertEqual(
+            try watch.declineStartRequest(StartRequest(plannedSessionID: planned, madeAtMs: 1), busy: false, nowMs: 100_500),
+            .stale)
+        XCTAssertEqual(calls.take().count, 1)
+        guard case .started(let started) = try watch.answerStartRequest(request, nowMs: 101_000) else {
+            return XCTFail("the request was refused")
+        }
+        XCTAssertEqual(calls.take().count, 1, "the start and its answer, together")
+        _ = try watch.finishWorkout(token: UUID(), workoutID: started.workoutID, nowMs: 200_000)
+        _ = calls.take()
+        try watch.recordSessionFigures(
+            workoutID: started.workoutID, SessionFigures(durationSeconds: 99, averageHeartRate: nil, activeKilocalories: nil),
+            nowMs: 201_000)
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertTrue(try watch.recordPhoneSupport(PhoneSupport(senderInstallationID: phoneID), nowMs: 202_000))
+        XCTAssertEqual(calls.take().count, 1)
+        try phone.recordWatchHealthAccess(
+            HealthAccessReport(senderInstallationID: watchID, access: .allowed, reportedAtMs: 1), nowMs: 2)
+        XCTAssertEqual(calls.take().count, 1)
+        for entry in try watch.pendingOperations() {
+            XCTAssertEqual(try phone.ingest(entry.operation, nowMs: 203_000).disposition, .applied)
+            XCTAssertEqual(calls.take().count, 1, "\(entry.operation.kind)")
+        }
+        XCTAssertEqual(watch.flushStatus.failures + phone.flushStatus.failures, 0)
+    }
+
     func testTheSystemCallReportsAFailure() {
         let result = WALFlusher.systemSync(-1)
         let error = errno

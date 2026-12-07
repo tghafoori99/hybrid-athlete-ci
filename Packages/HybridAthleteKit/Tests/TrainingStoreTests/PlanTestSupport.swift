@@ -125,49 +125,26 @@ func deliverPlan(_ phone: AppDatabase, _ watch: AppDatabase) throws {
     XCTAssertNotEqual(outcome, .unconfirmed, "the watch on the wrist")
 }
 
-/// What `v6-session-figures`, which is not in this build, does to a store, whichever side of `v7` it
-/// runs on: it rebuilds both operation tables from their stored definition and adds tables that refer
-/// to `workout`.
-func applyStandInForV6(_ queue: DatabaseQueue) throws {
-    try queue.writeWithoutTransaction { db -> Void in
-        try db.execute(sql: "PRAGMA foreign_keys = OFF")
-        try db.inTransaction {
-            for table in ["operation_outbox", "operation_inbox"] {
-                let definition = try XCTUnwrap(try String.fetchOne(
-                    db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", arguments: [table]))
-                let start = try XCTUnwrap(definition.firstIndex(of: "("))
-                let widened = String(definition[start...])
-                    .replacingOccurrences(of: "'addSet'", with: "'addSet', 'sessionFigures'")
-                let dependants = try Row.fetchAll(
-                    db, sql: """
-                        SELECT type, name, sql FROM sqlite_master
-                        WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid
-                        """,
-                    arguments: [table])
-                for item in dependants {
-                    let type: String = item["type"]
-                    let name: String = item["name"]
-                    try db.execute(sql: "DROP \(type) \"\(name)\"")
-                }
-                try db.execute(sql: "CREATE TABLE \"\(table)_rebuilt\" " + widened)
-                try db.execute(sql: "INSERT INTO \"\(table)_rebuilt\" SELECT * FROM \"\(table)\" ORDER BY rowid")
-                try db.execute(sql: "DROP TABLE \"\(table)\"")
-                try db.execute(sql: "ALTER TABLE \"\(table)_rebuilt\" RENAME TO \"\(table)\"")
-                for item in dependants {
-                    let sql: String = item["sql"]
-                    try db.execute(sql: sql)
-                }
-            }
-            try db.execute(sql: """
-                CREATE TABLE session_figures (
-                    workout_id TEXT PRIMARY KEY REFERENCES workout(id), duration_seconds INTEGER) STRICT;
-                CREATE TABLE start_request (request_id TEXT PRIMARY KEY, workout_id TEXT REFERENCES workout(id)) STRICT;
-                CREATE TABLE watch_health_access (id INTEGER PRIMARY KEY CHECK (id = 1), access TEXT NOT NULL) STRICT;
-                """)
-            return .commit
-        }
-        try db.execute(sql: "PRAGMA foreign_keys = ON")
+/// Brings a store at `v5` to what build 11 left on a device: `v7` to `v9`, without `v6`. With
+/// `effort` also `v10`, as a build with Progress and without `v6` would have left it.
+func upgradeToBuild11(_ queue: DatabaseQueue, effort: Bool = false) throws {
+    var migrator = DatabaseMigrator()
+    migrator.registerMigration("v7-plan-library") { db in try AppDatabase.createPlanLibrarySchema(db) }
+    migrator.registerMigration("v8-health-runs") { db in try AppDatabase.createHealthRunsSchema(db) }
+    migrator.registerMigration("v9-bjj-sessions") { db in try AppDatabase.createBJJSchema(db) }
+    if effort {
+        migrator.registerMigration("v10-session-effort") { db in try AppDatabase.createSessionEffortSchema(db) }
     }
+    try migrator.migrate(queue)
+}
+
+/// The last `count` migrations in the order in which they ran, which is not always the order of
+/// registration.
+func lastMigrations(_ queue: DatabaseQueue, _ count: Int) throws -> [String] {
+    let all = try queue.read { db -> [String] in
+        try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
+    }
+    return Array(all.suffix(count))
 }
 
 /// Delivers every pending operation to the phone, which must apply each one.

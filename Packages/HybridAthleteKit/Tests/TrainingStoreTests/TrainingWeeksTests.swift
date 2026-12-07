@@ -182,6 +182,26 @@ final class TrainingWeeksTests: XCTestCase {
         XCTAssertEqual(totals.withoutMinutes, 2)
     }
 
+    // F3-07b: the watch's own duration is shown on the workout screen; Progress keeps its rule.
+    func testTheWatchsFiguresDoNotChangeGymMinutes() throws {
+        let folder = try PlanFolder()
+        let watch = try folder.open("watch", .watch)
+        let phone = try folder.open("phone", .phone)
+        let workout = try WatchWorkout.start(watch, nowMs: monday)
+        try workout.confirm(0, reps: 10, nowMs: monday + minute)
+        _ = try watch.finishWorkout(token: UUID(), workoutID: workout.workoutID, nowMs: monday + 50 * minute)
+        try watch.recordPhoneSupport(PhoneSupport(senderInstallationID: phone.identity.installationID), nowMs: monday)
+        let figures = SessionFigures(durationSeconds: 1_800, averageHeartRate: 130, activeKilocalories: 200)
+        try watch.recordSessionFigures(workoutID: workout.workoutID, figures, nowMs: monday + 51 * minute)
+        try syncOperations(watch, phone)
+        try phone.rateWorkout(workout.workoutID, effort: 6, nowMs: monday + 52 * minute)
+        let read = try phone.phoneStoreRead().workouts
+        XCTAssertEqual(read.map(\.figures), [figures])
+        let sessions = SportSession.gym(read, efforts: try phone.sessionEfforts())
+        XCTAssertEqual(sessions.map(\.minutes), [50], "finish minus start")
+        XCTAssertEqual(sessions.map(\.effort), [6])
+    }
+
     func testAFinishedWorkoutCountsOnlyWithALoggedSet() throws {
         let folder = try PlanFolder()
         let gym = try openGym(folder)

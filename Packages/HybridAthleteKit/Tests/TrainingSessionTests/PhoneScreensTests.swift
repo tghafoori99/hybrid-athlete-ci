@@ -702,7 +702,7 @@ final class PhoneScreensTests: XCTestCase {
             PhoneLine(title: "Dumbbell row", detail: "3 × 8–12"),
             PhoneLine(title: "Dumbbell shoulder press", detail: "3 × 8–12"),
         ])
-        XCTAssertFalse(PhoneNextUpCard.startAvailable, "Start on watch is F3-07: shown, never faked")
+        XCTAssertEqual(next.plannedSessionID, read.plans.first?.plannedSessionID, "what Start on watch asks for (F3-07b)")
 
         // A workout starts now: it leads Today and History; the last workout is Monday's.
         let now = try Gym.start(watch, plan, at: noon)

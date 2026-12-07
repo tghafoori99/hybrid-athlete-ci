@@ -15,6 +15,8 @@ final class PlanLinkTests: XCTestCase {
         weak var peerTransport: Transport?
         private(set) var queue: [Data] = []
         private(set) var sent = 0
+        /// F3-07b: how many states had been published at each start request.
+        private(set) var statesBeforeRequest: [Int] = []
         private(set) var receivedState: Data?
         private let lock = NSLock()
         private var published: [Data] = []
@@ -29,6 +31,7 @@ final class PlanLinkTests: XCTestCase {
 
         func send(_ payload: Data, reply: (@Sendable (Data?) -> Void)?, failure: @escaping @Sendable (any Error) -> Void) {
             sent += 1
+            if case .startRequest? = try? LinkWire.decode(payload) { statesBeforeRequest.append(publishedStates.count) }
             guard let peer else {
                 failure(StoreError.storage("no peer"))
                 return
@@ -103,6 +106,14 @@ final class PlanLinkTests: XCTestCase {
             lock.lock()
             events.append(event)
             lock.unlock()
+        }
+        var requests: [StartRequest] {
+            lock.lock()
+            defer { lock.unlock() }
+            return events.compactMap { item -> StartRequest? in
+                guard case .startRequested(let request) = item else { return nil }
+                return request
+            }
         }
         func count(_ event: LinkEvent) -> Int {
             lock.lock()
@@ -191,6 +202,14 @@ final class PlanLinkTests: XCTestCase {
         return state.plan.revision
     }
 
+    /// How many payloads are the phone's word that it takes figures (F3-07b), sent at its first flush.
+    private func supports(_ payloads: [Data]) -> Int {
+        payloads.filter { payload -> Bool in
+            if case .phoneSupport? = try? LinkWire.decode(payload) { return true }
+            return false
+        }.count
+    }
+
     func testAnEditReachesTheWatchAndTheWatchsStateAcknowledgesIt() throws {
         let pair = connect(try open("watch", .watch), try open("phone", .phone))
         try pair.phone.saveExercise(press)
@@ -206,7 +225,8 @@ final class PlanLinkTests: XCTestCase {
         let published = pair.toWatch.publishedStates.count
         pair.phoneLink.flush()
         XCTAssertEqual(pair.toWatch.publishedStates.count, published, "the same state is not published again")
-        XCTAssertEqual(pair.toWatch.sent + pair.toPhone.sent, 0)
+        XCTAssertEqual(pair.toWatch.sent, 1, "the phone's support (F3-07b), and nothing of the plan")
+        XCTAssertEqual(pair.toPhone.sent, 0)
         XCTAssertTrue(pair.toWatch.queue.isEmpty && pair.toPhone.queue.isEmpty, "nothing of the plan in the queue")
     }
 
@@ -219,7 +239,8 @@ final class PlanLinkTests: XCTestCase {
             try save(name, id: id, on: pair.phone)
             pair.phoneLink.flush()
         }
-        XCTAssertTrue(pair.toWatch.queue.isEmpty)
+        XCTAssertEqual(pair.toWatch.queue.count, 1, "nothing of the plan in the queue")
+        XCTAssertEqual(supports(pair.toWatch.queue), 1)
         XCTAssertEqual(try pair.waiting(), 3)
         pair.settle()
         XCTAssertEqual(try pair.watch.watchPlan()?.choices.map(\.name), ["Three"])
@@ -257,11 +278,13 @@ final class PlanLinkTests: XCTestCase {
         XCTAssertEqual(sent.count, 3)
         pair.watchLink.flush()
         pair.toPhone.deliverQueued()
-        let receipts = try pair.toWatch.queue.map { payload -> UUID? in
+        let receipts = try pair.toWatch.queue.compactMap { payload -> UUID? in
             guard case .operationReceipt(let receipt) = try LinkWire.decode(payload) else { return nil }
             return receipt.operationID
         }
-        XCTAssertEqual(receipts, sent, "the receipts and nothing else, in order")
+        XCTAssertEqual(receipts, sent, "the receipts, in order")
+        XCTAssertEqual(pair.toWatch.queue.count, sent.count + 1, "and nothing else but the support, which build 10 declines")
+        XCTAssertEqual(supports(pair.toWatch.queue), 1)
         pair.toWatch.deliverQueued()
         XCTAssertTrue(try pair.watch.pendingOperations().isEmpty)
         XCTAssertEqual(try pair.waiting(), 1)
@@ -448,6 +471,87 @@ final class PlanLinkTests: XCTestCase {
         other.settle()
         XCTAssertEqual(try watch.watchPlan(), held)
         XCTAssertEqual(try other.waiting(), 1)
+    }
+
+    // MARK: F3-07b. An edit, then Start on watch at once
+
+    private func shownFirst(_ phone: AppDatabase) throws -> UUID {
+        try XCTUnwrap(try phone.phoneStoreRead().plans.first).plannedSessionID
+    }
+
+    /// The edit goes out before the request. The request overtakes it: the watch holds only the
+    /// older version and starts nothing. Once the plan is there, the watch's own state makes the
+    /// phone send the request again, and the edited version starts.
+    func testAStartRightAfterAnEditStartsTheEditedVersionOrNothing() throws {
+        let pair = connect(try open("watch", .watch), try open("phone", .phone))
+        try pair.phone.saveExercise(press)
+        let id = UUID()
+        try save("Day 1", id: id, on: pair.phone)
+        pair.phoneLink.flush()
+        pair.settle()
+        let held = try shownFirst(pair.phone)
+        let published = pair.toWatch.publishedStates.count
+
+        try save("Day 1 edited", id: id, on: pair.phone)
+        let wanted = try shownFirst(pair.phone)
+        XCTAssertNotEqual(wanted, held)
+        let request = try pair.phone.makeStartRequest(plannedSessionID: wanted, nowMs: 400)
+        pair.phoneLink.ask(request)
+        XCTAssertEqual(pair.toWatch.statesBeforeRequest, [published + 1], "the plan first, without another flush")
+        XCTAssertEqual(pair.watchEvents.requests, [request])
+        XCTAssertEqual(try pair.watch.answerStartRequest(request, nowMs: 500), .refused(.unknownWorkout))
+        XCTAssertNil(try pair.watch.activeWorkoutID(), "never the older version")
+
+        pair.settle()
+        XCTAssertEqual(try pair.waiting(), 0)
+        XCTAssertEqual(pair.watchEvents.requests, [request, request], "sent again at once")
+        guard case .started(let started) = try pair.watch.answerStartRequest(request, nowMs: 600) else {
+            return XCTFail("the edited version did not start")
+        }
+        pair.watchLink.flush()
+        XCTAssertEqual(try pair.phone.activeWorkoutID(), started.workoutID)
+        XCTAssertTrue(try pair.phone.hasCommittedStart(askID: request.askID))
+        XCTAssertEqual(try pair.phone.phoneStoreRead().workouts.map(\.planName), ["Day 1 edited"])
+        XCTAssertEqual(try pair.watch.answerStartRequest(request, nowMs: 700), .refused(.repeated), "one start")
+    }
+
+    /// The plan is a state, the request a live message, the receipts messages or a queue: each
+    /// arrives whatever the others do.
+    func testThePlanTheRequestAndTheReceiptsDoNotReplaceOrHoldUpEachOther() throws {
+        let pair = connect(try open("watch", .watch), try open("phone", .phone))
+        pair.reachable(false)
+        let seeded = try pair.watch.seedSyntheticPlan(token: UUID())
+        let started = try pair.watch.startWorkout(token: UUID(), plannedSessionID: seeded.plannedSessionID, nowMs: 10)
+        _ = try pair.watch.confirmSet(
+            token: UUID(), occurrenceID: started.exercises[0].slots[0].occurrenceID,
+            values: SetValues(weightGrams: 28_000, reps: 8), nowMs: 20)
+        pair.watchLink.flush()
+        try pair.phone.saveExercise(press)
+        try save("Day 1", id: UUID(), on: pair.phone)
+        let request = try pair.phone.makeStartRequest(plannedSessionID: try shownFirst(pair.phone), nowMs: 400)
+        pair.phoneLink.ask(request)
+        pair.phoneLink.flush()
+        XCTAssertEqual(try pair.toWatch.publishedStates.map { payload -> Int64 in try revision(payload) }, [1])
+        XCTAssertEqual(pair.watchEvents.requests, [], "out of reach: not sent and not queued")
+
+        // The sets' queue first: the receipts come back with the plan and the request still waiting.
+        pair.toPhone.deliverQueued()
+        pair.toWatch.deliverQueued()
+        XCTAssertTrue(try pair.watch.pendingOperations().isEmpty)
+        XCTAssertNil(try pair.watch.watchPlan())
+        XCTAssertEqual(pair.watchEvents.requests, [])
+
+        // Publishing fails: the request goes all the same, and then the plan.
+        pair.reachable(true)
+        pair.toWatch.failPublishing = true
+        pair.phoneLink.reconnected()
+        XCTAssertEqual(pair.watchEvents.requests, [request])
+        pair.toWatch.failPublishing = false
+        pair.phoneLink.flush()
+        pair.settle()
+        XCTAssertEqual(try pair.watch.watchPlan()?.choices.map(\.name), ["Day 1"])
+        XCTAssertEqual(try pair.waiting(), 0)
+        XCTAssertEqual(try pair.watch.answerStartRequest(request, nowMs: 500), .refused(.workoutOpen), "B3")
     }
 
     func testThePlanEventsCountAsProgressAndNotAsErrors() {

@@ -56,7 +56,10 @@ public struct PhoneWorkoutRead: Equatable, Sendable {
     /// Operations from this workout's writer that arrived but wait for something they depend on.
     public let deferredCount: Int64
     /// Operations for this workout that this store refused: they will never be applied here.
+    /// Refused figures are not counted: no set is missing for them.
     public let refusedCount: Int64
+    /// F3-07b: the duration, average heart rate and active energy the watch sent, or nil.
+    public var figures: SessionFigures? = nil
 }
 
 /// One exercise of a plan the phone received with a start.
@@ -96,6 +99,8 @@ public struct PhoneStoreRead: Equatable, Sendable {
     public let sync: SyncStatus
     /// When this store last applied any operation. Nil when nothing has been applied.
     public let lastAppliedAtMs: Int64?
+    /// F3-07b: the watch's Health access as it last reported it; nil before any report.
+    public var watchHealthAccess: ReportedHealthAccess? = nil
 }
 
 extension AppDatabase {
@@ -137,19 +142,23 @@ extension AppDatabase {
                         """,
                     arguments: [writer, epoch]) ?? 0
                 let refused = try Int64.fetchOne(
-                    db, sql: "SELECT COUNT(*) FROM operation_inbox WHERE workout_id = ? AND disposition = 'refused'",
+                    db, sql: """
+                        SELECT COUNT(*) FROM operation_inbox
+                        WHERE workout_id = ? AND disposition = 'refused' AND kind <> 'sessionFigures'
+                        """,
                     arguments: [workoutID.uuidString]) ?? 0
                 workouts.append(PhoneWorkoutRead(
                     workoutID: workoutID, planName: planName, startedAtMs: startedAtMs, finishedAtMs: finishedAtMs,
                     summary: try Self.summary(db, workoutID: workoutID),
                     exercises: try Self.phoneExercises(db, workoutID: workoutID),
                     lastUpdatedAtMs: lastUpdated, missingCount: missing, deferredCount: deferred,
-                    refusedCount: refused))
+                    refusedCount: refused, figures: try Self.sessionFigures(db, workoutID: workoutID)))
             }
             let lastApplied = try Int64.fetchOne(
                 db, sql: "SELECT MAX(decided_at_ms) FROM operation_inbox WHERE disposition = 'applied'")
             return PhoneStoreRead(
-                workouts: workouts, plans: try Self.libraryPlans(db) ?? Self.phonePlans(db), sync: sync, lastAppliedAtMs: lastApplied)
+                workouts: workouts, plans: try Self.libraryPlans(db) ?? Self.phonePlans(db), sync: sync, lastAppliedAtMs: lastApplied,
+                watchHealthAccess: try Self.watchHealthAccess(db))
         }
     }
 

@@ -382,6 +382,11 @@ final class BJJSessionsTests: XCTestCase {
         try store.saveExercise(PlanSample.squat, nowMs: 10)
         try store.saveWorkout(WorkoutDetails(name: "Day 1", lines: [WorkoutLine(PlanSample.squat)]), nowMs: 11)
         let planState = try XCTUnwrap(try store.planState())
+        // F3-07b: the phone's first flush says which updates it takes. Nothing follows for BJJ.
+        let transport = SilentTransport()
+        let engine = LinkEngine(store: store, transport: transport)
+        engine.flush()
+        XCTAssertEqual(transport.count, 1)
         let id = UUID()
         // `strong` is a word no other row of this store holds; the schema allows no made-up value.
         try store.logBJJSession(id, entry(soreness: .strong, notes: secret), nowMs: now)
@@ -390,11 +395,9 @@ final class BJJSessionsTests: XCTestCase {
 
         XCTAssertEqual(try store.planState(), planState, "the state published to the watch is the same")
         XCTAssertEqual(try store.pendingOperations().count, 0)
-        let transport = SilentTransport()
-        let engine = LinkEngine(store: store, transport: transport)
         engine.flush()
         XCTAssertFalse(engine.hasPendingWork())
-        XCTAssertEqual(transport.count, 0, "nothing is offered to the watch")
+        XCTAssertEqual(transport.count, 1, "nothing of it is offered to the watch")
 
         for marker in [secret, BJJSoreness.strong.rawValue] {
             let holders = try store.dbQueue.read { db -> [String] in
@@ -438,7 +441,7 @@ final class BJJSessionsTests: XCTestCase {
         XCTAssertEqual(try queue.read { db -> Int? in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM bjj_session") }, 0)
     }
 
-    /// A phone at v5 with a received workout, and one at v7 and v8 that also holds a run, are upgraded: every
+    /// A phone at v5 with a received workout, and one at v6 to v8 that also holds a run, are upgraded: every
     /// row is unchanged, and workouts and runs read the same, also after BJJ is logged, edited and deleted.
     func testTheV9MigrationAndBJJChangeNoWorkoutAndNoRun() throws {
         let watch = try AppDatabase(path: path("watch"), role: .watch, nowMs: 1)

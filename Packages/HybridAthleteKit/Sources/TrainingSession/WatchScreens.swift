@@ -12,6 +12,7 @@ public enum MainCommand: String, Equatable, Sendable {
     init(_ action: WatchCommand.Action) {
         switch action {
         case .start, .startPlanned: self = .start
+        case .startRequested: self = .start
         case .log, .addAndLog: self = .log
         case .remove: self = .undo
         case .finish: self = .finish
@@ -245,6 +246,7 @@ extension WatchFeedback {
         case .success?:
             switch command.action {
             case .start, .startPlanned: return .start
+            case .startRequested: return .start
             case .finish: return .stop
             case .remove: return .directionDown
             case .log, .addAndLog, .correct, .addSet: return .success

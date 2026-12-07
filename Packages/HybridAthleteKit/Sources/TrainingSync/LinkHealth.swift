@@ -16,6 +16,8 @@ extension LinkEvent {
             return false
         case .committedPing, .acknowledged, .refused, .ingestedOperation, .operationSettled:
             return false
+        case .startRequested, .healthAccessReported:
+            return false
         }
     }
 
@@ -33,6 +35,8 @@ extension LinkEvent {
         case .planStored, .stateNotPublished:
             return false
         case .committedPing, .peerDidNotCommit, .refused, .transportFailed, .ingestedOperation, .queuedTransferFailed:
+            return false
+        case .startRequested, .healthAccessReported:
             return false
         }
     }
@@ -113,6 +117,8 @@ public struct LinkErrorLog: Equatable, Sendable {
         case .operationSettled(.refused):
             note("refused by the peer: shown as blocked", nowMs: nowMs)
         case .operationSettled(.deferred), .committedPing, .ingestedOperation:
+            break
+        case .startRequested, .healthAccessReported:
             break
         case .peerDidNotCommit:
             note("peer answered without committing", nowMs: nowMs)

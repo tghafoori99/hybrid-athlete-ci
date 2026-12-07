@@ -7,6 +7,8 @@ import TrainingStore
 struct TodayView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
+    @ObservedObject private var start = PhoneStartModel.shared
+    @ObservedObject private var plan = PlanModel.shared
 
     var body: some View {
         ScrollView {
@@ -63,6 +65,11 @@ struct TodayView: View {
             EmptyView()
         }
         if let next = today.nextUp {
+            if let banner = startButton.banner {
+                BannerView(
+                    title: banner.title, detail: banner.detail, failed: banner.tone == .failed,
+                    accessibilityText: banner.accessibilityText)
+            }
             nextUp(next)
         }
         LogBJJButton(model: BJJModel.shared)
@@ -156,6 +163,10 @@ struct TodayView: View {
         }
     }
 
+    private var startButton: PhoneStartButton {
+        PhoneStartButton.make(start.ask, link: model.link, planWaiting: (plan.library?.waitingChanges ?? 0) > 0)
+    }
+
     private func nextUp(_ card: PhoneNextUpCard) -> some View {
         Card {
             Caption(text: PhoneNextUpCard.caption)
@@ -168,21 +179,10 @@ struct TodayView: View {
             ForEach(Array(card.exercises.enumerated()), id: \.offset) { _, line in
                 exerciseLine(line)
             }
-            // Start on watch is F3-07. Shown as the design draws it, and it cannot act yet.
-            Button {} label: {
-                Label(PhoneNextUpCard.startTitle, systemImage: "applewatch")
-                    .font(Theme.button)
-                    .foregroundStyle(Theme.offLabel)
-                    .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
+            StartOnWatchView(button: startButton) {
+                start.start(card.plannedSessionID)
             }
-            .buttonStyle(.plain)
-            .disabled(!PhoneNextUpCard.startAvailable)
             .padding(.top, Theme.space8)
-            .accessibilityHint(PhoneNextUpCard.startNote)
-            Text(PhoneNextUpCard.startNote)
-                .font(Theme.footnote)
-                .foregroundStyle(Theme.quiet)
         }
     }
 

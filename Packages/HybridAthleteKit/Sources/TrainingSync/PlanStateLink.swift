@@ -140,6 +140,9 @@ extension LinkEngine {
     /// The other device's state arrived.
     public func receiveState(_ payload: Data) {
         planState.receive(payload)
+        // F3-07b, the phone: the watch may hold the version asked for now, so the request being
+        // asked goes again at once.
+        offerStartRequest()
     }
 
     /// The phone's session with its watch ended; the next one may be another watch. What the last

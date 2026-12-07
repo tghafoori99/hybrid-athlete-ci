@@ -163,6 +163,12 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v5-watch-health-workout") { db in
             try AppDatabase.createWatchHealthSchema(db)
         }
+        // F3-07b. Session figures, answered start requests and the watch's Health access (see
+        // `createSessionFiguresSchema`); no stored row changes. Build 11 was released without it, so
+        // it runs here on a new install and after v7 to v9 on a device that had build 11.
+        migrator.registerMigration("v6-session-figures") { db in
+            try AppDatabase.createSessionFiguresSchema(db)
+        }
         // F3-02. Additive: the plan library (see `createPlanLibrarySchema`); every row already
         // stored keeps its values.
         migrator.registerMigration("v7-plan-library") { db in
