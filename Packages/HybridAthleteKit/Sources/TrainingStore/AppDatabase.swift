@@ -144,10 +144,10 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v5-watch-health-workout") { db in
             try AppDatabase.createWatchHealthSchema(db)
         }
-        // F3-07b. Additive: session figures, answered start requests and the watch's Health access
-        // (see `createSessionFiguresSchema`); no row of v1 to v5 changes.
-        migrator.registerMigration("v6-session-figures") { db in
-            try AppDatabase.createSessionFiguresSchema(db)
+        // F3-02. Additive: the plan library (see `createPlanLibrarySchema`); every row already
+        // stored keeps its values.
+        migrator.registerMigration("v7-plan-library") { db in
+            try AppDatabase.createPlanLibrarySchema(db)
         }
         return migrator
     }

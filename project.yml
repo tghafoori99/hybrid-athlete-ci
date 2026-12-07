@@ -55,7 +55,7 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false
-        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch and iPhone.
+        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch.
         NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.
     dependencies:
       - package: HybridAthleteKit
@@ -108,7 +108,7 @@ targets:
           - workout-processing
         UIBackgroundModes:
           - audio
-        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch and iPhone.
+        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch.
         NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.
     dependencies:
       - package: HybridAthleteKit

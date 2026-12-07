@@ -154,6 +154,7 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(card.isFinished)
         XCTAssertEqual(card.totalReps, 81)
         XCTAssertEqual(card.volumeGramReps, 4_040_000)
+        XCTAssertNil(card.volumeText, "never shown over different exercises")
         XCTAssertFalse(card.isWorkoutComplete)
         XCTAssertEqual(card.completeness, .complete)
         XCTAssertEqual(card.exercises.map(\.name), ["Dumbbell bench press", "Dumbbell row", "Dumbbell shoulder press"])

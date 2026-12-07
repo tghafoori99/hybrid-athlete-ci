@@ -275,6 +275,7 @@ extension AppDatabase {
         case .correctSet:
             guard let body = BodyCoding.decode(CorrectSetBody.self, operation), body.isValid else { return .invalid }
             if let reason = try checkWriter(db, operation) { return reason }
+            guard try loadIsAllowed(db, body.values, occurrenceID: body.occurrenceID) else { return .invalid }
             return try decideRevision(db, operation, attemptID: body.attemptID, occurrenceID: body.occurrenceID,
                                       expectedRevision: body.expectedRevision)
         case .voidSet:
@@ -293,8 +294,6 @@ extension AppDatabase {
             guard let body = BodyCoding.decode(AddSetBody.self, operation), body.isValid else { return .invalid }
             if let reason = try checkWriter(db, operation) { return reason }
             return try decideAddSet(db, operation, body)
-        case .sessionFigures:
-            return try decideSessionFigures(db, operation)
         }
     }
 
@@ -338,7 +337,7 @@ extension AppDatabase {
             guard let body = BodyCoding.decode(VoidSetBody.self, operation) else { return }
             entityID = body.attemptID
             entity = "void"
-        case .startWorkout, .correctSet, .finishWorkout, .sessionFigures:
+        case .startWorkout, .correctSet, .finishWorkout:
             return
         }
         guard try checkWriter(db, operation) == nil else { return }
@@ -445,6 +444,7 @@ extension AppDatabase {
             if try exists(db, "set_occurrence", body.occurrenceID) { return .invalid }
             return try awaitAddedSlot(db, operation, body.occurrenceID)
         }
+        guard try loadIsAllowed(db, body.values, occurrenceID: body.occurrenceID) else { return .invalid }
         if try exists(db, "set_attempt", body.attemptID) { return .idReusedWithDifferentContent }
         if let priorID = body.priorAttemptID {
             // A re-log: the attempt it follows must be here and voided first. Once the void it
@@ -614,8 +614,6 @@ extension AppDatabase {
         case .addSet:
             guard let body = BodyCoding.decode(AddSetBody.self, operation) else { throw StoreError.invalid("malformed body") }
             try WorkoutRecords.applyAddSet(db, operation, body)
-        case .sessionFigures:
-            try applySessionFigures(db, operation)
         }
     }
 

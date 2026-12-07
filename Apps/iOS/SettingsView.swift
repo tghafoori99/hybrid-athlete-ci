@@ -21,13 +21,6 @@ struct SettingsView: View {
                     PlanHeader(text: "Watch")
                 }
                 .listRowBackground(Theme.surface)
-                // F3-07b: as the watch last reported it.
-                Section {
-                    LabeledContent("Workouts and heart rate", value: facts.healthAccess)
-                } header: {
-                    PlanHeader(text: "Health")
-                }
-                .listRowBackground(Theme.surface)
             }
             Section {
                 LabeledContent("Version", value: probe.snapshot.build)
@@ -35,7 +28,7 @@ struct SettingsView: View {
             } header: {
                 PlanHeader(text: "About")
             } footer: {
-                Text("Backups and pairing again arrive with later updates. Rest times are set on the watch.")
+                Text("Health access, backups and pairing again arrive with later updates. Rest times are set on the watch.")
                     .font(Theme.footnote)
                     .foregroundStyle(Theme.quiet)
             }
@@ -163,9 +156,6 @@ struct DiagnosticsView: View {
                 label: "Updates from the watch",
                 value: "\(sync.missingCount) missing · \(sync.deferredCount) waiting · \(refused) refused",
                 failed: refused > 0))
-        }
-        if let opened = PhoneStartModel.shared.lastOpen {
-            facts.append(Fact(label: "Open watch app", value: opened))
         }
         if let error = state.link.lastError {
             facts.append(Fact(

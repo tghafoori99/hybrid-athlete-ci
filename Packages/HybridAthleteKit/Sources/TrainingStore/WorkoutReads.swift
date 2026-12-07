@@ -34,6 +34,9 @@ public struct ExerciseState: Equatable, Sendable {
     public let repTargetHigh: Int64?
     /// In slot order (ordinal): planned slots, then added ones.
     public let slots: [SlotState]
+    /// F3-02: the exercise's name and load step in the plan version the workout was started from.
+    public internal(set) var exerciseName: String?
+    public internal(set) var loadStepGrams: Int64?
 }
 
 /// Everything the watch's logging screen shows for one workout, read in one transaction.
@@ -97,9 +100,11 @@ extension AppDatabase {
                 db, sql: """
                     SELECT e.id, e.exercise_key, e.load_convention, e.implement_count, e.rest_seconds,
                            p.suggested_weight_grams, p.suggested_reps, p.rep_target_low, p.rep_target_high,
-                           w.suggested_weight_grams AS warmup_weight_grams, w.suggested_reps AS warmup_reps
+                           w.suggested_weight_grams AS warmup_weight_grams, w.suggested_reps AS warmup_reps,
+                           d.name AS exercise_name, d.load_step_grams
                     FROM performed_exercise e
                     LEFT JOIN planned_exercise p ON p.id = e.planned_exercise_id
+                    LEFT JOIN planned_exercise_detail d ON d.planned_exercise_id = e.planned_exercise_id
                     LEFT JOIN planned_warmup_suggestion w ON w.planned_exercise_id = e.planned_exercise_id
                     WHERE e.workout_id = ?
                     ORDER BY e.position
@@ -118,6 +123,8 @@ extension AppDatabase {
                 let repTargetHigh: Int64? = row["rep_target_high"]
                 let warmupWeight: Int64? = row["warmup_weight_grams"]
                 let warmupReps: Int64? = row["warmup_reps"]
+                let exerciseName: String? = row["exercise_name"]
+                let loadStepGrams: Int64? = row["load_step_grams"]
                 guard let convention = LoadConvention(rawValue: conventionText) else {
                     throw StoreError.corruptRecord("performed_exercise.load_convention")
                 }
@@ -163,7 +170,7 @@ extension AppDatabase {
                     implementCount: implementCount, restSeconds: restSeconds, suggestedWeightGrams: suggestedWeight,
                     suggestedReps: suggestedReps, warmupSuggestedWeightGrams: warmupWeight,
                     warmupSuggestedReps: warmupReps, repTargetLow: repTargetLow, repTargetHigh: repTargetHigh,
-                    slots: slots))
+                    slots: slots, exerciseName: exerciseName, loadStepGrams: loadStepGrams))
             }
             return WorkoutState(
                 workoutID: workoutID, status: summary.status, restTimer: rest, exercises: exercises, summary: summary)

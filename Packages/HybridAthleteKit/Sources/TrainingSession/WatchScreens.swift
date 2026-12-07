@@ -11,8 +11,7 @@ public enum MainCommand: String, Equatable, Sendable {
 
     init(_ action: WatchCommand.Action) {
         switch action {
-        case .start: self = .start
-        case .startRequested: self = .start
+        case .start, .startPlanned: self = .start
         case .log, .addAndLog: self = .log
         case .remove: self = .undo
         case .finish: self = .finish
@@ -245,8 +244,7 @@ extension WatchFeedback {
         case .failure?: return .failure
         case .success?:
             switch command.action {
-            case .start: return .start
-            case .startRequested: return .start
+            case .start, .startPlanned: return .start
             case .finish: return .stop
             case .remove: return .directionDown
             case .log, .addAndLog, .correct, .addSet: return .success
@@ -373,7 +371,7 @@ extension WatchScreen {
         let caption = "NEXT · " + (otherExercise ? current.exerciseName : current.shortName).uppercased()
         let entry = current.entry
         let weight = NextValue(
-            text: entry.weightMissing ? DisplayText.dash : DisplayText.kilograms(entry.weightGrams), tone: entry.tone(.weight))
+            text: entry.weightMissing ? DisplayText.dash : DisplayText.weight(entry.weightGrams), tone: entry.tone(.weight))
         let reps = NextValue(text: "\(entry.reps)", tone: entry.tone(.reps))
         let suggested = weight.tone == .suggested && reps.tone == .suggested
         let spokenName = otherExercise ? current.exerciseName : current.shortName.lowercased()
@@ -472,7 +470,7 @@ extension WatchScreen {
         for logged in loggedSets where logged.performedExerciseID == exerciseID {
             let badge = logged.kind == .warmup ? "W" : "\(logged.setNumber)"
             let label = Self.rowLabel(kind: logged.kind, isExtra: logged.isExtra, number: logged.setNumber)
-            var spoken = ["\(DisplayText.decimal(logged.weightGrams, scale: 1000)) \(DisplayText.spokenUnit(item.loadConvention))"]
+            var spoken = [DisplayText.spokenWeight(logged.weightGrams, item.loadConvention)]
             spoken += ["\(logged.reps) reps", "logged"]
             if logged.isCorrected { spoken.append("corrected") }
             entries.append(Entry(kind: logged.kind, isExtra: logged.isExtra, number: logged.setNumber, row: SetRow(
@@ -668,9 +666,19 @@ extension WatchScreen {
         "\(planExerciseCount) \(planExerciseCount == 1 ? "exercise" : "exercises")"
     }
 
+    /// F3-02: the received plan has no workout: Today says so and offers no Start.
+    public var hasNoWorkouts: Bool { planChoices?.isEmpty == true }
+    public static let noWorkoutsTitle = "No workouts yet"
+    public static let noWorkoutsDetail = "Add your workouts on the iPhone: Plan, then Workouts."
+
+    /// The other workouts of the received plan, for the list behind "Other workouts".
+    public var otherWorkouts: [PlannedWorkoutChoice] {
+        (planChoices ?? []).filter { choice -> Bool in choice.workoutID != planChoice?.workoutID }
+    }
+
     /// "Start", "Starting…" while it saves, "Try again" after it did not.
     public var startButton: PrimaryButton {
-        guard problem == nil else { return PrimaryButton(label: "Start", role: .off) }
+        guard problem == nil, !hasNoWorkouts else { return PrimaryButton(label: "Start", role: .off) }
         if status == .saving { return PrimaryButton(label: "Starting…", role: .busy) }
         if case .notSaved = status { return PrimaryButton(label: "Try again", role: .write) }
         return PrimaryButton(label: "Start", role: .write)

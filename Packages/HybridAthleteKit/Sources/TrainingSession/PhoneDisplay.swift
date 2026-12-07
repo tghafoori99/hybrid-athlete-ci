@@ -83,8 +83,10 @@ public struct PhoneWorkoutCard: Equatable, Sendable {
     public let lastUpdatedAtMs: Int64?
     public let completeness: Completeness
 
-    public var volumeText: String {
-        volumeGramReps.map { value -> String in DisplayText.volume(value) } ?? "not computed for this load"
+    /// One exercise's volume. Nil for a workout of several: no screen adds up different equipment.
+    public var volumeText: String? {
+        guard exercises.count == 1 else { return nil }
+        return volumeGramReps.map { value -> String in DisplayText.volume(value) } ?? "not computed for this load"
     }
 
     /// "Not complete yet: 1 update missing, 2 waiting", or nil when complete.
@@ -111,7 +113,7 @@ public enum PhoneWorkoutDisplay: Equatable, Sendable {
         var sets: [PhoneSetRow] = []
         var groups: [PhoneExerciseGroup] = []
         for exercise in summary.exercises {
-            let name = DisplayText.exerciseName(exercise.exerciseKey)
+            let name = DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName)
             let perDumbbell = exercise.loadConvention == .perDumbbell
             func row(_ item: SummarySet, warmup: Bool) -> PhoneSetRow {
                 PhoneSetRow(
@@ -130,7 +132,8 @@ public enum PhoneWorkoutDisplay: Equatable, Sendable {
         let completeness = Completeness.of(missing: received.missingCount, waiting: received.deferredCount)
         return .workout(PhoneWorkoutCard(
             workoutID: summary.workoutID,
-            title: summary.exercises.map { exercise -> String in DisplayText.exerciseName(exercise.exerciseKey) }
+            title: summary.exercises
+                .map { exercise -> String in DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName) }
                 .joined(separator: ", "),
             isFinished: summary.status == .finished,
             sets: sets,

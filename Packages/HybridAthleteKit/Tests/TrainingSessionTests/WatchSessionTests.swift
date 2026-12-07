@@ -10,10 +10,8 @@ final class WatchSessionTests: XCTestCase {
         switch command.action {
         case .start(_, let token, _), .log(let token, _, _), .correct(let token, _, _, _), .remove(let token, _, _),
              .finish(let token, _), .addSet(let token, _, _), .extendRest(let token, _, _, _),
-             .addAndLog(_, let token, _, _, _), .effort(let token, _, _, _):
+             .addAndLog(_, let token, _, _, _), .effort(let token, _, _, _), .startPlanned(let token, _):
             return token
-        case .startRequested(let request):
-            return request.requestID
         }
     }
 

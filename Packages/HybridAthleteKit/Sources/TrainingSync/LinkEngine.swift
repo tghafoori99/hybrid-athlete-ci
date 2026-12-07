@@ -3,7 +3,7 @@ import TrainingStore
 
 /// What the engine needs from a transport. WatchConnectivity provides it on the devices; tests
 /// use an in-process fake. Every member may be used from any thread.
-public protocol LinkTransport: AnyObject, Sendable {
+public protocol LinkTransport: StateTransport {
     /// False until the underlying session is ready. Nothing is sent before that.
     var isActivated: Bool { get }
     /// True when an immediate message is likely to get through.
@@ -35,11 +35,12 @@ public enum LinkEvent: Equatable, Sendable {
     case operationSettled(OperationDisposition)
     /// A queued transfer finished with an error. Everything pending was offered again.
     case queuedTransferFailed(String)
-    /// F3-07b, the watch: the phone asks to start a workout. Nothing has started: the app passes
-    /// it to `WatchSession.beginRequestedStart`, which decides.
-    case startRequested(StartRequest)
-    /// F3-07b, the phone: the watch's Health access was stored.
-    case healthAccessReported
+    /// F3-02: this watch stored a newer plan from the phone.
+    case planStored
+    /// F3-02: the watch on the wrist now says it holds a newer plan revision than before.
+    case planAcknowledged
+    /// F3-02: this device's plan state could not be published. It is tried again.
+    case stateNotPublished(String)
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -50,11 +51,12 @@ public enum LinkEvent: Equatable, Sendable {
 /// store. Everything here may run more than once: the receiver commits a ping or an operation
 /// once and returns the same receipt for a repeat.
 public final class LinkEngine: @unchecked Sendable {
-    private let store: AppDatabase
+    let store: AppDatabase
     private let transport: any LinkTransport
     private let nowMs: @Sendable () -> Int64
     private let monotonicMs: @Sendable () -> Int64
-    private let onEvent: @Sendable (LinkEvent) -> Void
+    let onEvent: @Sendable (LinkEvent) -> Void
+    let planState: PlanStateLink
     private let lock = NSLock()
     /// Serialises the "already queued?" check with the enqueue, so concurrent flushes queue once.
     private let queueLock = NSLock()
@@ -69,14 +71,6 @@ public final class LinkEngine: @unchecked Sendable {
     /// Items with an immediate offer waiting for its answer. An item leaves when that offer
     /// answers or fails, or when the item settles by any path, a queued receipt included.
     private var inFlight: [UUID: Offer] = [:]
-    /// F3-07b, the phone: the start request being asked, and when on the monotonic clock. Sent
-    /// only live, and only while it is less than 60 s old.
-    private var startAsk: (request: StartRequest, askedAtMs: Int64)?
-    /// F3-07b, the phone: it told the watch what it takes, in this process and since the last finish.
-    private var supportSent = false
-    /// F3-07b, the watch: its Health access as last reported in this process, and whether the
-    /// report was handed to the transport's queue.
-    private var healthReport: (report: HealthAccessReport, queued: Bool)?
 
     /// An immediate offer with no answer after this long no longer blocks the item: it is offered
     /// again on the queued path, once per period. Measured on the monotonic clock, so a wall clock
@@ -97,6 +91,7 @@ public final class LinkEngine: @unchecked Sendable {
         self.nowMs = nowMs
         self.monotonicMs = monotonicMs
         self.onEvent = onEvent
+        planState = PlanStateLink(store: store, transport: transport, nowMs: nowMs, onEvent: onEvent)
     }
 
     /// The number of items with an immediate offer waiting for its answer. For tests and
@@ -112,9 +107,6 @@ public final class LinkEngine: @unchecked Sendable {
     /// it goes again, after the operations it depends on.
     public func flush() {
         guard transport.isActivated else { return }
-        offerStartRequest()
-        offerHealthReport()
-        offerSupport()
         let pending: [ProbePing]
         let operations: [OutboxEntry]
         do {
@@ -131,90 +123,15 @@ public final class LinkEngine: @unchecked Sendable {
         for entry in operations {
             offer(entry.wire, id: entry.operation.operationID)
         }
+        planState.publish(again: false)
     }
 
     /// The transport reports that a queued transfer finished with an error, so the payload was
     /// not delivered. Offers everything pending again, which queues the lost payload anew; the
     /// receiver applies an operation once however often it is offered.
     public func queuedTransferFailed(_ description: String) {
-        // It may have been the Health access report or the phone's support: neither has a receipt.
-        lock.lock()
-        healthReport?.queued = false
-        supportSent = false
-        lock.unlock()
         onEvent(.queuedTransferFailed(description))
         flush()
-    }
-
-    // MARK: F3-07b: the start request, the Health access report and the phone's support
-
-    /// The phone asks the watch to start a workout: sent now if the watch is in reach, and again by
-    /// every `flush` (the watch came in reach, say) while less than 60 s have passed on this
-    /// phone's monotonic clock. Never queued: a queued copy could not be called back, and would
-    /// start a workout whenever it arrived. It replaces an earlier request. Nothing here says that
-    /// a workout started; only the watch's start record does.
-    public func ask(_ request: StartRequest) {
-        let asked = monotonicMs()
-        lock.lock()
-        startAsk = (request: request, askedAtMs: asked)
-        lock.unlock()
-        offerStartRequest()
-    }
-
-    /// The workout started, or nobody waits for an answer: the request is not offered again.
-    public func withdrawStartRequest() {
-        lock.lock()
-        startAsk = nil
-        lock.unlock()
-    }
-
-    private func offerStartRequest() {
-        let checkedAtMs = monotonicMs()
-        lock.lock()
-        if let held = startAsk, checkedAtMs - held.askedAtMs >= StartRequest.freshMs { startAsk = nil }
-        let request = startAsk?.request
-        lock.unlock()
-        guard let request, transport.isActivated, transport.isReachable,
-              let payload = try? LinkWire.encode(.startRequest(request))
-        else { return }
-        // A message that fails is not queued either: the next flush sends it again in time.
-        transport.send(payload, reply: nil, failure: { _ in })
-    }
-
-    /// The phone tells the watch that it takes figures: at the first flush of a process (so after
-    /// an update) and after every finish it receives (so a watch updated later hears it too).
-    private func offerSupport() {
-        guard store.identity.role == .phone, transport.isActivated else { return }
-        lock.lock()
-        let sent = supportSent
-        supportSent = true
-        lock.unlock()
-        guard !sent else { return }
-        let support = PhoneSupport(senderInstallationID: store.identity.installationID)
-        guard let payload = try? LinkWire.encode(.phoneSupport(support)) else { return }
-        deliver(payload)
-    }
-
-    /// The watch tells the phone its Health access: once per process and on every change. Always
-    /// queued, never sent at once: a queue keeps the order, so the last one to arrive is the newest.
-    public func reportHealthAccess(_ access: ReportedHealthAccess) {
-        let report = HealthAccessReport(
-            senderInstallationID: store.identity.installationID, access: access, reportedAtMs: nowMs())
-        lock.lock()
-        let known = healthReport?.report.access == access
-        if !known { healthReport = (report: report, queued: false) }
-        lock.unlock()
-        if !known { offerHealthReport() }
-    }
-
-    private func offerHealthReport() {
-        guard transport.isActivated else { return }
-        lock.lock()
-        let waiting = healthReport?.queued == false ? healthReport?.report : nil
-        healthReport?.queued = true
-        lock.unlock()
-        guard let waiting, let payload = try? LinkWire.encode(.healthAccess(waiting)) else { return }
-        enqueueOnce(payload)
     }
 
     /// True when a ping or an operation is still waiting for its receipt. An unreadable store
@@ -223,6 +140,7 @@ public final class LinkEngine: @unchecked Sendable {
         do {
             let pings = try store.pendingPings()
             let operations = try store.pendingOperations()
+            if planState.needsPublishing { return true }
             return !pings.isEmpty || !operations.isEmpty
         } catch {
             return true
@@ -331,12 +249,6 @@ public final class LinkEngine: @unchecked Sendable {
                 let receipt = try store.ingest(operation, nowMs: nowMs())
                 // In the version the operation came in, so a build-5 watch can read it.
                 let receiptPayload = try LinkWire.encodeReceipt(receipt, answering: version)
-                if operation.kind == .finishWorkout {
-                    lock.lock()
-                    supportSent = false
-                    lock.unlock()
-                    offerSupport()
-                }
                 onEvent(.ingestedOperation(receipt.disposition))
                 return receiptPayload
             case .operationReceipt(let receipt):
@@ -345,21 +257,6 @@ public final class LinkEngine: @unchecked Sendable {
                 if acknowledged {
                     onEvent(.operationSettled(receipt.disposition))
                 }
-                return nil
-            case .startRequest(let request):
-                guard store.identity.role == .watch else { throw StoreError.invalid("only the watch starts a workout") }
-                onEvent(.startRequested(request))
-                // A workout already open, or just started, that the phone has not heard of: its
-                // start record is the only answer there is.
-                flush()
-                return nil
-            case .healthAccess(let report):
-                try store.recordWatchHealthAccess(report, nowMs: nowMs())
-                onEvent(.healthAccessReported)
-                return nil
-            case .phoneSupport(let support):
-                // Figures that waited for this phone have their operations now.
-                if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
                 return nil
             }
         } catch {
@@ -410,7 +307,7 @@ public final class LinkEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    private static func describe(_ error: any Error) -> String {
+    static func describe(_ error: any Error) -> String {
         if let storeError = error as? StoreError {
             return "\(storeError)"
         }

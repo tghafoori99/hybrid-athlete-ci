@@ -205,7 +205,7 @@ public enum PhoneWords {
             }
         }
         return runs.map { run -> String in
-            "\(DisplayText.kilograms(run.weight)) × " + run.reps.map { reps -> String in "\(reps)" }.joined(separator: ", ")
+            "\(DisplayText.weight(run.weight)) × " + run.reps.map { reps -> String in "\(reps)" }.joined(separator: ", ")
         }.joined(separator: " · ")
     }
 
@@ -213,7 +213,7 @@ public enum PhoneWords {
     public static func equipmentName(_ key: String) -> String {
         switch key {
         case "two-dumbbells": return "Dumbbells"
-        default: return key
+        default: return EquipmentKind(rawValue: key).map { kind -> String in PlanWords.equipment(kind) } ?? key
         }
     }
 
@@ -222,6 +222,10 @@ public enum PhoneWords {
         switch convention {
         case .perDumbbell: return "Per dumbbell"
         case .total: return "Total load"
+        case .barTotal: return "Bar, total"
+        case .machinePlates: return "Plates on a machine"
+        case .machineStack: return "Machine stack"
+        case .bodyweightPlus: return "Bodyweight plus load"
         }
     }
 
@@ -230,6 +234,7 @@ public enum PhoneWords {
         switch convention {
         case .perDumbbell: return "KG EACH"
         case .total: return "KG"
+        case .barTotal, .machinePlates, .machineStack, .bodyweightPlus: return DisplayText.unitLine(convention)
         }
     }
 
@@ -237,13 +242,16 @@ public enum PhoneWords {
     static func unitWords(_ convention: LoadConvention) -> String {
         switch convention {
         case .perDumbbell: return "kg each"
-        case .total: return "kg"
+        case .total, .barTotal: return "kg"
+        case .machinePlates: return "kg plates"
+        case .machineStack: return "kg stack"
+        case .bodyweightPlus: return "bodyweight + kg"
         }
     }
 
     /// "Dumbbell bench press · per dumbbell".
-    static func exerciseHeader(_ key: String, _ convention: LoadConvention) -> String {
-        "\(DisplayText.exerciseName(key)) · \(countedAs(convention).lowercased())"
+    static func exerciseHeader(_ key: String, _ convention: LoadConvention, planned: String? = nil) -> String {
+        "\(DisplayText.exerciseName(key, planned: planned)) · \(countedAs(convention).lowercased())"
     }
 
     /// "8–12", or "10" when the range is one number.
@@ -255,7 +263,8 @@ public enum PhoneWords {
 /// A received workout's name: the plan's, or its exercises' when it came without a plan.
 func workoutTitle(_ workout: PhoneWorkoutRead) -> String {
     if let name = workout.planName { return name }
-    return workout.summary.exercises.map { exercise -> String in DisplayText.exerciseName(exercise.exerciseKey) }
+    return workout.summary.exercises
+        .map { exercise -> String in DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName) }
         .joined(separator: ", ")
 }
 
@@ -365,7 +374,7 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
             PhoneMetric(label: "Duration", value: PhoneText.dash),
             PhoneMetric(label: "Avg heart rate", value: PhoneText.dash),
             PhoneMetric(label: "Energy", value: PhoneText.dash),
-        ].received(workout)
+        ]
         var blocks: [PhoneExerciseBlock] = []
         for exercise in workout.exercises {
             let summary = workout.summary.exercises.first { item -> Bool in
@@ -390,7 +399,8 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
         }
         return PhoneExerciseBlock(
             performedExerciseID: exercise.performedExerciseID,
-            header: PhoneWords.exerciseHeader(exercise.exerciseKey, exercise.loadConvention),
+            header: PhoneWords.exerciseHeader(
+                exercise.exerciseKey, exercise.loadConvention, planned: summary?.exerciseName),
             rows: rows, footer: footer(summary, settled: settled))
     }
 
@@ -570,6 +580,9 @@ public struct PhoneFinishedCard: Equatable, Sendable {
 public struct PhoneNextUpCard: Equatable, Sendable {
     public static let caption = "Next up"
     public static let startTitle = "Start on watch"
+    /// Starting from the phone is F3-07; until then the button is shown and cannot act.
+    public static let startAvailable = false
+    public static let startNote = "Start it on the watch for now. Starting from the phone comes with a later update."
 
     public let plannedSessionID: UUID
     public let title: String
@@ -590,7 +603,8 @@ public struct PhoneNextUpCard: Equatable, Sendable {
                 if exercise.warmupSets > 0 {
                     detail = PhoneWords.plural(exercise.warmupSets, "warm-up", "warm-ups") + " · " + detail
                 }
-                return PhoneLine(title: DisplayText.exerciseName(exercise.exerciseKey), detail: detail)
+                return PhoneLine(
+                    title: DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName), detail: detail)
             })
     }
 }
@@ -687,7 +701,7 @@ public struct PhoneToday: Equatable, Sendable {
                     parts.append("extra " + PhoneWords.sets(exercise.extraSets))
                 }
                 return PhoneLine(
-                    title: DisplayText.exerciseName(exercise.exerciseKey),
+                    title: DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName),
                     detail: parts.isEmpty ? PhoneText.dash : parts.joined(separator: " · "))
             })
     }
@@ -800,9 +814,11 @@ public struct PhonePlan: Equatable, Sendable {
             loadFooter = "The watch shows \(PhoneWords.unitLine(.perDumbbell)). Volume counts both dumbbells."
         case .total:
             loadFooter = "The watch shows \(PhoneWords.unitLine(.total)). Volume is not computed for this load."
+        case .barTotal, .machinePlates, .machineStack, .bodyweightPlus:
+            loadFooter = PlanWords.loadFooter(exercise.loadConvention)
         }
         return PhonePlanExercise(
-            plannedExerciseID: exercise.plannedExerciseID, title: DisplayText.exerciseName(exercise.exerciseKey),
+            plannedExerciseID: exercise.plannedExerciseID, title: DisplayText.exerciseName(exercise.exerciseKey, planned: exercise.exerciseName),
             planLine: "\(PhoneWords.plural(exercise.workingSets, "set", "sets")) · \(range) reps · rest \(rest)",
             libraryLine: "\(PhoneWords.equipmentName(exercise.equipmentKey)) · \(PhoneWords.unitWords(exercise.loadConvention))",
             countedAs: PhoneWords.countedAs(exercise.loadConvention), step: PhoneText.dash, loadFooter: loadFooter,
@@ -819,8 +835,6 @@ public struct PhoneWatchFacts: Equatable, Sendable {
     public let lastReceived: String
     /// "None known", or "3 updates".
     public let waitingToArrive: String
-    /// F3-07b: "Allowed", "Off", or "Not known" before the watch reported it.
-    public var healthAccess = ReportedHealthAccess.text(nil)
 
     public static func make(_ read: PhoneStoreRead, link: PhoneLinkState, clock: PhoneClock) -> PhoneWatchFacts {
         let linkText: String
@@ -834,8 +848,7 @@ public struct PhoneWatchFacts: Equatable, Sendable {
             link: linkText,
             lastReceived: read.lastAppliedAtMs.map { ms -> String in "\(clock.day(ms)), \(clock.timeWithSeconds(ms))" }
                 ?? PhoneText.dash,
-            waitingToArrive: waiting == 0 ? "None known" : PhoneWords.plural(waiting, "update", "updates"),
-            healthAccess: ReportedHealthAccess.text(read.watchHealthAccess))
+            waitingToArrive: waiting == 0 ? "None known" : PhoneWords.plural(waiting, "update", "updates"))
     }
 }
 
@@ -850,10 +863,8 @@ public enum PhoneHaptic: Hashable, Sendable {
     case finished(UUID)
     /// "Not complete yet" has appeared: warning.
     case notCompleteYet
-    /// F3-07b: "No answer from the watch" has appeared: warning.
-    case noAnswer
 
-    public var isWarning: Bool { self == .notCompleteYet || self == .noAnswer }
+    public var isWarning: Bool { self == .notCompleteYet }
 }
 
 /// The phone's haptics. Each reload returns what is new, in order (starts and finishes, oldest

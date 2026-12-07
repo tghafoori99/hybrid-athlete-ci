@@ -1,4 +1,3 @@
-import HealthKit
 import SwiftUI
 import TrainingStore
 import WatchKit
@@ -42,16 +41,11 @@ struct HybridWatchApp: App {
 }
 
 /// F3-07a: watchOS relaunches the app during a workout session it ended (a crash or a force
-/// quit) and calls `handleActiveWorkoutRecovery`; the controller recovers the session.
+/// quit) and calls `handleActiveWorkoutRecovery`; the controller recovers the session. Nothing
+/// else is handled here.
 @MainActor
 final class WatchAppDelegate: NSObject, WKApplicationDelegate {
     func handleActiveWorkoutRecovery() {
         WatchWorkoutModel.shared.recoverWorkoutSession()
-    }
-
-    /// F3-07b: the phone had the system open this app (`startWatchApp`). This only opens it: a
-    /// workout starts only from a fresh request over the link.
-    func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
-        ProbeModel.shared.offerPending()
     }
 }

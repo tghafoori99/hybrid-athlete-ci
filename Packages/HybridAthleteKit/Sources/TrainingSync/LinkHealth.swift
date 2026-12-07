@@ -10,9 +10,11 @@ extension LinkEvent {
         switch self {
         case .transportFailed, .queuedTransferFailed, .peerDidNotCommit:
             return true
-        case .committedPing, .acknowledged, .refused, .ingestedOperation, .operationSettled:
+        case .stateNotPublished:
+            return true
+        case .planStored, .planAcknowledged:
             return false
-        case .startRequested, .healthAccessReported:
+        case .committedPing, .acknowledged, .refused, .ingestedOperation, .operationSettled:
             return false
         }
     }
@@ -26,9 +28,11 @@ extension LinkEvent {
             return true
         case .operationSettled(let disposition):
             return disposition == .applied
-        case .committedPing, .peerDidNotCommit, .refused, .transportFailed, .ingestedOperation, .queuedTransferFailed:
+        case .planAcknowledged:
+            return true
+        case .planStored, .stateNotPublished:
             return false
-        case .startRequested, .healthAccessReported:
+        case .committedPing, .peerDidNotCommit, .refused, .transportFailed, .ingestedOperation, .queuedTransferFailed:
             return false
         }
     }
@@ -97,14 +101,18 @@ public struct LinkErrorLog: Equatable, Sendable {
 
     public mutating func record(_ event: LinkEvent, nowMs: Int64) {
         switch event {
+        case .planAcknowledged:
+            self = LinkErrorLog()
+        case .planStored:
+            break
+        case .stateNotPublished(let reason):
+            note("plan not published, tried again: \(reason)", nowMs: nowMs)
         case .acknowledged, .operationSettled(.applied):
             message = nil
             atMs = nil
         case .operationSettled(.refused):
             note("refused by the peer: shown as blocked", nowMs: nowMs)
         case .operationSettled(.deferred), .committedPing, .ingestedOperation:
-            break
-        case .startRequested, .healthAccessReported:
             break
         case .peerDidNotCommit:
             note("peer answered without committing", nowMs: nowMs)

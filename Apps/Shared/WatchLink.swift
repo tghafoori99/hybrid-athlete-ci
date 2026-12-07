@@ -19,6 +19,10 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
     }
 
     private static let payloadKey = "probe"
+    /// F3-02: the plan state in an application context, and a value that differs every time, because
+    /// Apple does not document whether a context equal to the last one is delivered.
+    private static let stateKey = "planState"
+    private static let stateChangeKey = "change"
 
     private let onChange: @Sendable () -> Void
     private let lock = NSLock()
@@ -118,6 +122,31 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
         _ = WCSession.default.transferUserInfo([Self.payloadKey: payload])
     }
 
+    // MARK: StateTransport
+
+    var canPublishState: Bool {
+        guard isActivated else { return false }
+        #if os(iOS)
+        return WCSession.default.isPaired && WCSession.default.isWatchAppInstalled
+        #else
+        return WCSession.default.isCompanionAppInstalled
+        #endif
+    }
+
+    var publishedState: Data? {
+        WCSession.default.applicationContext[Self.stateKey] as? Data
+    }
+
+    var receivedState: Data? {
+        WCSession.default.receivedApplicationContext[Self.stateKey] as? Data
+    }
+
+    func publishState(_ payload: Data) throws {
+        try WCSession.default.updateApplicationContext([
+            Self.stateKey: payload, Self.stateChangeKey: UUID().uuidString,
+        ])
+    }
+
     // MARK: WCSessionDelegate
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
@@ -131,7 +160,10 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
             $0.counterpart = counterpart
         }
         if let problem { noteError("activation: \(problem)") }
-        if activationState == .activated { currentEngine?.flush() }
+        if activationState == .activated {
+            currentEngine?.activated()
+            onChange()
+        }
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
@@ -141,7 +173,7 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
             $0.reachable = reachable
             $0.counterpart = counterpart
         }
-        if reachable { currentEngine?.flush() }
+        if reachable { currentEngine?.reconnected() }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
@@ -168,6 +200,13 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
         onChange()
     }
 
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let payload = applicationContext[Self.stateKey] as? Data {
+            currentEngine?.receiveState(payload)
+        }
+        onChange()
+    }
+
     /// A queued transfer that finished with an error was not delivered. The engine offers
     /// everything pending again, which queues it anew; the phone applies it once however often
     /// it arrives.
@@ -184,7 +223,15 @@ final class WatchLink: NSObject, WCSessionDelegate, LinkTransport, @unchecked Se
 
     func sessionDidDeactivate(_ session: WCSession) {
         update { $0.activation = "deactivated" }
+        currentEngine?.watchMayHaveChanged()
         session.activate()
+    }
+
+    /// The watch was paired or unpaired, or its app installed or removed.
+    func sessionWatchStateDidChange(_ session: WCSession) {
+        let counterpart = Self.counterpart(session)
+        update { $0.counterpart = counterpart }
+        if session.activationState == .activated { currentEngine?.flush() }
     }
     #endif
 

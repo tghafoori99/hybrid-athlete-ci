@@ -54,10 +54,7 @@ public struct PhoneWorkoutRead: Equatable, Sendable {
     /// Operations from this workout's writer that arrived but wait for something they depend on.
     public let deferredCount: Int64
     /// Operations for this workout that this store refused: they will never be applied here.
-    /// Refused figures are not counted: no set is missing for them.
     public let refusedCount: Int64
-    /// F3-07b: the duration, average heart rate and active energy the watch sent, or nil.
-    public var figures: SessionFigures? = nil
 }
 
 /// One exercise of a plan the phone received with a start.
@@ -73,6 +70,8 @@ public struct PhonePlannedExercise: Equatable, Sendable {
     public let repTargetLow: Int64
     public let repTargetHigh: Int64
     public let restSeconds: Int64
+    /// F3-02: the exercise's name in this plan version, if it has one.
+    public internal(set) var exerciseName: String?
 }
 
 /// A plan the phone received with a start. The phone does not write plans in F3-01b.
@@ -89,13 +88,12 @@ public struct PhoneStoreRead: Equatable, Sendable {
     /// Every workout this store holds, newest start first.
     public let workouts: [PhoneWorkoutRead]
     /// Every plan this store holds, newest programme version first: the order Start on the watch
-    /// uses to choose a plan.
+    /// uses to choose a plan. F3-02: once the phone has sent a plan of its own, that plan's
+    /// workouts instead, the next one up first.
     public let plans: [PhonePlannedSession]
     public let sync: SyncStatus
     /// When this store last applied any operation. Nil when nothing has been applied.
     public let lastAppliedAtMs: Int64?
-    /// F3-07b: the watch's Health access as it last reported it; nil before any report.
-    public var watchHealthAccess: ReportedHealthAccess? = nil
 }
 
 extension AppDatabase {
@@ -137,23 +135,19 @@ extension AppDatabase {
                         """,
                     arguments: [writer, epoch]) ?? 0
                 let refused = try Int64.fetchOne(
-                    db, sql: """
-                        SELECT COUNT(*) FROM operation_inbox
-                        WHERE workout_id = ? AND disposition = 'refused' AND kind <> 'sessionFigures'
-                        """,
+                    db, sql: "SELECT COUNT(*) FROM operation_inbox WHERE workout_id = ? AND disposition = 'refused'",
                     arguments: [workoutID.uuidString]) ?? 0
                 workouts.append(PhoneWorkoutRead(
                     workoutID: workoutID, planName: planName, startedAtMs: startedAtMs, finishedAtMs: finishedAtMs,
                     summary: try Self.summary(db, workoutID: workoutID),
                     exercises: try Self.phoneExercises(db, workoutID: workoutID),
                     lastUpdatedAtMs: lastUpdated, missingCount: missing, deferredCount: deferred,
-                    refusedCount: refused, figures: try Self.sessionFigures(db, workoutID: workoutID)))
+                    refusedCount: refused))
             }
             let lastApplied = try Int64.fetchOne(
                 db, sql: "SELECT MAX(decided_at_ms) FROM operation_inbox WHERE disposition = 'applied'")
             return PhoneStoreRead(
-                workouts: workouts, plans: try Self.phonePlans(db), sync: sync, lastAppliedAtMs: lastApplied,
-                watchHealthAccess: try Self.watchHealthAccess(db))
+                workouts: workouts, plans: try Self.libraryPlans(db) ?? Self.phonePlans(db), sync: sync, lastAppliedAtMs: lastApplied)
         }
     }
 
@@ -263,7 +257,9 @@ extension AppDatabase {
             let exercises = try Row.fetchAll(
                 db, sql: """
                     SELECT id, position, exercise_key, equipment_key, load_convention, implement_count, warmup_sets,
-                           working_sets, rep_target_low, rep_target_high, rest_seconds
+                           working_sets, rep_target_low, rep_target_high, rest_seconds,
+                           (SELECT d.name FROM planned_exercise_detail d
+                            WHERE d.planned_exercise_id = planned_exercise.id) AS exercise_name
                     FROM planned_exercise WHERE planned_session_id = ? ORDER BY position
                     """,
                 arguments: [sessionID.uuidString]
@@ -281,11 +277,12 @@ extension AppDatabase {
                 let repTargetLow: Int64 = row["rep_target_low"]
                 let repTargetHigh: Int64 = row["rep_target_high"]
                 let restSeconds: Int64 = row["rest_seconds"]
+                let exerciseName: String? = row["exercise_name"]
                 return PhonePlannedExercise(
                     plannedExerciseID: try uuid(row, "id"), position: position, exerciseKey: exerciseKey,
                     equipmentKey: equipmentKey, loadConvention: convention, implementCount: implementCount,
                     warmupSets: warmupSets, workingSets: workingSets, repTargetLow: repTargetLow,
-                    repTargetHigh: repTargetHigh, restSeconds: restSeconds)
+                    repTargetHigh: repTargetHigh, restSeconds: restSeconds, exerciseName: exerciseName)
             }
             let name: String = session["name"]
             let programmeVersion: Int64 = session["programme_version"]

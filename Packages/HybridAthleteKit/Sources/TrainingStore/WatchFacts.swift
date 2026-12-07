@@ -64,14 +64,11 @@ extension AppDatabase {
             var pending: Int64 = 0
             var blocked: Int64 = 0
             for entry in try Row.fetchAll(
-                db, sql: "SELECT wire, status, kind FROM operation_outbox WHERE workout_id = ? ORDER BY sequence",
+                db, sql: "SELECT wire, status FROM operation_outbox WHERE workout_id = ? ORDER BY sequence",
                 arguments: [workoutID.uuidString])
             {
                 let wire: Data = entry["wire"]
                 let status: String = entry["status"]
-                let kind: String = entry["kind"]
-                // F3-07b: these counts stand beside the sets; the figures are not one of them.
-                if kind == OperationKind.sessionFigures.rawValue { continue }
                 if status == OutboxStatus.pending.rawValue { pending += 1 }
                 if status == OutboxStatus.blocked.rawValue { blocked += 1 }
                 guard case .operation(let operation) = try LinkWire.decode(wire) else {
@@ -89,7 +86,7 @@ extension AppDatabase {
                         throw StoreError.corruptRecord("operation_outbox.wire")
                     }
                     corrections[body.attemptID, default: []].append(body.values)
-                case .startWorkout, .voidSet, .finishWorkout, .addSet, .sessionFigures:
+                case .startWorkout, .voidSet, .finishWorkout, .addSet:
                     break
                 }
             }

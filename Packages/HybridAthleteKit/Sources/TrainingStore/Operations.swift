@@ -9,6 +9,15 @@ public enum LoadConvention: String, Codable, Sendable, CaseIterable {
     case perDumbbell
     /// The weight is the whole load. `strength.volume_load.v1` does not compute volume for it.
     case total
+    // F3-02: the conventions of the exercise library (screens v1, P5), beside `perDumbbell`.
+    /// Bar plus plates.
+    case barTotal
+    /// The plates loaded on a machine.
+    case machinePlates
+    /// The pin weight of a machine or cable stack.
+    case machineStack
+    /// Only the added weight; the body's is not in it, so no volume is computed.
+    case bodyweightPlus
 }
 
 public enum SlotKind: String, Codable, Sendable, CaseIterable {
@@ -42,6 +51,8 @@ public struct SetValues: Codable, Equatable, Sendable {
     public static let rirRange: ClosedRange<Int64> = 0...10
 
     var isValid: Bool {
+        // F3-02: no added weight. Whether the exercise can have none is checked with its slot.
+        if weightGrams == 0 { return SetValues(weightGrams: 1, reps: reps, rir: rir).isValid }
         guard Self.weightGramsRange.contains(weightGrams) else { return false }
         guard Self.repsRange.contains(reps) else { return false }
         if let rir, !Self.rirRange.contains(rir) { return false }
@@ -57,8 +68,6 @@ public enum OperationKind: String, Codable, Sendable, CaseIterable {
     case startWorkout, confirmSet, correctSet, voidSet, finishWorkout
     /// F3-01a: a set slot added to an exercise beyond the plan (an extra working set or warm-up).
     case addSet
-    /// F3-07b: a finished workout's duration, average heart rate and active energy.
-    case sessionFigures
 }
 
 /// One durable change made by the writer, as it travels to the phone.
@@ -181,12 +190,17 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
     /// then left out of the encoded body, so those bodies keep their exact bytes.
     let warmupSuggestedWeightGrams: Int64?
     let warmupSuggestedReps: Int64?
+    /// F3-02: the exercise's name and load step when this plan version was made. Both are set on a
+    /// plan made in the phone's library and absent (and left out of the body) on every other one.
+    let exerciseName: String?
+    let loadStepGrams: Int64?
 
     init(
         id: UUID, position: Int64, exerciseKey: String, equipmentKey: String, loadConvention: LoadConvention,
         implementCount: Int64, warmupSets: Int64, workingSets: Int64, repTargetLow: Int64, repTargetHigh: Int64,
         restSeconds: Int64, suggestedWeightGrams: Int64?, suggestedReps: Int64?,
-        warmupSuggestedWeightGrams: Int64? = nil, warmupSuggestedReps: Int64? = nil
+        warmupSuggestedWeightGrams: Int64? = nil, warmupSuggestedReps: Int64? = nil,
+        exerciseName: String? = nil, loadStepGrams: Int64? = nil
     ) {
         self.id = id
         self.position = position
@@ -203,6 +217,8 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
         self.suggestedReps = suggestedReps
         self.warmupSuggestedWeightGrams = warmupSuggestedWeightGrams
         self.warmupSuggestedReps = warmupSuggestedReps
+        self.exerciseName = exerciseName
+        self.loadStepGrams = loadStepGrams
     }
 
     var isValid: Bool {
@@ -214,6 +230,9 @@ struct PlannedExerciseRow: Codable, Equatable, Sendable {
         if let suggestedReps, !SetValues.repsRange.contains(suggestedReps) { return false }
         if let warmupSuggestedWeightGrams, !SetValues.weightGramsRange.contains(warmupSuggestedWeightGrams) { return false }
         if let warmupSuggestedReps, !SetValues.repsRange.contains(warmupSuggestedReps) { return false }
+        guard (exerciseName == nil) == (loadStepGrams == nil) else { return false }
+        if let exerciseName, exerciseName.isEmpty { return false }
+        if let loadStepGrams, !ExerciseDetails.stepGramsRange.contains(loadStepGrams) { return false }
         return true
     }
 }
@@ -362,12 +381,6 @@ public enum LinkMessage: Equatable, Sendable {
     case receipt(ProbeReceipt)
     case operation(WorkoutOperation)
     case operationReceipt(OperationReceipt)
-    /// F3-07b, phone to watch: start this workout. Build 10 and older decline it whole.
-    case startRequest(StartRequest)
-    /// F3-07b, watch to phone: the watch's Health access. Build 10 and older decline it whole.
-    case healthAccess(HealthAccessReport)
-    /// F3-07b, phone to watch: the operation kinds it takes. Build 10 and older decline it whole.
-    case phoneSupport(PhoneSupport)
 }
 
 /// The operation wire format. One versioned, size-limited JSON envelope for everything on the
@@ -385,12 +398,6 @@ public enum LinkMessage: Equatable, Sendable {
 /// watch writes it, and an updated watch's outbox may still hold it. A receipt answers in the
 /// version of the operation it answers when that version can carry it. Version 1 never carries
 /// what build 5 cannot read (`addSet`, `missingSlot`), in either direction.
-///
-/// F3-07b, mixed versions. Build 10 reads versions 1 and 2. A start request, a Health access report
-/// and the phone's support carry none of the four items it knows, so it declines each before its
-/// store is called, and nothing waits for an answer. A `sessionFigures` operation is "malformed" to
-/// it (an unknown kind), so there is none until the phone has sent its support: build 10 never
-/// does. Every set and finish goes on as before (B6).
 public enum LinkWire {
     /// Build 5 (F2): pings, and the operations and receipts of the five F2 kinds.
     public static let legacyVersion = 1
@@ -408,20 +415,6 @@ public enum LinkWire {
         let receipt: ProbeReceipt?
         let operation: WorkoutOperation?
         let operationReceipt: OperationReceipt?
-        // F3-07b.
-        var startRequest: StartRequest? = nil
-        var healthAccess: HealthAccessReport? = nil
-        var phoneSupport: PhoneSupport? = nil
-
-        /// The F3-07b item, when there is exactly one and nothing else.
-        var phoneStartItem: LinkMessage? {
-            switch (startRequest, healthAccess, phoneSupport) {
-            case (let request?, nil, nil): return .startRequest(request)
-            case (nil, let report?, nil): return .healthAccess(report)
-            case (nil, nil, let support?): return .phoneSupport(support)
-            default: return nil
-            }
-        }
     }
 
     /// Pings and probe receipts keep version 1 (the probe's bytes); operations and their receipts
@@ -431,8 +424,6 @@ public enum LinkWire {
         case .ping, .receipt:
             return try encode(message, version: legacyVersion)
         case .operation, .operationReceipt:
-            return try encode(message, version: version)
-        case .startRequest, .healthAccess, .phoneSupport:
             return try encode(message, version: version)
         }
     }
@@ -465,15 +456,6 @@ public enum LinkWire {
             envelope = Envelope(version: version, ping: nil, receipt: nil, operation: operation, operationReceipt: nil)
         case .operationReceipt(let receipt):
             envelope = Envelope(version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: receipt)
-        case .startRequest(let request):
-            envelope = Envelope(
-                version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, startRequest: request)
-        case .healthAccess(let report):
-            envelope = Envelope(
-                version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, healthAccess: report)
-        case .phoneSupport(let support):
-            envelope = Envelope(
-                version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, phoneSupport: support)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -484,18 +466,15 @@ public enum LinkWire {
         return data
     }
 
-    /// What build 5 decodes: everything but the F3-01a kind and reason, and what F3-07b added.
+    /// What build 5 decodes: everything but the F3-01a kind and reason.
     static func legacyCarries(_ message: LinkMessage) -> Bool {
         switch message {
         case .ping, .receipt:
             return true
         case .operation(let operation):
-            return operation.kind != .addSet && operation.kind != .sessionFigures
+            return operation.kind != .addSet
         case .operationReceipt(let receipt):
             return receipt.operation.kind != .addSet && receipt.reason != .missingSlot
-                && receipt.operation.kind != .sessionFigures
-        case .startRequest, .healthAccess, .phoneSupport:
-            return false
         }
     }
 
@@ -518,11 +497,6 @@ public enum LinkWire {
             throw StoreError.invalid("message version \(envelope.version) is not supported")
         }
         let message: LinkMessage
-        let hasOlderItem = envelope.ping != nil || envelope.receipt != nil || envelope.operation != nil
-            || envelope.operationReceipt != nil
-        if hasOlderItem, envelope.startRequest != nil || envelope.healthAccess != nil || envelope.phoneSupport != nil {
-            throw StoreError.invalid("message must carry exactly one item")
-        }
         switch (envelope.ping, envelope.receipt, envelope.operation, envelope.operationReceipt) {
         case (let ping?, nil, nil, nil):
             message = .ping(ping)
@@ -532,11 +506,6 @@ public enum LinkWire {
             message = .operation(operation)
         case (nil, nil, nil, let receipt?):
             message = .operationReceipt(receipt)
-        case (nil, nil, nil, nil):
-            guard let item = envelope.phoneStartItem else {
-                throw StoreError.invalid("message must carry exactly one item")
-            }
-            message = item
         default:
             throw StoreError.invalid("message must carry exactly one item")
         }
