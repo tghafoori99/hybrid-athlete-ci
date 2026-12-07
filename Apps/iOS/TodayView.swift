@@ -9,6 +9,9 @@ struct TodayView: View {
     @ObservedObject var probe: ProbeModel
     @ObservedObject private var start = PhoneStartModel.shared
     @ObservedObject private var plan = PlanModel.shared
+    @ObservedObject private var blocks = BlockModel.shared
+    /// F5-01: what the last start asked for, so `Try again` asks for the same workout.
+    @State private var asked: UUID?
 
     var body: some View {
         ScrollView {
@@ -19,7 +22,7 @@ struct TodayView: View {
                 if model.problem != nil || model.read == nil {
                     StoreProblemView { DiagnosticsView(model: model, probe: probe) }
                 } else if let read = model.read {
-                    content(PhoneToday.make(read, link: model.link, nowMs: model.nowMs, clock: model.clock))
+                    content(PhoneToday.make(read, link: model.link, nowMs: model.nowMs, clock: model.clock), read.plans)
                 }
             }
             .padding(.horizontal, Theme.sideMargin)
@@ -43,7 +46,9 @@ struct TodayView: View {
             .formatted(.dateTime.weekday(.wide).day().month(.wide))
     }
 
-    @ViewBuilder private func content(_ today: PhoneToday) -> some View {
+    @ViewBuilder private func content(_ today: PhoneToday, _ plans: [PhonePlannedSession]) -> some View {
+        let sessions = blocks.block(model)?.today ?? []
+        let isOpen = start.ask.phase != .ready
         if let line = today.linkLine {
             Label(line, systemImage: "applewatch")
                 .font(Theme.supporting)
@@ -64,7 +69,12 @@ struct TodayView: View {
         case .idle:
             EmptyView()
         }
-        if let next = today.nextUp {
+        if !sessions.isEmpty {
+            BlockTodayView(
+                rows: sessions, canStart: today.nextUp != nil && !startButton.isAsking && model.link != .noWatchApp,
+                start: { planned in ask(planned) })
+        }
+        if let next = today.nextUpCard(plans, block: sessions, asked: isOpen ? asked : nil) {
             if let banner = startButton.banner {
                 BannerView(
                     title: banner.title, detail: banner.detail, failed: banner.tone == .failed,
@@ -180,10 +190,15 @@ struct TodayView: View {
                 exerciseLine(line)
             }
             StartOnWatchView(button: startButton) {
-                start.start(card.plannedSessionID)
+                ask(card.plannedSessionID)
             }
             .padding(.top, Theme.space8)
         }
+    }
+
+    private func ask(_ plannedSessionID: UUID) {
+        asked = plannedSessionID
+        start.start(plannedSessionID)
     }
 
     private func exerciseLine(_ line: PhoneLine) -> some View {

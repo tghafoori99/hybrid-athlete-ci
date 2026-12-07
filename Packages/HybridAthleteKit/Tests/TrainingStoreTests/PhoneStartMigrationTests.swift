@@ -282,9 +282,9 @@ final class PhoneStartMigrationTests: XCTestCase {
 
                 let migrated = try AppDatabase(path: path(name), role: role, nowMs: 3)
                 XCTAssertEqual(
-                    try lastMigrations(migrated.dbQueue, 3),
-                    effort ? ["v9-bjj-sessions", "v10-session-effort", "v6-session-figures"]
-                        : ["v9-bjj-sessions", "v6-session-figures", "v10-session-effort"])
+                    try lastMigrations(migrated.dbQueue, 4),
+                    effort ? ["v9-bjj-sessions", "v10-session-effort", "v6-session-figures", "v11-training-block"]
+                        : ["v9-bjj-sessions", "v6-session-figures", "v10-session-effort", "v11-training-block"])
                 XCTAssertEqual(try dump(migrated.dbQueue, tables), rows, "every row and rowid of \(name)")
                 XCTAssertEqual(try guards(migrated.dbQueue, "operation_outbox"), outboxGuards)
                 XCTAssertEqual(try guards(migrated.dbQueue, "operation_inbox"), inboxGuards)
