@@ -222,6 +222,48 @@ final class StoreFlushTests: XCTestCase {
         XCTAssertEqual(store.flushStatus.failures, 1)
     }
 
+    func testEachApprovalAndEndOfABlockIsFlushed() throws {
+        // F5-01's writes use the same transaction.
+        let calls = SyncCalls()
+        let phone = try AppDatabase(
+            path: path, role: .phone, nowMs: 1,
+            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        XCTAssertEqual(calls.take().count, 1)
+        let draft = BlockSample.draft(BlockSample.plan([1: [BlockSample.bjj()]]))
+        XCTAssertTrue(try phone.approve(draft))
+        XCTAssertEqual(calls.take().count, 1)
+        XCTAssertTrue(try phone.endBlock(draft.blockID, timeZone: BlockSample.utc, nowMs: BlockSample.noon(1)))
+        XCTAssertEqual(calls.take().count, 1)
+        _ = try phone.trainingBlocks()
+        XCTAssertEqual(calls.take().count, 0)
+    }
+
+    func testEachWriteOfPlannedRunsIsFlushed() throws {
+        // F4-05's writes use the same transaction.
+        let calls = SyncCalls()
+        let phone = try AppDatabase(
+            path: path, role: .phone, nowMs: 1,
+            flusher: WALFlusher(databasePath: path, sync: { descriptor in calls.call(descriptor) }), beforeCommit: nil)
+        XCTAssertEqual(calls.take().count, 1)
+        try phone.approve(BlockSample.draft(BlockSample.plan([1: [BlockSample.easy()]])))
+        let run = HealthRunSample(
+            healthUUID: UUID(), activity: .running, sourceName: "Source", sourceBundle: "com.example.one", device: nil,
+            startedAtMs: BlockSample.noon(1), endedAtMs: BlockSample.noon(1) + 1_800_000, durationSeconds: 1_800,
+            distanceMeters: nil, averageHeartRate: nil, activeEnergyKilocalories: nil, isIndoor: nil)
+        try phone.commitHealthRuns(HealthRunPage(added: [run], deleted: [], anchor: Data([1])), nowMs: BlockSample.noon(1))
+        XCTAssertEqual(calls.take().count, 2)
+        try phone.turnPlannedRuns(on: true)
+        XCTAssertEqual(calls.take().count, 1)
+        let block = try phone.onlyBlock()
+        let plan = PlannedRun.planID(versionID: block.versions[0].id, day: BlockSample.monday.adding(1), place: 0)
+        XCTAssertTrue(try phone.recordRunPlans([run.healthUUID: plan], while: block))
+        XCTAssertEqual(calls.take().count, 1)
+        try phone.turnPlannedRuns(on: false)
+        XCTAssertEqual(calls.take().count, 1)
+        _ = try phone.plannedRunsAreOn()
+        XCTAssertEqual(calls.take().count, 0)
+    }
+
     func testEachBJJSaveEditAndDeleteIsFlushed() throws {
         // F4-03's writes use the same transaction.
         let calls = SyncCalls()

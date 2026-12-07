@@ -52,7 +52,7 @@ public struct PhoneSupport: Codable, Equatable, Sendable {
     /// Raw `OperationKind` values. One this build does not know is stored and means nothing here.
     public let kinds: [String]
 
-    public init(senderInstallationID: UUID, kinds: [String] = [OperationKind.sessionFigures.rawValue]) {
+    public init(senderInstallationID: UUID, kinds: [String] = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue]) {
         self.senderInstallationID = senderInstallationID
         self.kinds = kinds
     }
@@ -99,6 +99,16 @@ extension AppDatabase {
                             advertised_at_ms = excluded.advertised_at_ms
                         """,
                     arguments: [kind, support.senderInstallationID.uuidString, nowMs])
+            }
+            // F3-03: for changes only what the phone in use said last counts, so an older phone, or
+            // this one with an older app, is not sent them on the word of an earlier one.
+            if !support.kinds.contains(OperationKind.changeWorkout.rawValue) {
+                try db.execute(sql: "DELETE FROM phone_support WHERE kind = 'changeWorkout'")
+            }
+            // Changes it now takes are in the outbox already; the caller offers them too.
+            if try Self.changesWait(db) {
+                try Self.releaseSessionFigures(db, me, nowMs: nowMs)
+                return true
             }
             return try Self.releaseSessionFigures(db, me, nowMs: nowMs) > 0
         }
@@ -154,8 +164,7 @@ extension AppDatabase {
         guard let figures = BodyCoding.decode(SessionFigures.self, operation), figures.isValid else { return .invalid }
         if let reason = try checkWriter(db, operation) { return reason }
         let stored = try sessionFigures(db, workoutID: operation.workoutID)
-        let isTaken = try stored != nil || areFiguresWithheld(db, from: operation)
-        return isTaken ? .staleOrCompeting : .committed
+        return stored == nil ? .committed : .staleOrCompeting
     }
 
     static func applySessionFigures(_ db: Database, _ operation: WorkoutOperation) throws {

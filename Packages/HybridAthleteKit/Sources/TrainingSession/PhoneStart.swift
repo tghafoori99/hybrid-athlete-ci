@@ -30,11 +30,16 @@ public struct PhoneStartAsk: Equatable, Sendable {
     private var askID: UUID?
     /// When the last request was made, on the monotonic clock.
     private var askedAtMs: Int64 = 0
+    /// F5-01: the workout that was asked for.
+    private var workoutID: UUID?
 
     public init() {}
 
     /// A request was made and its start has not been seen.
     public var isWaiting: Bool { phase == .asking || phase == .noAnswer }
+
+    /// F5-01: the workout this start is for, also after an edit of it: `Try again` is for no other one.
+    public var openWorkoutID: UUID? { phase == .ready ? nil : workoutID }
 
     /// `Start on watch` or `Try again`: the request to send, already in `store`. Nil while one is
     /// being asked or the workout runs, so a second tap makes none (B2). If it cannot be stored it
@@ -46,7 +51,9 @@ public struct PhoneStartAsk: Equatable, Sendable {
         case .asking, .started: return nil
         case .ready, .noAnswer: break
         }
+        let workout = try store.workoutToStart(plannedSessionID)
         let request = try store.makeStartRequest(plannedSessionID: plannedSessionID, nowMs: wallMs)
+        workoutID = workout
         askID = request.askID
         askedAtMs = monotonicMs
         phase = .asking
@@ -61,14 +68,18 @@ public struct PhoneStartAsk: Equatable, Sendable {
     }
 
     /// The phone's store may have changed. True when the start has been seen now: the record of
-    /// one of these requests is committed, or a workout started on the watch itself is open.
+    /// one of these requests is committed, or a workout started on the watch itself is open. If the
+    /// workout was archived instead, there is nothing to try again and the phone is ready (F5-01).
     public mutating func settle(with store: AppDatabase) throws -> Bool {
         let isOpen = try store.activeWorkoutID() != nil
         if phase == .started, !isOpen { phase = .ready }
         guard isWaiting else { return false }
         var seen = isOpen
         if !seen, let askID { seen = try store.hasCommittedStart(askID: askID) }
-        guard seen else { return false }
+        guard seen else {
+            if let workoutID, try !store.canStillStart(workoutID) { phase = .ready }
+            return false
+        }
         // Started and finished before the phone heard of either: Today shows the finished workout.
         phase = isOpen ? .started : .ready
         return true

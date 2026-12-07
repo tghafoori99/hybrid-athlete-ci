@@ -18,6 +18,8 @@ public enum EntrySource: String, Sendable, CaseIterable {
     case adjusted
     /// The values of a set already logged, opened for correction.
     case loggedValues
+    /// F3-03: from the last finished workout with the same exercise, equipment and load convention.
+    case lastTime
 }
 
 /// What the crown may set. Weight moves in 0.5 kg steps from one step up to the store's limit;
@@ -75,7 +77,10 @@ public struct SetEntry: Equatable, Sendable {
         self.weightStepGrams = step
         self.allowsNoLoad = allowsNoLoad
         // A value is shown as it is, also below one step of a large step (a logged 3 kg with 5 kg steps).
-        let lowest = allowsNoLoad ? 0 : min(step, EntryLimits.weightGrams.lowerBound)
+        // F3-03: and one that was lifted is never rounded up, whatever the step is now.
+        let wasLifted = source == .lastTime || source == .lastLoggedSet || source == .loggedValues
+        let isExact = wasLifted && SetValues.weightGramsRange.contains(weightGrams)
+        let lowest = allowsNoLoad ? 0 : isExact ? weightGrams : min(step, EntryLimits.weightGrams.lowerBound)
         let weight = Self.clamp(weightGrams, lowest...EntryLimits.weightGrams.upperBound)
         let count = Self.clamp(reps, EntryLimits.reps)
         self.weightGrams = weight
@@ -117,7 +122,7 @@ public struct SetEntry: Equatable, Sendable {
 
     /// True while the values are a prefill the person has not changed. The screen marks them as
     /// a suggestion; they are never a logged set.
-    public var isSuggestion: Bool { source == .planSuggestion || source == .lastLoggedSet }
+    public var isSuggestion: Bool { source == .planSuggestion || source == .lastLoggedSet || source == .lastTime }
 
     public var values: SetValues { SetValues(weightGrams: weightGrams, reps: reps, rir: nil) }
 
@@ -214,6 +219,7 @@ public struct SetEntry: Equatable, Sendable {
         if field == .weight && weightMissing { return .missing }
         switch origin {
         case .planSuggestion, .lastLoggedSet: return isChanged(field) ? .yours : .suggested
+        case .lastTime: return isChanged(field) ? .yours : .suggested
         case .adjusted, .loggedValues: return .yours
         }
     }

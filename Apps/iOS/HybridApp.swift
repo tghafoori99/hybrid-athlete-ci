@@ -16,14 +16,11 @@ struct HybridApp: App {
         // hand over a queued transfer before any window exists, and the link must be live then.
         _ = ProbeModel.shared
         _ = PhoneModel.shared
-        _ = BackupModel.shared
     }
 
     var body: some Scene {
         WindowGroup {
             PhoneRootView(model: phone, probe: probe)
-                // F3-05: after a restore nothing but "open again".
-                .modifier(RestoredCover(model: BackupModel.shared))
                 // Decision D1: dark only, one palette with the watch.
                 .preferredColorScheme(.dark)
                 .tint(Theme.suggested)
@@ -37,6 +34,10 @@ struct HybridApp: App {
             if phase == .active { BJJModel.shared.refresh() }
             // F4-04: the same for the effort of workouts and runs.
             if phase == .active { EffortModel.shared.refresh() }
+            // F5-01: and for the training block.
+            if phase == .active { BlockModel.shared.reload() }
+            // F4-05: the block's runs on the watch; nothing until the switch was turned on.
+            if phase == .active { BlockModel.shared.syncRuns() }
         }
     }
 }
@@ -67,9 +68,11 @@ struct PhoneRootView: View {
             }
         }
         .modifier(BJJSheetHost(model: BJJModel.shared))
+        .modifier(BlockSheetHost(blocks: BlockModel.shared))
         // A new day, or the clock or time zone changed.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             model.refreshTime()
+            BlockModel.shared.syncRuns()
         }
     }
 }
