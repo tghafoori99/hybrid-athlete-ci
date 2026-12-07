@@ -45,8 +45,6 @@ extension AppDatabase {
             throw StoreError.invalid("operation came from this installation")
         }
         return try transaction("ingest") { db -> OperationReceipt in
-            // F3-05: only in a restored store.
-            if let reason = try Self.answerWithheldFigures(db, operation) { return try Self.receipt(operation, reason, me, db) }
             if let stored = try Row.fetchOne(
                 db, sql: """
                     SELECT sender_installation_id, sender_epoch, sequence, writer_generation, workout_id, kind,
@@ -60,14 +58,14 @@ extension AppDatabase {
                     // What the refused operation would have created is refused too.
                     try Self.recordRefusedStart(db, operation, .idReusedWithDifferentContent)
                     try Self.recordRefusedParent(db, operation, .idReusedWithDifferentContent)
-                    return try Self.receipt(operation, .idReusedWithDifferentContent, me, db)
+                    return Self.receipt(operation, .idReusedWithDifferentContent, me)
                 }
                 let storedText: String = stored["reason"]
                 guard let storedReason = ReceiptReason(rawValue: storedText) else {
                     throw StoreError.corruptRecord("operation_inbox.reason")
                 }
                 if storedReason.disposition != .deferred {
-                    return try Self.receipt(operation, storedReason, me, db)
+                    return Self.receipt(operation, storedReason, me)
                 }
                 let decision = try Self.decide(db, operation)
                 if decision == .committed {
@@ -80,7 +78,7 @@ extension AppDatabase {
                 }
                 // A deferred operation refused now: what depends on it is refused too.
                 try Self.recordRefusedParent(db, operation, decision)
-                return try Self.receipt(operation, decision, me, db)
+                return Self.receipt(operation, decision, me)
             }
 
             let sequenceTaken = try Bool.fetchOne(
@@ -118,7 +116,7 @@ extension AppDatabase {
             }
             try Self.recordRefusedStart(db, operation, decision)
             try Self.recordRefusedParent(db, operation, decision)
-            return try Self.receipt(operation, decision, me, db)
+            return Self.receipt(operation, decision, me)
         }
     }
 
@@ -140,7 +138,6 @@ extension AppDatabase {
             throw StoreError.invalid("receipt reason does not match its disposition")
         }
         return try transaction("acknowledgeOperation") { db -> Bool in
-            try Self.requirePhoneInUse(db, receipt.receiverEpoch, isRestored: receipt.isRestored)
             guard let row = try Row.fetchOne(
                 db, sql: """
                     SELECT wire, status, receiver_installation_id, receiver_epoch, receipt_reason
@@ -148,6 +145,7 @@ extension AppDatabase {
                     """,
                 arguments: [receipt.operationID.uuidString])
             else { throw StoreError.conflict("receipt is for an operation this database never wrote") }
+            try Self.heard(db, phone: receipt.receiverInstallationID)
             // The stored bytes are decoded, never re-encoded; the comparison is of values.
             let wire: Data = row["wire"]
             guard case .operation(let stored) = try LinkWire.decode(wire) else {
@@ -241,12 +239,10 @@ extension AppDatabase {
 
     // MARK: Deciding
 
-    static func receipt(
-        _ operation: WorkoutOperation, _ reason: ReceiptReason, _ me: InstallationIdentity, _ db: Database
-    ) throws -> OperationReceipt {
+    static func receipt(_ operation: WorkoutOperation, _ reason: ReceiptReason, _ me: InstallationIdentity) -> OperationReceipt {
         OperationReceipt(
             operation: operation, disposition: reason.disposition, reason: reason,
-            receiverInstallationID: me.installationID, receiverEpoch: me.databaseEpoch, isRestored: try isRestored(db))
+            receiverInstallationID: me.installationID, receiverEpoch: me.databaseEpoch)
     }
 
     /// Compares what arrived with the stored row, column by column and body byte for byte.
@@ -301,6 +297,8 @@ extension AppDatabase {
             return try decideAddSet(db, operation, body)
         case .sessionFigures:
             return try decideSessionFigures(db, operation)
+        case .changeWorkout:
+            return try decideChange(db, operation)
         }
     }
 
@@ -346,6 +344,8 @@ extension AppDatabase {
             entity = "void"
         case .startWorkout, .correctSet, .finishWorkout, .sessionFigures:
             return
+        case .changeWorkout:
+            return try recordRefusedSwap(db, operation)
         }
         guard try checkWriter(db, operation) == nil else { return }
         try db.execute(
@@ -483,7 +483,8 @@ extension AppDatabase {
         let exerciseInWorkout = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM performed_exercise WHERE id = ? AND workout_id = ?)",
             arguments: [body.performedExerciseID.uuidString, operation.workoutID.uuidString]) ?? false
-        guard exerciseInWorkout else { return .invalid }
+        // F3-03: a swap still on its way may bring the exercise.
+        guard exerciseInWorkout else { return try awaitExercise(db, operation, body.performedExerciseID) ?? .invalid }
         if try exists(db, "set_occurrence", body.occurrenceID) { return .idReusedWithDifferentContent }
         let ordinalTaken = try Bool.fetchOne(
             db, sql: "SELECT EXISTS (SELECT 1 FROM set_occurrence WHERE performed_exercise_id = ? AND ordinal = ?)",
@@ -499,6 +500,7 @@ extension AppDatabase {
     /// nothing that could still add the slot is deferred or missing, it is `invalid`.
     static func awaitAddedSlot(_ db: Database, _ operation: WorkoutOperation, _ occurrenceID: UUID) throws -> ReceiptReason {
         if try deferredAddSet(db, operation, adding: occurrenceID) { return .missingSlot }
+        if try deferredSwap(db, operation, adding: occurrenceID) { return .missingSlot }
         if try parentWasRefused(db, operation, "occurrence", occurrenceID) { return .parentRefused }
         return try earlierOperationsArrived(db, operation) ? .invalid : .missingSlot
     }
@@ -623,6 +625,8 @@ extension AppDatabase {
             try WorkoutRecords.applyAddSet(db, operation, body)
         case .sessionFigures:
             try applySessionFigures(db, operation)
+        case .changeWorkout:
+            try applyChange(db, operation)
         }
     }
 

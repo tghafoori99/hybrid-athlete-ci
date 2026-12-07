@@ -14,8 +14,6 @@ import GRDB
 public struct PhonePlanState: Codable, Equatable, Sendable {
     public let pairingID: UUID
     public let plan: PlanSnapshot
-    /// F3-05: true from a restored store. Nil, and then not in the state, from any other.
-    public let isRestored: Bool?
 }
 
 /// What the watch publishes.
@@ -46,8 +44,6 @@ public enum PlanStateWire {
     /// Apple documents that too large a context is refused, and no number. This is the size every
     /// other message of this link keeps to.
     public static let maximumBytes = 32_768
-    /// F3-05: a restored store says so, and its plan has a higher revision. The largest plan must still fit.
-    static let restoredBytes = 64
 
     private struct Envelope: Codable {
         let version: Int
@@ -58,20 +54,17 @@ public enum PlanStateWire {
     /// The same state always gives the same bytes.
     public static func encode(_ state: PlanState) throws -> Data {
         var envelope = Envelope(version: version)
-        var limit = maximumBytes
         switch state {
-        case .phone(let phone):
-            envelope.phone = phone
-            if phone.isRestored == true { limit += restoredBytes }
+        case .phone(let phone): envelope.phone = phone
         case .watch(let watch): envelope.watch = watch
         }
         let data = try BodyCoding.encode(envelope)
-        guard data.count <= limit else { throw StoreError.invalid("the plan is too large to send") }
+        guard data.count <= maximumBytes else { throw StoreError.invalid("the plan is too large to send") }
         return data
     }
 
     public static func decode(_ data: Data) throws -> PlanState {
-        guard data.count <= maximumBytes + restoredBytes else { throw StoreError.invalid("the plan state is too large") }
+        guard data.count <= maximumBytes else { throw StoreError.invalid("the plan state is too large") }
         let envelope: Envelope
         do {
             envelope = try JSONDecoder().decode(Envelope.self, from: data)
@@ -108,8 +101,7 @@ extension AppDatabase {
                 guard let plan = try PlanPublishing.current(db),
                       let row = try Row.fetchOne(db, sql: "SELECT pairing_id FROM plan_watch WHERE id = 1")
                 else { return nil }
-                return try PlanStateWire.encode(.phone(PhonePlanState(
-                    pairingID: try uuid(row, "pairing_id"), plan: plan, isRestored: try Self.isRestored(db))))
+                return try PlanStateWire.encode(.phone(PhonePlanState(pairingID: try uuid(row, "pairing_id"), plan: plan)))
             case .watch:
                 return try PlanStateWire.encode(.watch(try Self.watchPlanState(db, me)))
             }
@@ -136,12 +128,11 @@ extension AppDatabase {
 
     // MARK: The watch
 
-    /// Records the pairing ID of the phone's state just read, whether or not its plan is taken. Only of
-    /// a phone that counts (`requirePhoneInUse`, F3-05).
-    public func hearPhone(_ pairingID: UUID, of phoneEpoch: UUID, isRestored: Bool? = nil) throws {
+    /// Records the pairing ID of the phone's state just read, whether or not its plan is taken.
+    public func hearPhone(_ pairingID: UUID, installationID: UUID? = nil) throws {
         try requireWatch()
         try transaction("hearPhone") { db -> Void in
-            try Self.requirePhoneInUse(db, phoneEpoch, isRestored: isRestored)
+            if let installationID { try Self.heard(db, phone: installationID) }
             try db.execute(
                 sql: """
                     INSERT INTO heard_phone (id, pairing_id) VALUES (1, ?)
