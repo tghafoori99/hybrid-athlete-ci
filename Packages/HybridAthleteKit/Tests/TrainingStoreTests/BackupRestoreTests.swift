@@ -287,6 +287,12 @@ final class BackupRestoreTests: XCTestCase {
                 INSERT INTO training_block (block_id, start_day, weeks)
                 VALUES ('00000000-0000-0000-0000-0000000000B1', 90787, 4)
                 """, expected: .damaged),
+            (name: "an ended block without a plan", sql: """
+                INSERT INTO training_block (block_id, start_day, weeks)
+                VALUES ('00000000-0000-0000-0000-0000000000B2', 4, 4);
+                INSERT INTO training_block_end (block_id, last_day, ended_at_ms)
+                VALUES ('00000000-0000-0000-0000-0000000000B2', 10, 1);
+                """, expected: .damaged),
         ]
         for change in changes {
             cases.append((name: change.name, file: try forged(file, change.sql), expected: change.expected))

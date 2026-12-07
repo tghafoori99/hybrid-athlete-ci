@@ -34,6 +34,8 @@ public struct PreparedRestore: Equatable, Sendable {
     /// Its own, from the moment it is in use.
     let epoch: UUID
     let work: URL
+    /// The switch for planned runs on this phone when it was prepared.
+    var plannedRunsAreOn: Bool?
 
     /// The app cannot tell which store was in use. The owner is told so before this one is.
     public var isListDamaged: Bool { replacing.current == nil }
@@ -192,7 +194,7 @@ extension StoreFiles {
             try atStep(.restoreTried)
             return PreparedRestore(
                 contents: contents, dateMs: dateMs, onThisPhone: try? live?.contents(), replacing: replacing,
-                epoch: epoch, work: work)
+                epoch: epoch, work: work, plannedRunsAreOn: old.plannedRunsAreOn)
         } catch {
             if let made { endWork(made) }
             if let problem = error as? StoreError, case .corruptRecord = problem { throw BackupProblem.damaged }
@@ -223,6 +225,13 @@ extension StoreFiles {
         do {
             guard try inUse(live) == prepared.replacing else {
                 throw StoreError.conflict("it was prepared to replace another store")
+            }
+            // The owner may have used the switch since the preview. Every write of it waits for `switching`, and
+            // finds the old store closed after this. A store that cannot be read says nothing.
+            if let isOn = try? live?.plannedRunsAreOn(), isOn != prepared.plannedRunsAreOn {
+                try Self.withDatabase(prepared.candidate) { queue -> Void in
+                    try queue.write { db -> Void in try AppDatabase.takePlannedRunSwitch(db, isOn: isOn) }
+                }
             }
             result = try putInUse(
                 prepared.candidate, epoch: prepared.epoch, overDamagedList: prepared.isListDamaged, nowMs: nowMs)
@@ -364,14 +373,7 @@ extension StoreFiles {
             arguments: [old.runsConnectedAtMs])
         // F4-05: the Workout app is this phone's too, and may hold runs of the store that gives way. Without the
         // switch nothing would ever take them out.
-        if let isOn = old.plannedRunsAreOn {
-            try db.execute(
-                sql: """
-                    INSERT INTO planned_run_setting (id, is_on) VALUES (1, ?)
-                    ON CONFLICT (id) DO UPDATE SET is_on = excluded.is_on
-                    """,
-                arguments: [isOn])
-        }
+        if let isOn = old.plannedRunsAreOn { try AppDatabase.takePlannedRunSwitch(db, isOn: isOn) }
     }
 
     /// Opens a copy of the candidate exactly as the next launch will, and reads what every screen reads. A
@@ -388,6 +390,8 @@ extension StoreFiles {
         _ = try store.phoneStoreRead()
         _ = try store.planLibrary()
         _ = try store.trainingBlocks()
+        // Every approval and every sync of planned runs reads the ended ones too.
+        _ = try store.dbQueue.read { db -> [TrainingBlock] in try BlockRecords.blocks(db) }
         _ = try store.healthRunsRead()
         _ = try store.bjjSessions()
         _ = try store.sessionEfforts()

@@ -59,8 +59,21 @@ final class RestoreMergeTests: XCTestCase {
         try deliverPlan(phone.store, watch)
         let before = try waitingSnapshot(phone.store)
         XCTAssertEqual(before.alternatives?.first?.options.map(\.id), ["fly", "dip"])
+        let started = try startNext(watch)
+        func offered() throws -> [String] {
+            try watch.swapChoices(workoutID: started.workoutID, exerciseID: started.exercises[0].performedExerciseID)
+                .map(\.option.id)
+        }
+        XCTAssertEqual(try offered(), ["fly", "dip"])
 
-        try phone.restore(try phone.backup())
+        // After the backup the watch gets another list.
+        let file = try phone.backup()
+        var press = PlanSample.press
+        press.alternatives = ["dip"]
+        try phone.store.saveExercise(press, nowMs: 13)
+        try deliverPlan(phone.store, watch)
+        XCTAssertEqual(try offered(), ["dip"])
+        try phone.restore(file)
         for _ in 0..<3 {
             let after = try waitingSnapshot(phone.store)
             XCTAssertEqual(after.alternatives, before.alternatives)
@@ -68,11 +81,9 @@ final class RestoreMergeTests: XCTestCase {
             try phone.store.addAlternativesToPlan()
         }
         XCTAssertTrue(try watch.adoptPhone(try holdings(phone)))
+        XCTAssertEqual(try offered(), ["dip"], "until the plan is here")
         try deliverPlan(phone.store, watch)
-        let started = try startNext(watch)
-        let choices = try watch.swapChoices(
-            workoutID: started.workoutID, exerciseID: started.exercises[0].performedExerciseID)
-        XCTAssertEqual(choices.map(\.option.id), ["fly", "dip"])
+        XCTAssertEqual(try offered(), ["fly", "dip"])
 
         // Back to a phone without a plan.
         try phone.restore(empty)
@@ -203,6 +214,74 @@ final class RestoreMergeTests: XCTestCase {
         XCTAssertEqual(try watch.rawCount(taken), 2)
     }
 
+    // MARK: 4. The switch for planned runs
+
+    /// The owner uses the switch between the preview and the confirmation. The backup is from before it was ever on.
+    func testARestoreTakesTheSwitchAsItIsWhenItIsPutInUse() throws {
+        for isOn in [true, false] {
+            let phone = try makePhone("phone \(isOn)")
+            let file = try phone.backup()
+            if !isOn { try phone.store.turnPlannedRuns(on: true) }
+            let prepared = try phone.prepare(file)
+            try phone.store.turnPlannedRuns(on: isOn)
+            try phone.files.install(prepared, closing: phone.store, nowMs: 6_000)
+            try phone.relaunch()
+            XCTAssertEqual(try phone.store.plannedRunsAreOn(), isOn)
+            XCTAssertNoThrow(try phone.backup())
+        }
+    }
+
+    /// The new value cannot be written to the prepared store: nothing is replaced.
+    func testWhenTheSwitchCannotBeTakenAlongTheOldStoreStaysInUse() throws {
+        let phone = try makePhone("phone")
+        let epoch = phone.store.identity.databaseEpoch
+        let path = try phone.files.currentPath()
+        let file = try phone.backup()
+        let prepared = try phone.prepare(file)
+        try phone.store.turnPlannedRuns(on: true)
+        try Data(repeating: 88, count: 8_192).write(to: prepared.candidate)
+        XCTAssertThrowsError(try phone.files.install(prepared, closing: phone.store, nowMs: 6_000))
+        XCTAssertFalse(phone.hook.steps.contains(.installFolderMade))
+        XCTAssertNoThrow(try phone.store.saveExercise(PlanSample.pull, nowMs: 7_000), "still open")
+        XCTAssertEqual(try phone.files.currentPath(), path)
+        XCTAssertEqual(try phone.files.keptStores().count, 0)
+        try phone.relaunch()
+        XCTAssertEqual(phone.store.identity.databaseEpoch, epoch)
+        XCTAssertEqual(try phone.store.plannedRunsAreOn(), true)
+        XCTAssertNoThrow(try phone.restore(file), "another try")
+        XCTAssertEqual(try phone.store.plannedRunsAreOn(), true)
+    }
+
+    /// After the installation has read the switch, a write waits and then finds the old store closed. So it is never
+    /// saved only in the store that gave way.
+    func testTheSwitchCannotChangeWhileARestoreIsPutInUse() throws {
+        let phone = try makePhone("phone")
+        let prepared = try phone.prepare(try phone.backup())
+        let store: AppDatabase = phone.store
+        let hook = phone.hook
+        let refused = FaultSwitch(on: false)
+        let finished = DispatchSemaphore(value: 0)
+        hook.set { step in
+            guard step == .installMoved else { return }
+            hook.set(nil)
+            Thread.detachNewThread {
+                do {
+                    try store.turnPlannedRuns(on: true)
+                } catch {
+                    refused.set(true)
+                }
+                finished.signal()
+            }
+            XCTAssertEqual(finished.wait(timeout: .now() + 0.3), .timedOut, "it waits")
+        }
+        try phone.files.install(prepared, closing: store, nowMs: 6_000)
+        XCTAssertEqual(finished.wait(timeout: .now() + 10), .success)
+        XCTAssertTrue(refused.isOn)
+        try phone.relaunch()
+        XCTAssertNil(try phone.store.plannedRunsAreOn())
+        XCTAssertNoThrow(try phone.store.turnPlannedRuns(on: true))
+    }
+
     // MARK: 5. An open workout with changes
 
     /// An open workout with every kind of change, a correction, an extra set and a time limit.
@@ -260,6 +339,36 @@ final class RestoreMergeTests: XCTestCase {
         XCTAssertEqual(try slots(phone, workoutID), try slots(watch, workoutID), name)
         let status = try phone.syncStatus()
         XCTAssertEqual([status.missingCount, status.deferredCount, status.refusedCount], [0, 0, 0], name)
+        // `pendingOperations` leaves out what waits for a phone that takes changes; this does not.
+        XCTAssertEqual(
+            try operations(watch, "sequence, operation_id, status FROM operation_outbox"),
+            try watchOperations(watch).map { line -> String in line + " acknowledged" }, name)
+        XCTAssertEqual(
+            try operations(phone, "sequence, operation_id, disposition FROM operation_inbox"),
+            try watchOperations(watch).map { line -> String in line + " applied" }, name)
+    }
+
+    /// Number, ID and state of each row.
+    private func operations(_ store: AppDatabase, _ columns: String) throws -> [String] {
+        try store.dbQueue.read { db -> [String] in
+            try Row.fetchAll(db, sql: "SELECT \(columns) ORDER BY sequence").map { row -> String in
+                let sequence: Int64 = row[0]
+                let id: String = row[1]
+                let state: String = row[2]
+                return "\(sequence) \(id) \(state)"
+            }
+        }
+    }
+
+    /// Number and ID of every operation the watch made, from what it stored when it made them.
+    private func watchOperations(_ watch: AppDatabase) throws -> [String] {
+        let wires = try watch.dbQueue.read { db -> [Data] in
+            try Data.fetchAll(db, sql: "SELECT wire FROM operation_outbox ORDER BY sequence")
+        }
+        return try wires.map { wire -> String in
+            guard case .operation(let operation) = try LinkWire.decode(wire) else { throw StoreError.invalid("no operation") }
+            return "\(operation.sequence) \(operation.operationID.uuidString)"
+        }
     }
 
     /// The backup was made after any number of the operations, and the phone had them all since. The restored
@@ -304,6 +413,36 @@ final class RestoreMergeTests: XCTestCase {
             XCTAssertEqual(try workout.pending().map(\.kind), [.changeWorkout, .finishWorkout], name)
             try syncOperations(watch, used.store)
             try assertSame(watch, used.store, workout.workoutID, name)
+        }
+    }
+
+    /// In the backup the swap is missing, or only waits, and operations after it are there. The phone had
+    /// everything since.
+    func testABackupWithAGapBeforeLaterOperationsGetsEveryChangeOnce() throws {
+        // By their place: 0 the start, 1 a set, 2 the swap, 3 to 6 on the new exercise, 7 the skip of a
+        // planned one, which needs no swap.
+        for (name, arrived, waits) in [
+            ("missing", [0, 1, 3, 7], [3]), ("waiting", [2, 0, 1, 3, 7], [2, 3]),
+        ] {
+            let phone = try makePhone("phone \(name)")
+            let watch = try dir.open("watch \(name)", .watch)
+            try watch.recordPhoneSupport(try phone.store.phoneSupport(), nowMs: 5)
+            let workout = try changedWorkout(watch)
+            let made = try workout.pending()
+            XCTAssertEqual(made[2].kind, .changeWorkout)
+            for place in arrived {
+                let receipt = try phone.store.ingest(made[place], nowMs: 40)
+                XCTAssertEqual(receipt.disposition, waits.contains(place) ? .deferred : .applied, "\(name), \(place)")
+                try watch.acknowledge(receipt, nowMs: 41)
+            }
+            let file = try phone.backup()
+            try drain(watch, phone.store, seed: 7)
+            try assertSame(watch, phone.store, workout.workoutID, "\(name), before the restore")
+            try phone.restore(file)
+            XCTAssertTrue(try watch.adoptPhone(try holdings(phone)), name)
+            XCTAssertEqual(try workout.pending(), Array(made.dropFirst(2)), "from the gap on, \(name)")
+            try drain(watch, phone.store, seed: 8)
+            try assertSame(watch, phone.store, workout.workoutID, name)
         }
     }
 
