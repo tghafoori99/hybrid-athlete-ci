@@ -1,0 +1,136 @@
+import Foundation
+import GRDB
+
+// F5-03: everything the coach's tools are worked out from. In this item the coach knows no running: no record of Health
+// is read here, and planned runs are taken out of the block before anything else sees it. So a run, a planned one or a
+// broken row of Health changes nothing here by itself. A change to the block that the owner approved can: its gym and
+// BJJ, the day it began and a workout that came with it are the plan, also where a run had a part in them.
+
+/// A block without its runs.
+public struct CoachBlock: Equatable, Sendable {
+    public let block: TrainingBlock
+    /// Every day as of today, as the block's screen has them.
+    public let days: [BlockDayResult]
+    /// From today on, in order.
+    public let marks: [BlockMarkedDay]
+}
+
+/// `BlockReview` without running.
+public struct CoachReview: Equatable, Sendable {
+    public let blockID: UUID
+    public let name: String
+    public let startDay: TrainingDay
+    /// The last day that is counted.
+    public let lastDay: TrainingDay
+    public let sports: [SportReview]
+    public let lifts: [LiftReview]
+}
+
+public struct CoachRead: Equatable, Sendable {
+    public let nowMs: Int64
+    public let today: TrainingDay
+    public let timeZone: TimeZone
+    /// `AppDatabase.changeToken` in the same transaction.
+    public let token: Int
+    /// Exercises and workouts, as in `BlockFacts`.
+    public let library: PlanLibrary
+    /// Per exercise, what the watch would offer instead.
+    public let alternatives: [String: [SwapOption]]
+    /// The active block. Nil without one.
+    public let block: CoachBlock?
+    /// Of the running block once a whole week of it is over, otherwise of the newest one that is over.
+    public let review: CoachReview?
+    /// The finished ones, newest first.
+    public let workouts: [PhoneWorkoutRead]
+    /// Of gym workouts only.
+    public let efforts: SessionEfforts
+    public let bjj: [BJJSession]
+}
+
+extension LiftID {
+    /// The history that a workout with this exercise of the library goes on with.
+    public init(_ exercise: ExerciseDetails) {
+        self.init(
+            exerciseKey: exercise.id, equipmentKey: exercise.equipment.rawValue, loadConvention: exercise.loadConvention,
+            implementCount: exercise.loadConvention.libraryImplementCount)
+    }
+}
+
+extension AppDatabase {
+    /// Another one after every commit that changed a row; also after some that were rolled back. For this connection
+    /// only, which is the only one of the phone's store.
+    public func changeToken() throws -> Int {
+        try dbQueue.read { db -> Int in db.totalChangesCount }
+    }
+
+    /// Read-only and one read transaction: all finished workouts and BJJ sessions, as Progress reads them.
+    public func coachRead(timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs()) throws -> CoachRead {
+        try dbQueue.read { db -> CoachRead in try Self.coachRead(db, timeZone: timeZone, nowMs: nowMs) }
+    }
+
+    static func coachRead(_ db: Database, timeZone: TimeZone, nowMs: Int64) throws -> CoachRead {
+        let today = TrainingDay(nowMs, timeZone: timeZone)
+        let library = try SuggestionRecords.library(db)
+        var alternatives: [String: [SwapOption]] = [:]
+        let ids = library.exercises.map { exercise -> String in exercise.id }
+        for item in try PlanPublishing.alternatives(db, of: ids) { alternatives[item.exerciseID] = item.options }
+        let records = try BlockRecords.trainedWithoutRuns(db)
+        // All of them, whatever their day is.
+        let workouts = try ReviewRecords.workouts(db, from: TrainingDay(number: 0), to: TrainingDay(number: 100_000))
+        let efforts = try sessionEfforts(db, withRuns: false)
+        let bjj = try bjjSessions(db)
+
+        var active: CoachBlock?
+        if let id = try BlockRecords.activeID(db, on: today), let block = try BlockRecords.blocks(db, only: id).first {
+            let days = BlockResults.days(block, records: records, today: today, timeZone: timeZone)
+            active = CoachBlock(
+                block: block.withoutRuns, days: days.map { day -> BlockDayResult in day.withoutRuns },
+                marks: try SuggestionRecords.marks(db, from: today))
+        }
+
+        var review: CoachReview?
+        let blocks = try ReviewRecords.blocks(db)
+        let reviewed = blocks.soFar(on: today) ?? blocks.past(on: today).first
+        if let reviewed, let block = try BlockRecords.blocks(db, only: reviewed.id.uuidString).first {
+            let approved = try SuggestionRecords.approved(db, of: block.id)
+            let none = HealthRunsRead(
+                runs: [], decisions: [:],
+                status: HealthRunImportStatus(connectedAtMs: nil, anchor: nil, lastImportAtMs: nil))
+            let facts = BlockReviewFacts(
+                records: records, workouts: workouts, runs: none, awaitsRuns: false, efforts: efforts, bjj: bjj,
+                moves: approved.moves, eased: approved.eased)
+            review = BlockReview.make(block, facts, today: today, timeZone: timeZone).map { whole -> CoachReview in
+                CoachReview(
+                    blockID: block.id, name: whole.name, startDay: block.startDay, lastDay: whole.lastDay,
+                    sports: whole.sports.filter { item -> Bool in item.sport != .running }, lifts: whole.lifts)
+            }
+        }
+        return CoachRead(
+            nowMs: nowMs, today: today, timeZone: timeZone, token: db.totalChangesCount, library: library,
+            alternatives: alternatives, block: active, review: review, workouts: workouts, efforts: efforts, bjj: bjj)
+    }
+}
+
+extension TrainingBlock {
+    fileprivate var withoutRuns: TrainingBlock {
+        let versions = self.versions.map { version -> BlockVersion in
+            BlockVersion(
+                id: version.id, number: version.number, effectiveDay: version.effectiveDay, name: version.name,
+                goal: version.goal, gymLimits: version.gymLimits, efforts: version.efforts,
+                days: version.days.map { sessions -> [BlockSession] in
+                    sessions.filter { session -> Bool in session.activity.sport != .running }
+                },
+                approvedAtMs: version.approvedAtMs)
+        }
+        return TrainingBlock(id: id, startDay: startDay, weekCount: weekCount, versions: versions, end: end)
+    }
+}
+
+extension BlockDayResult {
+    fileprivate var withoutRuns: BlockDayResult {
+        BlockDayResult(
+            day: day, sessions: sessions.filter { item -> Bool in item.session.activity.sport != .running },
+            // Made from records without runs.
+            extras: extras)
+    }
+}

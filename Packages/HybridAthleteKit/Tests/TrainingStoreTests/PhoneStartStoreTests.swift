@@ -661,7 +661,7 @@ final class PhoneStartStoreTests: XCTestCase {
         let request = StartRequest(plannedSessionID: UUID(), madeAtMs: 100_000)
         let report = HealthAccessReport(senderInstallationID: UUID(), access: .off, reportedAtMs: 10)
         let support = PhoneSupport(senderInstallationID: UUID())
-        XCTAssertEqual(support.kinds, ["sessionFigures", "changeWorkout", "returnedSets"])
+        XCTAssertEqual(support.kinds, ["sessionFigures", "changeWorkout"])
         let messages: [LinkMessage] = [.startRequest(request), .healthAccess(report), .phoneSupport(support)]
         for message in messages {
             let (read, version) = try LinkWire.decodeVersioned(try LinkWire.encode(message))

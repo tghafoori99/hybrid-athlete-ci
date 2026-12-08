@@ -4,8 +4,8 @@ import PackageDescription
 // Shared native code for the iPhone and Apple Watch apps. One package with logical targets:
 // TrainingStore (durable storage), TrainingSession (screen state and decisions) and TrainingSync
 // (delivery between the paired devices, independent of WatchConnectivity so it can be tested on
-// a host). The F0 reference at the repository root stays separate and keeps its own
-// direct-SQLite adapter as a contract baseline.
+// a host). TrainingCoach (F5-03) is no product, so no app can link it. The F0 reference at the
+// repository root stays separate and keeps its own direct-SQLite adapter as a contract baseline.
 let package = Package(
     name: "HybridAthleteKit",
     platforms: [.iOS(.v18), .watchOS(.v11), .macOS(.v14)],
@@ -31,6 +31,11 @@ let package = Package(
         .target(
             name: "TrainingSession",
             dependencies: ["TrainingStore"]),
+        // F5-03: the coach's tools, gate and checks, without any provider or network. Not a product: neither app may
+        // link it before F5-04.
+        .target(
+            name: "TrainingCoach",
+            dependencies: ["TrainingSession", "TrainingStore"]),
         .testTarget(
             name: "TrainingStoreTests",
             dependencies: ["TrainingStore", "TrainingSync", .product(name: "GRDB", package: "GRDB.swift")]),
@@ -41,6 +46,11 @@ let package = Package(
             name: "TrainingSessionTests",
             dependencies: [
                 "TrainingSession", "TrainingSync", "TrainingStore", .product(name: "GRDB", package: "GRDB.swift"),
+            ]),
+        .testTarget(
+            name: "TrainingCoachTests",
+            dependencies: [
+                "TrainingCoach", "TrainingSession", "TrainingStore", .product(name: "GRDB", package: "GRDB.swift"),
             ]),
     ]
 )

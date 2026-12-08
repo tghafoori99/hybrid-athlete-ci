@@ -108,7 +108,7 @@ public struct CurrentSet: Equatable, Sendable {
     public let isExtra: Bool
     /// The slot's number among the exercise's slots of its kind, and how many planned slots of
     /// that kind there are.
-    public internal(set) var setNumber: Int
+    public let setNumber: Int
     public let setCount: Int
     public let perDumbbell: Bool
     public var entry: SetEntry
@@ -649,8 +649,6 @@ public final class WatchSession {
     /// The last command from the main screen was an undo. If it failed, Undo stays offered.
     private var lastMainWasUndo = false
     private var inFlight: WatchCommand?
-    /// F3-08: the returns from the phone that the screen shows (`CommandGate`).
-    private var returnsRead: Int
     /// The rest on screen, so a new rest can be told from the same one read again.
     private var restOnScreen: RestKey?
     private var skipToken = UUID()
@@ -766,7 +764,6 @@ public final class WatchSession {
         self.store = store
         self.plan = plan
         self.alerts = alerts ?? RestAlerts.inert()
-        returnsRead = store.commandGate.returnCount
         if plan != .benchPress {
             screen.title = "Today: \(plan.sessionName)"
         }
@@ -781,41 +778,19 @@ public final class WatchSession {
     /// Rebuilds the screen from the store: straight into the active workout if there is one, also
     /// after a relaunch. The entry keeps its values and token while it is for the same slot. On
     /// the summary it reads the finished workout again, so an edit after finishing shows at once.
-    ///
-    /// F3-08: the first read after sets came back from the phone goes to the exercise that the last of them leaves
-    /// in front, as after a restart that lost nothing; an extra set already chosen stays. No haptic and no new rest.
-    /// Until that read succeeds no command is accepted (`launch`).
     public func reload(nowMs: Int64) {
-        let returns = store.commandGate.returnCount
-        guard returns != returnsRead else {
-            _ = readStore(nowMs: nowMs)
-            return
-        }
-        let rest = screen.rest?.key
-        if screen.phase == .logging, pendingAdd == nil { selectedExerciseID = nil }
-        guard readStore(nowMs: nowMs) else { return }
-        returnsRead = returns
-        // Only a rest that the return ended: any other keeps its notification as it is.
-        guard screen.rest?.key != rest else { return }
-        alerts.follow(rest: storedRest(), nowMs: nowMs)
-        screen.restAlertHint = alerts.hint
-    }
-
-    /// False when the store could not be read.
-    private func readStore(nowMs: Int64) -> Bool {
         screen.restAlertHint = alerts.hint
         screen.askEffort = (try? store.watchSettings().askEffort) ?? false
         if screen.phase == .summary {
-            guard let workoutID = screen.workoutID else { return true }
+            guard let workoutID = screen.workoutID else { return }
             do {
                 facts = try store.watchWorkoutFacts(workoutID: workoutID)
                 applySummary(try store.workoutState(workoutID: workoutID))
                 screen.problem = nil
-                return true
             } catch {
                 screen.problem = "Could not read the store: \(Self.describe(error))"
-                return false
             }
+            return
         }
         do {
             guard let workoutID = try store.activeWorkoutID() else {
@@ -825,16 +800,14 @@ public final class WatchSession {
                 screen.lastWorkoutKey = screen.lastWorkout.map { last -> ShownKey in
                     ShownKey(target: last.workoutID, token: lastWorkoutToken)
                 }
-                return true
+                return
             }
             screen.phase = .logging
             facts = try store.watchWorkoutFacts(workoutID: workoutID)
             apply(try store.workoutState(workoutID: workoutID), nowMs: nowMs)
             screen.problem = nil
-            return true
         } catch {
             screen.problem = "Could not read the store: \(Self.describe(error))"
-            return false
         }
     }
 
@@ -1086,11 +1059,6 @@ public final class WatchSession {
                 }
             }
             if var shown = screen.current {
-                // F3-08: an extra set that came back took the number of one chosen here and not logged yet.
-                if shown.setNumber != target.setNumber {
-                    shown.setNumber = target.setNumber
-                    screen.current = shown
-                }
                 // Values the person changed, and an entry whose log was sent, stay exactly as they
                 // are, with their token. An untouched prefill follows the store, so a correction or
                 // a void of the set it came from shows at once; the old drawing showed other
@@ -1501,17 +1469,18 @@ public final class WatchSession {
         guard shown == current.key else { return nil }
         // No weight yet: Log waits until one is set.
         guard !current.entry.weightMissing else { return nil }
-        var action = WatchCommand.Action.log(
-            token: current.key.token, occurrenceID: current.occurrenceID, values: current.entry.values)
-        if current.isPendingAdd, let pending = pendingAdd, pending.slotID == current.occurrenceID {
-            action = .addAndLog(
-                addToken: pending.addToken, logToken: current.key.token, exerciseID: pending.exerciseID,
-                kind: pending.kind, values: current.entry.values)
-        }
-        guard let command = launch(WatchCommand(action: action, origin: .main)) else { return nil }
         currentEntrySent = true
         screen.current?.failure = nil
-        return command
+        if current.isPendingAdd, let pending = pendingAdd, pending.slotID == current.occurrenceID {
+            return launch(WatchCommand(
+                action: .addAndLog(
+                    addToken: pending.addToken, logToken: current.key.token, exerciseID: pending.exerciseID,
+                    kind: pending.kind, values: current.entry.values),
+                origin: .main))
+        }
+        return launch(WatchCommand(
+            action: .log(token: current.key.token, occurrenceID: current.occurrenceID, values: current.entry.values),
+            origin: .main))
     }
 
     /// The first tap of Undo (D6): arms it. The "Undo set 2" button then carries
@@ -1783,18 +1752,15 @@ public final class WatchSession {
         // The same change after a failure keeps its token; another one is another command.
         if changeSent != request { changeToken = UUID() }
         changeSent = request
-        let action = WatchCommand.Action.change(
-            token: changeToken, workoutID: workoutID, request: request, shownExerciseID: screen.exerciseID)
-        guard let command = launch(WatchCommand(action: action, origin: .side)) else { return nil }
         screen.changeInFlight = request
         screen.changeFailed = false
-        return command
+        return launch(WatchCommand(
+            action: .change(
+                token: changeToken, workoutID: workoutID, request: request, shownExerciseID: screen.exerciseID),
+            origin: .side))
     }
 
-    /// The command has the gate until `complete`. Nil, and nothing on screen changes, while sets come back from the
-    /// phone and until the screen shows them (F3-08).
-    private func launch(_ command: WatchCommand) -> WatchCommand? {
-        guard store.commandGate.beginCommand(read: returnsRead) else { return nil }
+    private func launch(_ command: WatchCommand) -> WatchCommand {
         inFlight = command
         screen.isBusy = true
         if command.mayChangeRest {
@@ -1827,8 +1793,6 @@ public final class WatchSession {
     @discardableResult
     public func complete(_ command: WatchCommand, _ outcome: WatchOutcome, nowMs: Int64) -> WatchFeedback {
         guard let inFlight, inFlight == command else { return .nothing }
-        // After the screen has read the result, on every way out.
-        defer { store.commandGate.endCommand() }
         self.inFlight = nil
         screen.isBusy = false
         screen.changeInFlight = nil
