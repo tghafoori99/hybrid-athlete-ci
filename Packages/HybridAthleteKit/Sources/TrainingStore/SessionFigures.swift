@@ -49,14 +49,15 @@ public struct SessionFigures: Codable, Equatable, Sendable {
 /// The phone tells the watch which operation kinds it takes beyond those of build 10.
 public struct PhoneSupport: Codable, Equatable, Sendable {
     public let senderInstallationID: UUID
-    /// Raw `OperationKind` values. One this build does not know is stored and means nothing here.
+    /// Raw `OperationKind` values, and `returnedSets` (F3-08). One this build does not know is stored and means
+    /// nothing here.
     public let kinds: [String]
 
     /// F3-05: a restored store names itself: its word counts only once the watch follows it. Nil, and then not
     /// in the message, from any other.
     public let restoredEpoch: UUID?
 
-    static let allKinds = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue]
+    static let allKinds = [OperationKind.sessionFigures.rawValue, OperationKind.changeWorkout.rawValue, returnedSets]
 
     public init(senderInstallationID: UUID, kinds: [String]? = nil, restoredEpoch: UUID? = nil) {
         self.senderInstallationID = senderInstallationID

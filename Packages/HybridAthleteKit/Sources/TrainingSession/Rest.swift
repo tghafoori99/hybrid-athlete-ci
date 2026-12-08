@@ -201,6 +201,8 @@ public final class RestAlerts {
     /// Reads of the setting started, and the newest one applied.
     private var readsStarted = 0
     private var readApplied = 0
+    /// F3-08: the rest that the notification was last matched to, also when that meant none was needed.
+    public private(set) var followed: RestKey?
     /// Hand-overs to the scheduler, and the latest one, whose outcome is awaited or known.
     private var handOvers = 0
     private var lastHanded: RestAlertRequest?
@@ -321,6 +323,7 @@ public final class RestAlerts {
 
     /// After every completed command: one alert for the stored rest, or none.
     public func follow(rest: RestKey?, nowMs: Int64) {
+        followed = rest
         if let alert = Self.desired(
             rest: rest, nowMs: nowMs, permission: permission, skipped: skippedStore.load(), claimed: buzzedStore.load(),
             sessionRunning: sessionRunning)
@@ -392,6 +395,7 @@ public final class RestAlerts {
     /// exactly the desired alert is pending, or none. An alert the system refused earlier is
     /// handed over again here.
     public func reconcile(rest: RestKey?, nowMs: Int64, pending: [ScheduledRestAlert]) {
+        followed = rest
         let wanted = Self.desired(
             rest: rest, nowMs: nowMs, permission: permission, skipped: skippedStore.load(), claimed: buzzedStore.load(),
             sessionRunning: sessionRunning)

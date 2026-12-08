@@ -396,6 +396,10 @@ public enum LinkMessage: Equatable, Sendable {
     case phoneSupport(PhoneSupport)
     /// F3-05, phone to watch: the phone's store was restored. Build 12 and older decline it whole.
     case phoneHoldings(PhoneHoldings)
+    /// F3-08, watch to phone, only to one that said it answers: what came after the watch's newest operation?
+    case returnQuestion(ReturnQuestion)
+    /// F3-08, phone to watch, only as the reply to a question.
+    case returnAnswer(ReturnAnswer)
 }
 
 /// The operation wire format. One versioned, size-limited JSON envelope for everything on the
@@ -442,16 +446,20 @@ public enum LinkWire {
         var phoneSupport: PhoneSupport? = nil
         // F3-05.
         var phoneHoldings: PhoneHoldings? = nil
+        // F3-08.
+        var returnQuestion: ReturnQuestion? = nil
+        var returnAnswer: ReturnAnswer? = nil
 
-        /// The F3-07b or F3-05 item, when there is exactly one and nothing else.
-        var phoneStartItem: LinkMessage? {
-            switch (startRequest, healthAccess, phoneSupport, phoneHoldings) {
-            case (let request?, nil, nil, nil): return .startRequest(request)
-            case (nil, let report?, nil, nil): return .healthAccess(report)
-            case (nil, nil, let support?, nil): return .phoneSupport(support)
-            case (nil, nil, nil, let holdings?): return .phoneHoldings(holdings)
-            default: return nil
-            }
+        /// The items that came with F3-07b and later.
+        var newerItems: [LinkMessage] {
+            var items: [LinkMessage] = []
+            if let startRequest { items.append(.startRequest(startRequest)) }
+            if let healthAccess { items.append(.healthAccess(healthAccess)) }
+            if let phoneSupport { items.append(.phoneSupport(phoneSupport)) }
+            if let phoneHoldings { items.append(.phoneHoldings(phoneHoldings)) }
+            if let returnQuestion { items.append(.returnQuestion(returnQuestion)) }
+            if let returnAnswer { items.append(.returnAnswer(returnAnswer)) }
+            return items
         }
     }
 
@@ -463,7 +471,7 @@ public enum LinkWire {
             return try encode(message, version: legacyVersion)
         case .operation, .operationReceipt:
             return try encode(message, version: version)
-        case .startRequest, .healthAccess, .phoneSupport, .phoneHoldings:
+        case .startRequest, .healthAccess, .phoneSupport, .phoneHoldings, .returnQuestion, .returnAnswer:
             return try encode(message, version: version)
         }
     }
@@ -508,6 +516,12 @@ public enum LinkWire {
         case .phoneHoldings(let holdings):
             envelope = Envelope(
                 version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, phoneHoldings: holdings)
+        case .returnQuestion(let question):
+            envelope = Envelope(
+                version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, returnQuestion: question)
+        case .returnAnswer(let answer):
+            envelope = Envelope(
+                version: version, ping: nil, receipt: nil, operation: nil, operationReceipt: nil, returnAnswer: answer)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -530,7 +544,7 @@ public enum LinkWire {
                 && receipt.operation.kind != .sessionFigures && receipt.operation.kind != .changeWorkout
         case .startRequest, .healthAccess, .phoneSupport:
             return false
-        case .phoneHoldings:
+        case .phoneHoldings, .returnQuestion, .returnAnswer:
             return false
         }
     }
@@ -556,8 +570,8 @@ public enum LinkWire {
         let message: LinkMessage
         let hasOlderItem = envelope.ping != nil || envelope.receipt != nil || envelope.operation != nil
             || envelope.operationReceipt != nil
-        if hasOlderItem, envelope.startRequest != nil || envelope.healthAccess != nil || envelope.phoneSupport != nil
-            || envelope.phoneHoldings != nil {
+        let newerItems = envelope.newerItems
+        if hasOlderItem, !newerItems.isEmpty {
             throw StoreError.invalid("message must carry exactly one item")
         }
         switch (envelope.ping, envelope.receipt, envelope.operation, envelope.operationReceipt) {
@@ -570,10 +584,10 @@ public enum LinkWire {
         case (nil, nil, nil, let receipt?):
             message = .operationReceipt(receipt)
         case (nil, nil, nil, nil):
-            guard let item = envelope.phoneStartItem else {
+            guard newerItems.count == 1 else {
                 throw StoreError.invalid("message must carry exactly one item")
             }
-            message = item
+            message = newerItems[0]
         default:
             throw StoreError.invalid("message must carry exactly one item")
         }

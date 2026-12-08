@@ -31,6 +31,8 @@ public final class AppDatabase: Sendable {
     private let beforeCommit: BeforeCommit?
     /// F3-07c (R4): the full flush after each commit.
     let flushes: StoreFlushes
+    /// F3-08: shared by the watch's screen and what comes back from the phone.
+    public let commandGate = CommandGate()
     public let identity: InstallationIdentity
 
     /// Opens or creates the database at `path` for `role`.
@@ -39,10 +41,9 @@ public final class AppDatabase: Sendable {
         try self.init(path: path, role: role, nowMs: nowMs, beforeCommit: nil)
     }
 
-    /// `flusher` and `taken` (`StoreQueue`) are test seams too; the apps flush the write-ahead log.
+    /// `flusher` is a test seam too; the apps flush the write-ahead log.
     init(
-        path: String, role: DeviceRole, nowMs: Int64, flusher: (any StoreFlusher)? = nil,
-        taken: @escaping @Sendable () -> Void = {}, beforeCommit: BeforeCommit?
+        path: String, role: DeviceRole, nowMs: Int64, flusher: (any StoreFlusher)? = nil, beforeCommit: BeforeCommit?
     ) throws {
         self.beforeCommit = beforeCommit
         flushes = StoreFlushes(flusher ?? WALFlusher(databasePath: path))
@@ -74,7 +75,7 @@ public final class AppDatabase: Sendable {
         identity = try queue.write { db -> InstallationIdentity in
             try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
         }
-        dbQueue = StoreQueue(queue, taken: taken)
+        dbQueue = StoreQueue(queue)
         // Once for the migrations and the identity together, not after each of their commits.
         flushes.run()
     }

@@ -23,6 +23,9 @@ final class ProbeModel: ObservableObject {
         var lastRefused: [RefusedUpdate] = []
         var lastBlocked: [BlockedOperation] = []
         var link = WatchLink.Status()
+        /// F3-08, the watch: the last return from the phone since the launch: updates, not sets, and how long
+        /// writing them took.
+        var lastReturn: String?
         var lastCommitMs: Double?
         var problem: String?
     }
@@ -121,6 +124,10 @@ final class ProbeModel: ObservableObject {
     private func handle(_ event: LinkEvent) {
         retry?.note(event)
         if case .startRequested(let request) = event { onStartRequest?(request) }
+        if case .setsReturned(let count, let tookMs) = event {
+            let time = Self.dayAndTime(WallClock.nowMs())
+            snapshot.lastReturn = "\(count) \(count == 1 ? "update" : "updates") · \(tookMs) ms · at \(time)"
+        }
         refresh()
     }
 
