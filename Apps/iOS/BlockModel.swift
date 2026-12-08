@@ -84,7 +84,8 @@ final class BlockModel: ObservableObject {
         committed(editor.approve(to: ProbeModel.shared.store))
     }
 
-    private func committed(_ outcome: BlockApproveOutcome) -> BlockApproveOutcome {
+    /// Also after a change that the coach proposed (F5-04a).
+    func committed(_ outcome: BlockApproveOutcome) -> BlockApproveOutcome {
         // New workouts reach the watch as after any other edit of the library.
         if outcome == .approved { ProbeModel.shared.commandCommitted() }
         reload()

@@ -5,7 +5,8 @@ import XCTest
 @testable import TrainingSession
 @testable import TrainingStore
 
-/// C3, C4, C7 and C9: what an answer can say, and what a provider can do to the app.
+/// C3, C4 and C7: what an answer can say, and what a provider can do to the app. And F5-04a's T1, which took the place of
+/// C9: who links the coach, and that there is neither a provider nor a network.
 final class CoachEngineTests: XCTestCase {
     // MARK: C3
 
@@ -608,7 +609,7 @@ final class CoachEngineTests: XCTestCase {
         XCTAssertEqual(answer.text, "\(CoachAnswer.staleText) Well done.")
     }
 
-    // MARK: C9
+    // MARK: T1
 
     private var package: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../..").standardizedFileURL
@@ -655,19 +656,35 @@ final class CoachEngineTests: XCTestCase {
         XCTAssertTrue(try manifest().contains("https://github.com/groue/GRDB.swift.git"))
     }
 
-    func testNoAppCanLinkTheCoach() throws {
-        let manifest = try self.manifest()
-        let tail = try XCTUnwrap(manifest.components(separatedBy: "products: [").last)
-        let products = try XCTUnwrap(tail.components(separatedBy: "dependencies:").first)
-        XCTAssertTrue(products.contains("TrainingStore"))
-        XCTAssertFalse(products.contains("TrainingCoach"), "it is no product")
-        XCTAssertTrue(manifest.contains("name: \"TrainingCoach\""))
+    private var root: URL { package.appendingPathComponent("../..").standardizedFileURL }
 
-        let root = package.appendingPathComponent("../..").standardizedFileURL
+    /// The iPhone app's own sources, and those it shares with the watch app.
+    private func phoneFiles() throws -> [URL] {
+        let files = try ["iOS", "Shared"].flatMap { name -> [URL] in
+            try swiftFiles(root.appendingPathComponent("Apps/\(name)"))
+        }
+        XCTAssertGreaterThan(files.count, 20)
+        return files
+    }
+
+    func testOnlyTheiPhoneAppLinksTheCoach() throws {
+        let manifest = try self.manifest()
+        XCTAssertTrue(manifest.contains(".library(name: \"TrainingCoach\", targets: [\"TrainingCoach\"])"))
+        XCTAssertEqual(manifest.components(separatedBy: "targets: [\"TrainingCoach\"").count, 2, "in no other product")
+
         let project = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
-        XCTAssertTrue(project.contains("product: TrainingStore"))
-        XCTAssertFalse(project.contains("TrainingCoach"))
-        let apps = try swiftFiles(root.appendingPathComponent("Apps"))
+        let halves = project.components(separatedBy: "\n  HybridWatch:\n")
+        XCTAssertEqual(halves.count, 2)
+        let phone = try XCTUnwrap(halves[0].components(separatedBy: "\n  Hybrid:\n").last)
+        XCTAssertTrue(phone.contains("platform: iOS"))
+        XCTAssertTrue(phone.contains("product: TrainingCoach\n"))
+        XCTAssertTrue(halves[1].contains("platform: watchOS"))
+        XCTAssertTrue(halves[1].contains("product: TrainingSession"))
+        XCTAssertFalse(halves[1].contains("TrainingCoach"))
+
+        let apps = try ["Shared", "watchOS"].flatMap { name -> [URL] in
+            try swiftFiles(root.appendingPathComponent("Apps/\(name)"))
+        }
         let rest = try ["TrainingStore", "TrainingSync", "TrainingSession"].flatMap { name -> [URL] in
             try swiftFiles(package.appendingPathComponent("Sources/\(name)"))
         }
@@ -678,8 +695,90 @@ final class CoachEngineTests: XCTestCase {
         }
     }
 
+    /// F5-04b puts one there, once the owner has approved it.
+    func testTheAppHasNoProvider() throws {
+        let source = withoutComments(
+            try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachSource.swift"), encoding: .utf8))
+        let lines = source.split(separator: "\n").map { line -> String in line.trimmingCharacters(in: .whitespaces) }
+            .filter { line -> Bool in !line.isEmpty }
+        XCTAssertEqual(lines, [
+            "import TrainingCoach", "enum CoachSource {",
+            "static func provider() -> (any CoachPaidProvider)? { nil }", "}",
+        ])
+        // No other file of the app names one, and nothing in the package is one.
+        for file in try phoneFiles() where file.lastPathComponent != "CoachSource.swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for name in ["CoachPaidProvider", "CoachProvider ", "CoachProviderInfo("] {
+                XCTAssertFalse(text.contains(name), "\(name) in \(file.lastPathComponent)")
+            }
+        }
+        for file in try swiftFiles(package.appendingPathComponent("Sources/TrainingCoach")) {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains(": CoachPaidProvider {"), file.lastPathComponent)
+        }
+        // Without one there is no model, and so no tab.
+        let model = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachModel.swift"), encoding: .utf8)
+        XCTAssertTrue(model.contains("guard let provider = CoachSource.provider(),"))
+        let app = try String(contentsOf: root.appendingPathComponent("Apps/iOS/HybridApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains("if let coach = CoachModel.shared {\n                Tab(\"Coach\""))
+    }
+
+    func testTheiPhoneAppHasNoNetwork() throws {
+        let allowed: Set<String> = [
+            "Charts", "Foundation", "HealthKit", "Security", "SwiftUI", "TrainingCoach", "TrainingSession",
+            "TrainingStore", "TrainingSync", "UIKit", "UniformTypeIdentifiers", "WatchConnectivity", "WatchKit",
+            "WorkoutKit",
+        ]
+        let names = [
+            "URLSession", "URLRequest", "URLConnection", "URL(string", "NWConnection", "CFSocket", "CFStream", "CFHTTP",
+            "InputStream", "http:", "https:", "AsyncImage", "WebView", "SafariView", "openURL",
+        ]
+        for file in try phoneFiles() {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for line in text.split(separator: "\n") {
+                let words = line.split(separator: " ")
+                guard words.count > 1, words[0] == "import" || (words[0].hasPrefix("@") && words[1] == "import"),
+                      let module = words.last
+                else { continue }
+                XCTAssertTrue(allowed.contains(String(module)), "\(module) in \(file.lastPathComponent)")
+            }
+            for name in names { XCTAssertFalse(text.contains(name), "\(name) in \(file.lastPathComponent)") }
+        }
+    }
+
+    // MARK: T8 and T9, in the app
+
+    /// The key is readable on this phone alone, while it is unlocked. It is typed into a secure field, and only the
+    /// Keychain's code takes it apart.
+    func testTheAppKeepsTheKeyToItself() throws {
+        let vault = try String(
+            contentsOf: root.appendingPathComponent("Apps/iOS/KeychainCoachVault.swift"), encoding: .utf8)
+        XCTAssertTrue(vault.contains("item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly\n"))
+        XCTAssertTrue(vault.contains("kSecAttrSynchronizable: false,\n"))
+        let views = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachViews.swift"), encoding: .utf8)
+        XCTAssertTrue(views.contains("SecureField(CoachText.key, text: $typed)"))
+        XCTAssertEqual(views.components(separatedBy: "$typed").count, 2, "in no other field")
+        for file in try phoneFiles() {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let count = text.components(separatedBy: ".reveal()").count - 1
+            XCTAssertEqual(count, file.lastPathComponent == "KeychainCoachVault.swift" ? 1 : 0, file.lastPathComponent)
+        }
+        for file in try swiftFiles(package.appendingPathComponent("Sources/TrainingCoach")) {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(".reveal()"), file.lastPathComponent)
+        }
+    }
+
+    /// Only a fact is bold.
+    func testTheAppDrawsWordsAndFactsApart() throws {
+        let views = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachViews.swift"), encoding: .utf8)
+        XCTAssertTrue(views.contains("case .ai: return text.foregroundStyle(Theme.quiet)\n"))
+        XCTAssertTrue(views.contains("case .record: return text.bold().foregroundStyle(Theme.yours)\n"))
+        XCTAssertEqual(views.components(separatedBy: ".bold()").count, 2)
+        XCTAssertTrue(views.contains(".accessibilityLabel(reply.accessibilityText)\n"))
+    }
+
     /// Also not through another target.
-    func testNoProductReachesTheCoach() throws {
+    func testNoOtherTargetReachesTheCoach() throws {
         let manifest = try self.manifest()
         let tail = try XCTUnwrap(manifest.components(separatedBy: "    targets: [").last)
         var links: [String: Set<String>] = [:]
@@ -702,7 +801,7 @@ final class CoachEngineTests: XCTestCase {
 
     func testTheCoachHasNoNetwork() throws {
         let files = try swiftFiles(package.appendingPathComponent("Sources/TrainingCoach"))
-        XCTAssertGreaterThanOrEqual(files.count, 6)
+        XCTAssertGreaterThanOrEqual(files.count, 13)
         let allowed: Set<String> = ["import Foundation", "import TrainingSession", "import TrainingStore"]
         for file in files {
             XCTAssertTrue(Set(try imports(file)).isSubset(of: allowed), file.lastPathComponent)

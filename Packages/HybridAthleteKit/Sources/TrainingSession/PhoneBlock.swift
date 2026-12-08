@@ -80,7 +80,7 @@ public enum BlockText {
     }
 
     /// Why nothing was stored.
-    static func reason(_ error: any Error) -> String {
+    public static func reason(_ error: any Error) -> String {
         if let problem = error as? BlockProblem { return self.problem(problem) }
         if case .conflict? = error as? StoreError { return changed }
         return PlanWords.reason(error)

@@ -48,7 +48,9 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
         let workouts = BlockWorkouts(facts.library, new: suggestion.draft.newWorkouts)
         self.suggestion = suggestion
         question = Self.question(suggestion.change, workouts, today: facts.today)
-        let all = Self.lines(suggestion, workouts, today: facts.today)
+        var weeks: [BlockWeekMinutes] = []
+        if case .holdRunning(let held) = suggestion.change { weeks = held }
+        let all = Self.lines(suggestion.before, suggestion.draft.plan, holding: weeks, workouts, today: facts.today)
         lines = all.first
         laterLines = all.later
         newWorkouts = BlockEditor(new: suggestion.draft, library: facts.library).newWorkouts
@@ -79,20 +81,18 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
     }
 
     /// Everything that differs, by day, and with each week's total where running is held. That one changes many
-    /// days, so those of later weeks are apart, but a run that goes is always in the first list.
-    private static func lines(
-        _ suggestion: BlockSuggestion, _ workouts: BlockWorkouts, today: TrainingDay
+    /// days, so those of later weeks are apart, but a run that goes is always in the first list. F5-04a: also for a
+    /// change that is no suggestion (`PhoneBlockChange`).
+    static func lines(
+        _ before: BlockPlan, _ after: BlockPlan, holding weeks: [BlockWeekMinutes], _ workouts: BlockWorkouts,
+        today: TrainingDay
     ) -> (first: [PhoneSuggestionLine], later: [PhoneSuggestionLine]) {
-        let before = suggestion.before
-        let after = suggestion.draft.plan
         func text(_ sessions: [BlockSession]) -> String {
             if sessions.isEmpty { return "Free" }
             return sessions.map { session -> String in
                 "\(workouts.title(session.activity)) · \(workouts.detail(session.activity))"
             }.joined(separator: ", ")
         }
-        var weeks: [BlockWeekMinutes] = []
-        if case .holdRunning(let held) = suggestion.change { weeks = held }
         var lines = weeks.map { item -> PhoneSuggestionLine in
             PhoneSuggestionLine(title: "Week \(item.week), runs", before: "\(item.before) min", after: "\(item.after) min")
         }

@@ -105,6 +105,21 @@ public struct BlockNewWorkoutLines: Equatable, Identifiable, Sendable {
     public let exercises: [PhoneLine]
 }
 
+extension BlockNewWorkoutLines {
+    /// An exercise that the library does not have is one of the templates'.
+    init(_ item: BlockNewWorkout, library: PlanLibrary) {
+        let dropped = PhoneWords.plural(item.droppedSets, "set", "sets")
+        let time = "About \(GymEstimate.minutes(item.details.lines)) min"
+        let exercises = item.details.lines.map { line -> PhoneLine in
+            let exercise = library.exercise(line.exerciseID)?.details ?? BlockTemplate.exercise(line.exerciseID)
+            return PhoneLine(title: exercise?.name ?? line.exerciseID, detail: PlanWords.line(line))
+        }
+        self.init(
+            id: item.details.id, name: item.details.name,
+            detail: item.droppedSets == 0 ? time : "\(time) · \(dropped) fewer, to fit", exercises: exercises)
+    }
+}
+
 /// A draft on screen. An edit that would break a hard limit changes nothing and says why; one that leaves a
 /// problem that was already there is allowed, so a block can be repaired step by step.
 public struct BlockEditor: Equatable, Identifiable, Sendable {
@@ -189,17 +204,8 @@ public struct BlockEditor: Equatable, Identifiable, Sendable {
     /// The workouts an approval adds to the library.
     public var newWorkouts: [BlockNewWorkoutLines] {
         let used = Set(plan.days.joined().compactMap { session -> UUID? in session.workoutID })
-        return draft.newWorkouts.filter { item -> Bool in used.contains(item.details.id) }.map { item -> BlockNewWorkoutLines in
-            let dropped = PhoneWords.plural(item.droppedSets, "set", "sets")
-            let time = "About \(GymEstimate.minutes(item.details.lines)) min"
-            let exercises = item.details.lines.map { line -> PhoneLine in
-                let exercise = library.exercise(line.exerciseID)?.details ?? BlockTemplate.exercise(line.exerciseID)
-                return PhoneLine(title: exercise?.name ?? line.exerciseID, detail: PlanWords.line(line))
-            }
-            return BlockNewWorkoutLines(
-                id: item.details.id, name: item.details.name,
-                detail: item.droppedSets == 0 ? time : "\(time) · \(dropped) fewer, to fit", exercises: exercises)
-        }
+        return draft.newWorkouts.filter { item -> Bool in used.contains(item.details.id) }
+            .map { item -> BlockNewWorkoutLines in BlockNewWorkoutLines(item, library: library) }
     }
 
     /// "Full body is too long for Mon, Thu.": the owner's workouts that the draft has a template for instead.

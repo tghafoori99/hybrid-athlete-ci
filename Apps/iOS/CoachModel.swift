@@ -1,0 +1,97 @@
+import Foundation
+import SwiftUI
+import TrainingCoach
+import TrainingSession
+import TrainingStore
+
+/// F5-04a: the Coach tab's state. What can be asked, sent and shown is decided in the package: this forwards taps and
+/// runs one question at a time, off the main actor.
+@MainActor
+final class CoachModel: ObservableObject {
+    /// Nil without a provider: then there is no tab, and nothing of the coach is read or stored.
+    static let shared: CoachModel? = make()
+
+    @Published var screen: CoachScreen
+    /// Why the last tap changed nothing.
+    @Published var problem: String?
+    private let desk: CoachDesk
+    private var asking: Task<Void, Never>?
+
+    private static func make() -> CoachModel? {
+        guard let provider = CoachSource.provider(),
+              let support = try? FileManager.default.url(
+                  for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        else { return nil }
+        let access = CoachAccess(support: support, vault: KeychainCoachVault())
+        return CoachModel(CoachDesk(provider: provider, access: access))
+    }
+
+    private init(_ desk: CoachDesk) {
+        self.desk = desk
+        screen = CoachScreen(provider: desk.info, access: desk.state)
+    }
+
+    /// Another month, or the phone was unlocked.
+    func refresh() { screen.update(desk.state) }
+
+    private func change(_ failure: String = CoachText.notKept, _ body: () throws -> Void) {
+        do {
+            try body()
+        } catch {
+            // Never the error's own text.
+            problem = failure
+        }
+        refresh()
+    }
+
+    // MARK: Set-up
+
+    func allow() { change { try desk.access.allow(desk.info) } }
+
+    func setLimit(_ limit: CoachMoney) { change { try desk.access.setLimit(limit) } }
+
+    /// Returns whether it was saved.
+    func saveKey(_ typed: String) -> Bool {
+        guard let key = CoachKey(typed) else {
+            problem = CoachText.noKey
+            return false
+        }
+        var isSaved = false
+        change {
+            try desk.access.save(key, for: desk.info)
+            isSaved = true
+        }
+        return isSaved
+    }
+
+    func turnOff() {
+        change(CoachText.notTurnedOff) { try desk.access.turnOff() }
+        asking?.cancel()
+        screen.turnOff()
+    }
+
+    // MARK: Asking
+
+    func ask() {
+        guard let asked = screen.ask() else { return }
+        let conversation = desk.open(asked.question, on: ProbeModel.shared.store)
+        asking = Task { @MainActor in
+            let outcome = await conversation.run()
+            screen.arrived(outcome, for: asked.id)
+            refresh()
+        }
+    }
+
+    func stop() {
+        asking?.cancel()
+        screen.stop()
+    }
+
+    // MARK: A proposed change
+
+    func approve() -> BlockApproveOutcome {
+        BlockModel.shared.committed(screen.approve(on: ProbeModel.shared.store))
+    }
+
+    func decline() { screen.decline() }
+}

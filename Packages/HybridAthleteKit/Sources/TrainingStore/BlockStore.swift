@@ -70,9 +70,25 @@ extension AppDatabase {
         try approveDraft(draft, now: { (ms: nowMs, timeZone: timeZone) })
     }
 
-    /// `now` is read inside the transaction. F5-02: `shown` is the suggestion that `draft` belongs to.
+    /// F5-04a: the same for a draft that was made from `BlockFacts`, such as a change the coach proposed. The facts are
+    /// read again in the approval's transaction, and `isSame` says whether the draft is still what comes of them.
+    /// Otherwise it throws `BlockProblem.factsChanged`, with nothing stored. A second tap is not checked again: it stores
+    /// nothing.
+    @discardableResult
+    public func approveBlock(
+        _ draft: BlockDraft, now: () -> (ms: Int64, timeZone: TimeZone), ifSame isSame: (BlockFacts) -> Bool
+    ) throws -> Bool {
+        try approveDraft(draft, now: now, check: { db, time -> Void in
+            guard let facts = try SuggestionRecords.facts(db, nowMs: time.ms, timeZone: time.timeZone), isSame(facts)
+            else { throw BlockProblem.factsChanged }
+        })
+    }
+
+    /// `now` is read inside the transaction. F5-02: `shown` is the suggestion that `draft` belongs to. F5-04a: `check`
+    /// is the caller's own, before anything is written.
     func approveDraft(
-        _ draft: BlockDraft, as shown: BlockSuggestion? = nil, now: () -> (ms: Int64, timeZone: TimeZone)
+        _ draft: BlockDraft, as shown: BlockSuggestion? = nil, now: () -> (ms: Int64, timeZone: TimeZone),
+        check: (Database, (ms: Int64, timeZone: TimeZone)) throws -> Void = { _, _ -> Void in }
     ) throws -> Bool {
         let words = try draft.plan.checkedWords()
         var nowMs: Int64 = 0
@@ -90,6 +106,7 @@ extension AppDatabase {
                 return
             }
             if let shown { try SuggestionRecords.requireSame(db, shown, nowMs: time.ms, timeZone: time.timeZone) }
+            try check(db, time)
             try BlockRecords.checkPlace(draft, among: blocks, today: today)
             try BlockRecords.checkFirstDay(draft, among: blocks)
             try BlockRecords.addWorkouts(db, draft)

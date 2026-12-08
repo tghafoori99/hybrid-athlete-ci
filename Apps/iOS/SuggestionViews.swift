@@ -74,6 +74,42 @@ struct MarkableDayRow: View {
     }
 }
 
+/// What was and will be, and the workouts that come with it: in the review of a suggestion, and in that of a change the
+/// coach proposed (F5-04a).
+struct ChangeRows: View {
+    let lines: [PhoneSuggestionLine]
+    let laterLines: [PhoneSuggestionLine]
+    let workouts: [BlockNewWorkoutLines]
+
+    var body: some View {
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in row(line) }
+        if !laterLines.isEmpty {
+            DisclosureGroup(SuggestionText.laterWeeks) {
+                ForEach(Array(laterLines.enumerated()), id: \.offset) { _, line in row(line) }
+            }
+        }
+        ForEach(workouts) { workout in
+            DisclosureGroup {
+                ForEach(Array(workout.exercises.enumerated()), id: \.offset) { _, line in
+                    TwoLineRow(title: line.title, detail: line.detail)
+                }
+            } label: {
+                TwoLineRow(title: workout.name, detail: workout.detail)
+            }
+        }
+    }
+
+    private func row(_ line: PhoneSuggestionLine) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(line.title).font(Theme.footnote).foregroundStyle(Theme.quiet)
+            Text(line.before).font(Theme.supporting).foregroundStyle(Theme.quiet)
+            Label(line.after, systemImage: "arrow.right").font(Theme.supporting).foregroundStyle(Theme.yours)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.accessibilityText)
+    }
+}
+
 /// The question, its reason, and what was and will be. Nothing here can be edited: the owner approves it as it
 /// is, or not. `Cancel` gives no answer.
 struct SuggestionReviewView: View {
@@ -94,21 +130,7 @@ struct SuggestionReviewView: View {
                 }
                 .listRowBackground(Theme.surface)
                 Section {
-                    ForEach(Array(shown.lines.enumerated()), id: \.offset) { _, line in row(line) }
-                    if !shown.laterLines.isEmpty {
-                        DisclosureGroup(SuggestionText.laterWeeks) {
-                            ForEach(Array(shown.laterLines.enumerated()), id: \.offset) { _, line in row(line) }
-                        }
-                    }
-                    ForEach(shown.newWorkouts) { workout in
-                        DisclosureGroup {
-                            ForEach(Array(workout.exercises.enumerated()), id: \.offset) { _, line in
-                                TwoLineRow(title: line.title, detail: line.detail)
-                            }
-                        } label: {
-                            TwoLineRow(title: workout.name, detail: workout.detail)
-                        }
-                    }
+                    ChangeRows(lines: shown.lines, laterLines: shown.laterLines, workouts: shown.newWorkouts)
                 }
                 .listRowBackground(Theme.surface)
             }
@@ -127,16 +149,6 @@ struct SuggestionReviewView: View {
                 }
             }
         }
-    }
-
-    private func row(_ line: PhoneSuggestionLine) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(line.title).font(Theme.footnote).foregroundStyle(Theme.quiet)
-            Text(line.before).font(Theme.supporting).foregroundStyle(Theme.quiet)
-            Label(line.after, systemImage: "arrow.right").font(Theme.supporting).foregroundStyle(Theme.yours)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(line.accessibilityText)
     }
 
     private func approve() {

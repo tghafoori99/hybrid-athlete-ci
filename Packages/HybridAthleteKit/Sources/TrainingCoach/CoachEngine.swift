@@ -57,6 +57,16 @@ public enum CoachFailure: String, Error, CaseIterable, Sendable {
     case refusedKey, rateLimited, unavailable, brokenMessage
     case cancelled
     case storeNotRead
+    /// F5-04a: the next message could cost more than is left of the month's limit. It was not sent.
+    case limitReached
+    /// F5-04a: consent, key and spending could not be read, or what the next message can cost could not be kept. It was
+    /// not sent.
+    case costNotKept
+}
+
+/// F5-04a: `CoachMeter` did not let a message through. Nothing outside this package can throw it.
+struct CoachStop: Error {
+    let failure: CoachFailure
 }
 
 public enum CoachNoAnswer: Equatable, Sendable {
@@ -96,6 +106,9 @@ public struct CoachProposal: Equatable, Sendable {
     public let draft: BlockDraft
     /// The library's workouts on the days that change, before or after, as in a suggestion of F5-02.
     public let workouts: [WorkoutDetails]
+    /// F5-04a: what the card and the review show. A part of the proposal, so that an approval also needs the same words
+    /// on the screen.
+    public let change: PhoneBlockChange
 
     /// Throws a `BlockStepProblem`.
     init(
@@ -108,6 +121,7 @@ public struct CoachProposal: Equatable, Sendable {
         before = facts.block.plan
         draft = made
         workouts = facts.library.details(changing: facts.block.plan, to: made.plan)
+        change = PhoneBlockChange(from: facts.block.plan, to: made.plan, library: facts.library)
     }
 
     /// The same steps with other facts. Throws a `BlockStepProblem` if they are no longer possible.
@@ -410,6 +424,7 @@ public struct CoachEngine: Sendable {
 
     /// Without the error's own text, which can quote what was sent.
     private static func failure(_ error: any Error) -> CoachFailure {
+        if let stop = error as? CoachStop { return stop.failure }
         switch error {
         case CoachProviderError.refusedKey: return .refusedKey
         case CoachProviderError.rateLimited: return .rateLimited

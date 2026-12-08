@@ -41,12 +41,14 @@ struct HybridApp: App {
             if phase == .active { BlockModel.shared.reload() }
             // F4-05: the block's runs on the watch; nothing until the switch was turned on.
             if phase == .active { BlockModel.shared.syncRuns() }
+            // F5-04a: the phone is unlocked, or it is another month.
+            if phase == .active { CoachModel.shared?.refresh() }
         }
     }
 }
 
 /// The tab bar of `docs/design/screens-v1.md` 5.2: Today, Plan, History, Progress (F4-04).
-/// Coach (F5) joins to the right, so no tab moves. Settings is the gear on Today.
+/// Coach (F5-04a) joins to the right once there is a provider, so no tab moves. Settings is the gear on Today.
 struct PhoneRootView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -67,6 +69,11 @@ struct PhoneRootView: View {
                     ProgressTabView(
                         model: model, probe: probe, runs: RunsModel.shared, bjj: BJJModel.shared,
                         efforts: EffortModel.shared)
+                }
+            }
+            if let coach = CoachModel.shared {
+                Tab("Coach", systemImage: "bubble.left.and.bubble.right") {
+                    NavigationStack { CoachTabView(coach: coach) }
                 }
             }
         }

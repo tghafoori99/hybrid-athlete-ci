@@ -340,7 +340,7 @@ public struct StoreFiles: Sendable {
     }
 
     /// With the protection of the store itself: what is made in it gets the same.
-    private func makeProtectedFolder(_ url: URL) throws {
+    func makeProtectedFolder(_ url: URL) throws {
         #if os(iOS) || os(watchOS)
         try FileManager.default.createDirectory(
             at: url, withIntermediateDirectories: true,
@@ -435,12 +435,12 @@ public struct StoreFiles: Sendable {
     }
 
     /// Puts a file on permanent storage, or throws. Nothing weaker counts.
-    private func flush(_ url: URL) throws { try Self.check(Self.ask(calls.fullFlush, url)) }
+    func flush(_ url: URL) throws { try Self.check(Self.ask(calls.fullFlush, url)) }
 
     /// The same for the names in a folder. Where the system has no full flush for a folder, the folder goes
     /// to the drive, and a full flush of `file`, on the same drive, puts both on permanent storage. Any other
     /// failure is one.
-    private func flushFolder(_ url: URL, with file: URL) throws {
+    func flushFolder(_ url: URL, with file: URL) throws {
         let failure = Self.ask(calls.fullFlush, url)
         guard Self.isUnsupported(failure) else { return try Self.check(failure) }
         try Self.check(Self.ask(calls.flush, url))
