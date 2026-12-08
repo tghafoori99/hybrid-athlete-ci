@@ -31,6 +31,8 @@ public final class AppDatabase: Sendable {
     private let beforeCommit: BeforeCommit?
     /// F3-07c (R4): the full flush after each commit.
     let flushes: StoreFlushes
+    /// F3-08: shared by the watch's screen and what comes back from the phone.
+    public let commandGate = CommandGate()
     public let identity: InstallationIdentity
 
     /// Opens or creates the database at `path` for `role`.

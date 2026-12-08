@@ -207,11 +207,11 @@ final class RestoreMergeTests: XCTestCase {
         pair.activate()
         pair.settle()
         let taken = "SELECT COUNT(*) FROM phone_support"
-        XCTAssertEqual(try watch.rawCount(taken), 2)
+        XCTAssertEqual(try watch.rawCount(taken), 3)
         try watch.rawWrite("DELETE FROM phone_support")
         pair.phone.reconnected()
         pair.settle()
-        XCTAssertEqual(try watch.rawCount(taken), 2)
+        XCTAssertEqual(try watch.rawCount(taken), 3)
     }
 
     // MARK: 4. The switch for planned runs
@@ -228,6 +228,21 @@ final class RestoreMergeTests: XCTestCase {
             try phone.relaunch()
             XCTAssertEqual(try phone.store.plannedRunsAreOn(), isOn)
             XCTAssertNoThrow(try phone.backup())
+        }
+    }
+
+    /// The old store is not open, so only its file can say how the switch was. The backup is from before it was ever on.
+    func testTheSwitchOfAStoreThatDidNotOpenIsReadFromItsFile() throws {
+        for isOn in [true, false] {
+            let phone = try makePhone("closed \(isOn)")
+            let file = try phone.backup()
+            try phone.store.turnPlannedRuns(on: true)
+            if !isOn { try phone.store.turnPlannedRuns(on: false) }
+            phone.store = try dir.open("elsewhere \(isOn)", .phone)
+            let prepared = try phone.files.prepareRestore(file, code: phone.code, cipher: phone.cipher, replacing: nil)
+            try phone.files.install(prepared, closing: nil, nowMs: 6_000)
+            try phone.relaunch()
+            XCTAssertEqual(try phone.store.plannedRunsAreOn(), isOn)
         }
     }
 

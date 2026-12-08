@@ -50,7 +50,7 @@ final class LinkHealthTests: XCTestCase {
         // A refused operation is settled, but it is no sign that the link works.
         let neither: [LinkEvent] = [
             .committedPing, .refused("z"), .ingestedOperation(.applied), .operationSettled(.refused),
-            .operationSettled(.deferred),
+            .operationSettled(.deferred), .setsReturned(3, tookMs: 40),
         ]
         XCTAssertTrue(failures.allSatisfy { $0.isFailure && !$0.isAcknowledgement })
         XCTAssertTrue(acknowledgements.allSatisfy { $0.isAcknowledgement && !$0.isFailure })
@@ -65,6 +65,7 @@ final class LinkHealthTests: XCTestCase {
         XCTAssertEqual(log.atMs, 1_000)
         log.record(.committedPing, nowMs: 2_000)
         log.record(.ingestedOperation(.applied), nowMs: 2_500)
+        log.record(.setsReturned(3, tookMs: 40), nowMs: 2_600)
         XCTAssertEqual(log.atMs, 1_000, "a received item does not clear it")
         log.record(.queuedTransferFailed("couldn't communicate with a helper application"), nowMs: 3_000)
         XCTAssertEqual(log.message, "queued transfer failed, offered again: couldn't communicate with a helper application")
