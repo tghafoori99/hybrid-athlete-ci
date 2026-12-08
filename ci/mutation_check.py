@@ -4725,6 +4725,10 @@ def main(argv=None):
                 if test.returncode == 0 or not failed:
                     survived.append(mid)
                     print(f"{mid}  SURVIVED         {rule}")
+                    # It still counts as survived: a run that broke off names no test that noticed the fault.
+                    if test.returncode != 0:
+                        print(f"the test run broke off with exit code {test.returncode} and no failed test:")
+                        print(test.stdout[-3000:])
                 else:
                     print(f"{mid}  caught by {len(failed):2d}     {rule}: {', '.join(failed)}")
             finally:
