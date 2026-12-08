@@ -41,9 +41,10 @@ public final class AppDatabase: Sendable {
         try self.init(path: path, role: role, nowMs: nowMs, beforeCommit: nil)
     }
 
-    /// `flusher` is a test seam too; the apps flush the write-ahead log.
+    /// `flusher` and `taken` (`StoreQueue`) are test seams too; the apps flush the write-ahead log.
     init(
-        path: String, role: DeviceRole, nowMs: Int64, flusher: (any StoreFlusher)? = nil, beforeCommit: BeforeCommit?
+        path: String, role: DeviceRole, nowMs: Int64, flusher: (any StoreFlusher)? = nil,
+        taken: @escaping @Sendable () -> Void = {}, beforeCommit: BeforeCommit?
     ) throws {
         self.beforeCommit = beforeCommit
         flushes = StoreFlushes(flusher ?? WALFlusher(databasePath: path))
@@ -75,7 +76,7 @@ public final class AppDatabase: Sendable {
         identity = try queue.write { db -> InstallationIdentity in
             try Self.loadOrCreateIdentity(db, role: role, nowMs: nowMs)
         }
-        dbQueue = StoreQueue(queue)
+        dbQueue = StoreQueue(queue, taken: taken)
         // Once for the migrations and the identity together, not after each of their commits.
         flushes.run()
     }

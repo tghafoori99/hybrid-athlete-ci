@@ -275,8 +275,26 @@ enum BlockRecords {
         }
     }
 
-    /// What was trained, oldest first. A gym workout needs a set that was not removed, as in Progress.
+    /// What was trained, oldest first.
     static func trained(_ db: Database) throws -> [BlockRecord] {
+        var records = try trainedWithoutRuns(db)
+        let runs = try AppDatabase.healthRunsRead(db)
+        let plans = try AppDatabase.runPlans(db)
+        let withheld = try AppDatabase.withheldRunPlans(db)
+        for run in RunLedger(runs: runs.runs, decisions: runs.decisions).countedRuns {
+            records.append(BlockRecord(
+                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID],
+                isPlanWithheld: withheld.contains(run.healthUUID)))
+        }
+        return records.sorted { one, other -> Bool in
+            if one.startedAtMs != other.startedAtMs { return one.startedAtMs < other.startedAtMs }
+            return one.id.uuidString < other.id.uuidString
+        }
+    }
+
+    /// Gym and BJJ, in no order. Reads nothing that came from Health (F5-03). A gym workout needs a set that was not
+    /// removed, as in Progress.
+    static func trainedWithoutRuns(_ db: Database) throws -> [BlockRecord] {
         var records = try Row.fetchAll(
             db, sql: """
                 SELECT w.id, w.started_at_ms, v.workout_id AS library_workout_id
@@ -293,14 +311,6 @@ enum BlockRecords {
                 id: try uuid(row, "id"), sport: .gym, startedAtMs: startedAtMs,
                 libraryWorkoutID: library.flatMap { text -> UUID? in UUID(uuidString: text) })
         }
-        let runs = try AppDatabase.healthRunsRead(db)
-        let plans = try AppDatabase.runPlans(db)
-        let withheld = try AppDatabase.withheldRunPlans(db)
-        for run in RunLedger(runs: runs.runs, decisions: runs.decisions).countedRuns {
-            records.append(BlockRecord(
-                id: run.healthUUID, sport: .running, startedAtMs: run.startedAtMs, plan: plans[run.healthUUID],
-                isPlanWithheld: withheld.contains(run.healthUUID)))
-        }
         for row in try Row.fetchAll(
             db, sql: """
                 SELECT r.session_id, r.started_at_ms
@@ -312,10 +322,7 @@ enum BlockRecords {
             let startedAtMs: Int64 = row["started_at_ms"]
             records.append(BlockRecord(id: try uuid(row, "session_id"), sport: .bjj, startedAtMs: startedAtMs))
         }
-        return records.sorted { one, other -> Bool in
-            if one.startedAtMs != other.startedAtMs { return one.startedAtMs < other.startedAtMs }
-            return one.id.uuidString < other.id.uuidString
-        }
+        return records
     }
 
     // MARK: Checks of an approval
