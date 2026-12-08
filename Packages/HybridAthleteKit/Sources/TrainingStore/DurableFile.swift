@@ -27,10 +27,14 @@ public struct DurableFile: Sendable {
         files = StoreFiles(folder: url.deletingLastPathComponent(), calls: calls, atStep: { _ -> Void in })
     }
 
-    /// Nil only when there is none. It throws when the file cannot be read now.
+    /// Nil only when the system says that there is none. Whatever else is in the way, it throws.
     public func read() throws -> Data? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url)
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            guard StoreFiles.ask({ _ -> Int32 in 0 }, url) == ENOENT else { throw error }
+            return nil
+        }
     }
 
     /// The new content is on permanent storage once this returns. If it throws, either one can be there.

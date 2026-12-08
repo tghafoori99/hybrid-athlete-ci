@@ -3,13 +3,6 @@ import XCTest
 @testable import TrainingCoach
 @testable import TrainingSession
 @testable import TrainingStore
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#elseif canImport(Musl)
-import Musl
-#endif
 
 /// T2 to T5 and T8: what has to be there before a message goes out, what it costs, and that the key is in no text.
 final class CoachAccessTests: XCTestCase {
@@ -30,13 +23,12 @@ final class CoachAccessTests: XCTestCase {
 
     /// The drive fails at every flush.
     private var brokenDrive: FileCalls {
-        var calls = FileCalls()
-        calls.fullFlush = { _ -> Int32 in
-            errno = EIO
-            return -1
-        }
-        return calls
+        let drive = Drive()
+        drive.fail(true)
+        return drive.calls
     }
+
+    private static func cancelThisTask() { withUnsafeCurrentTask { task -> Void in task?.cancel() } }
 
     // MARK: T2
 
@@ -135,7 +127,153 @@ final class CoachAccessTests: XCTestCase {
         XCTAssertNil(phone.vault.stored)
     }
 
+    /// A provider that gives another name each time it is asked. The owner saw the first one.
+    func testTheNameIsReadOnce() async throws {
+        let phone = try CoachPhone()
+        let desk = phone.desk(RenamingProvider(PaidProvider(inner: well())))
+        let screen = phone.screen(desk)
+        XCTAssertEqual(screen.provider.name, "AI 1")
+        try CoachPhone.turnOn(desk.access, desk.info)
+        XCTAssertEqual(desk.access.state(for: screen.provider).step, .ready)
+        let result = await ask(desk, phone)
+        guard case .answer = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(desk.info, screen.provider)
+    }
+
     // MARK: T3
+
+    /// Turned off from another thread, between the reservation and the start. It waits until the call has begun.
+    func testNoMessageBeginsAfterTurningOffHasReturned() async throws {
+        let phone = try CoachPhone()
+        let access = phone.access()
+        let events = Events()
+        let isOff = DispatchSemaphore(value: 0)
+        let ended = Signal()
+        let inner = ScriptedProvider([.hang])
+        var provider = PaidProvider(inner: inner)
+        provider.onStart = { () -> Void in
+            Thread.detachNewThread {
+                do { try access.turnOff() } catch { XCTFail("\(error)") }
+                events.add("off")
+                isOff.signal()
+                ended.give()
+            }
+            // Long enough for turning off, if nothing held it.
+            _ = isOff.wait(timeout: .now() + .milliseconds(300))
+            events.add("start")
+        }
+        let desk = phone.desk(provider, access)
+        try CoachPhone.turnOn(access, desk.info)
+        let conversation = desk.open(Self.question, on: phone.athlete.phone)
+        let asking = Task { () -> CoachOutcome in
+            let outcome = await conversation.run()
+            // Also if nothing was started.
+            ended.give()
+            return outcome
+        }
+        await ended.wait()
+        XCTAssertEqual(events.all, ["start", "off"])
+        XCTAssertNil(phone.vault.stored)
+        inner.release.give()
+        _ = await asking.value
+        // And from then on there is none.
+        let next = await ask(desk, phone)
+        XCTAssertEqual(next, .failed(.notAllowed))
+        XCTAssertEqual(events.all, ["start", "off"])
+    }
+
+    /// The task is cancelled before its message, or while the reservation goes to the drive.
+    func testAStoppedQuestionStartsNothingAndCostsNothing() async throws {
+        for isDuringTheFlush in [false, true] {
+            let phone = try CoachPhone()
+            let events = Events()
+            var provider = PaidProvider(inner: well())
+            provider.onStart = { events.add("start") }
+            let info = provider.info
+            try CoachPhone.turnOn(phone.access(), info)
+            let drive = Drive(onFlush: { () -> Void in
+                events.add("flush")
+                if isDuringTheFlush { Self.cancelThisTask() }
+            })
+            let access = phone.access(drive.calls)
+            let meter = CoachMeter(provider: provider, info: info, access: access, turn: access.turn)
+            let message = try CoachGate.message(question: Self.question, turns: [], policy: CoachDesk.policy)
+            let sending = Task { () -> CoachFailure? in
+                if !isDuringTheFlush { Self.cancelThisTask() }
+                do {
+                    _ = try await meter.reply(to: message)
+                    return nil
+                } catch {
+                    return (error as? CoachStop)?.failure
+                }
+            }
+            let failure = await sending.value
+            XCTAssertEqual(failure, .cancelled)
+            XCTAssertTrue(events.all.contains("flush"), "it was reserved")
+            XCTAssertFalse(events.all.contains("start"))
+            XCTAssertEqual(phone.access().state(for: info).spent, .zero)
+        }
+    }
+
+    func testCancellingReachesTheCallThatHasBegun() async throws {
+        let phone = try CoachPhone()
+        let events = Events()
+        let hangs = Signal()
+        let inner = ScriptedProvider([.hang], onHang: { hangs.give() })
+        var provider = PaidProvider(inner: inner)
+        provider.onCancel = { events.add("cancel") }
+        let access = phone.access()
+        try CoachPhone.turnOn(access, provider.info)
+        let meter = CoachMeter(provider: provider, info: provider.info, access: access, turn: access.turn)
+        let message = try CoachGate.message(question: Self.question, turns: [], policy: CoachDesk.policy)
+        let sending = Task { () -> Void in
+            _ = try? await meter.reply(to: message)
+            hangs.give()
+        }
+        await hangs.wait()
+        XCTAssertEqual(events.all, [])
+        sending.cancel()
+        XCTAssertEqual(events.all, ["cancel"])
+        inner.release.give()
+        await sending.value
+    }
+
+    /// Neither the key nor the consent can be removed. Both work again later, and still nothing goes out before `Allow`.
+    func testTurningOffThatFailsWhollyStaysOff() async throws {
+        let phone = try CoachPhone()
+        let drive = Drive()
+        let inner = well()
+        let desk = phone.desk(PaidProvider(inner: inner), phone.access(drive.calls))
+        try CoachPhone.turnOn(desk.access, desk.info)
+        phone.vault.fail(true)
+        drive.fail(true)
+        XCTAssertThrowsError(try desk.access.turnOff())
+        XCTAssertEqual(desk.state.step, .consent)
+        XCTAssertTrue(desk.state.canTurnOff)
+        phone.vault.fail(false)
+        drive.fail(false)
+        XCTAssertEqual(phone.vault.stored, CoachPhone.keyText)
+        XCTAssertEqual(desk.state.step, .consent)
+        XCTAssertTrue(desk.state.canTurnOff, "something is left")
+        let refused = await ask(desk, phone)
+        XCTAssertEqual(refused, .failed(.notAllowed))
+        let key = try XCTUnwrap(CoachKey("another-key"))
+        XCTAssertThrowsError(try desk.access.save(key, for: desk.info))
+
+        // An `Allow` that is not kept opens nothing.
+        drive.fail(true)
+        XCTAssertThrowsError(try desk.access.allow(desk.info))
+        drive.fail(false)
+        XCTAssertEqual(desk.state.step, .consent)
+        let count = await inner.messages.count
+        XCTAssertEqual(count, 0)
+        try desk.access.allow(desk.info)
+        XCTAssertEqual(desk.state.step, .key, "the old key is not used again")
+        XCTAssertNil(phone.vault.stored)
+        try desk.access.save(key, for: desk.info)
+        let result = await ask(desk, phone)
+        guard case .answer = result else { return XCTFail("\(result)") }
+    }
 
     /// The coach is turned off while the first of more messages is out. It is also turned on again at once, or not.
     func testTurningOffEndsAnOpenConversation() async throws {
@@ -386,6 +524,30 @@ final class CoachAccessTests: XCTestCase {
         }
     }
 
+    /// The damage is seen in December. The owner allows it again in January, which is a month like any other.
+    func testDamageCountsForTheMonthItWasSeenIn() throws {
+        let phone = try CoachPhone()
+        let info = CoachProviderInfo(id: "made-up", name: "Made-up AI")
+        try CoachPhone.turnOn(phone.access(), info)
+        try Data("{".utf8).write(to: phone.fileURL)
+        XCTAssertEqual(phone.access().state(for: info).spent, money(CoachMoney.most))
+        phone.time.set(Self.newYear)
+        let access = phone.access()
+        try CoachPhone.turnOn(access, info)
+        XCTAssertEqual(access.state(for: info).spent, .zero)
+        _ = try access.pass(access.turn, for: info, most: { () -> CoachMoney in CoachPhone.limit })
+    }
+
+    func testTheLimitIsAtMostTheLargestChoice() throws {
+        let phone = try CoachPhone()
+        let access = phone.access()
+        let largest = try XCTUnwrap(CoachMoney.limits.last)
+        try access.setLimit(largest)
+        XCTAssertThrowsError(try access.setLimit(money(largest.millionths + 1)))
+        XCTAssertThrowsError(try access.setLimit(money(CoachMoney.most)))
+        XCTAssertEqual(access.state(for: CoachProviderInfo(id: "made-up", name: "Made-up AI")).limit, largest)
+    }
+
     func testMoney() {
         XCTAssertEqual(money(-1), .zero)
         XCTAssertEqual(money(Int64.max) + money(Int64.max), money(Int64.max))
@@ -452,7 +614,7 @@ final class CoachAccessTests: XCTestCase {
 
     func testTheKeyIsInNoText() async throws {
         let key = try XCTUnwrap(CoachKey(CoachPhone.keyText))
-        let values: [Any] = [key, [key], ["a": key], CoachPass(key: key, month: 1, most: .zero)]
+        let values: [Any] = [key, [key], ["a": key], Result<CoachKey, CoachFailure>.success(key)]
         for value in values {
             var dumped = ""
             dump(value, to: &dumped)
@@ -477,6 +639,22 @@ final class CoachAccessTests: XCTestCase {
         XCTAssertEqual(messages.count, 1)
         for message in messages { XCTAssertNil(message.range(of: Data(CoachPhone.keyText.utf8))) }
     }
+}
+
+private struct RenamingProvider: CoachPaidProvider {
+    private let paid: PaidProvider
+    private let asked = Events()
+
+    init(_ paid: PaidProvider) { self.paid = paid }
+
+    var info: CoachProviderInfo {
+        asked.add("name")
+        return CoachProviderInfo(id: "made-up", name: "AI \(asked.all.count)")
+    }
+
+    func mostCost(of message: CoachOutgoing) -> CoachMoney { paid.mostCost(of: message) }
+
+    func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall { paid.start(message, key: key) }
 }
 
 /// A message that was let through.

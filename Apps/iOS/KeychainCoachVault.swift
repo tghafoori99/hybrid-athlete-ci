@@ -31,11 +31,14 @@ struct KeychainCoachVault: CoachKeyVault {
         return key
     }
 
+    /// In place, so that a key that works is still there if this fails.
     func save(_ key: CoachKey) throws {
-        try remove()
-        var item = Self.item
+        let value: [CFString: Any] = [kSecValueData: Data(key.reveal().utf8)]
+        let updated = SecItemUpdate(Self.item as CFDictionary, value as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw Problem(status: updated) }
+        var item = Self.item.merging(value) { _, new in new }
         item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        item[kSecValueData] = Data(key.reveal().utf8)
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw Problem(status: status) }
     }

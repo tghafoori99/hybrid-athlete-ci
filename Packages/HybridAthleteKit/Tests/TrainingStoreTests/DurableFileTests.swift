@@ -56,5 +56,11 @@ final class DurableFileTests: XCTestCase {
     func testWhatCannotBeReadIsNotMissing() throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         XCTAssertThrowsError(try DurableFile(url).read())
+        // A file is where its folder should be. `FileManager` only says that it does not find it.
+        try FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        XCTAssertNil(try DurableFile(url).read())
+        try old.write(to: support.appendingPathComponent("Own"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertThrowsError(try DurableFile(url).read())
     }
 }

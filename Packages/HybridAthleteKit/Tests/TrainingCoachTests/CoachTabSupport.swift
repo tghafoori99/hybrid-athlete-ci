@@ -3,6 +3,13 @@ import XCTest
 @testable import TrainingCoach
 @testable import TrainingSession
 @testable import TrainingStore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 // F5-04a: a phone with the Coach tab, a made-up provider and a made-up key.
 
@@ -48,6 +55,58 @@ final class MemoryVault: CoachKeyVault, @unchecked Sendable {
     }
 }
 
+/// A drive whose flushes can fail, or do something more.
+final class Drive: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fails = false
+    private let onFlush: @Sendable () -> Void
+
+    init(onFlush: @escaping @Sendable () -> Void = {}) { self.onFlush = onFlush }
+
+    /// From now on every flush fails, or none.
+    func fail(_ isFailing: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        fails = isFailing
+    }
+
+    private var isFailing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fails
+    }
+
+    var calls: FileCalls {
+        var calls = FileCalls()
+        let real = calls.fullFlush
+        calls.fullFlush = { descriptor -> Int32 in
+            self.onFlush()
+            guard self.isFailing else { return real(descriptor) }
+            errno = EIO
+            return -1
+        }
+        return calls
+    }
+}
+
+/// What happened, in order, from any thread.
+final class Events: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+
+    func add(_ event: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        events.append(event)
+    }
+
+    var all: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+}
+
 final class SetTime: @unchecked Sendable {
     private let lock = NSLock()
     private var ms: Int64
@@ -73,14 +132,42 @@ struct PaidProvider: CoachPaidProvider {
     var info = CoachProviderInfo(id: "made-up", name: "Made-up AI")
     var most = CoachMoney(millionths: 100)
     var cost: CoachMoney? = CoachMoney(millionths: 40)
+    /// The call is about to begin. `CoachAccess` has its lock.
+    var onStart: @Sendable () -> Void = {}
     /// When a message has come, before there is a reply.
     var onMessage: @Sendable (CoachKey) -> Void = { _ -> Void in }
+    var onCancel: @Sendable () -> Void = {}
 
     func mostCost(of message: CoachOutgoing) -> CoachMoney { most }
 
-    func reply(to message: CoachOutgoing, key: CoachKey) async throws -> CoachPaidReply {
-        onMessage(key)
-        return CoachPaidReply(data: try await inner.reply(to: message), cost: cost)
+    func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall {
+        onStart()
+        return PaidCall(provider: self, message: message, key: key)
+    }
+}
+
+struct PaidCall: CoachPaidCall {
+    let provider: PaidProvider
+    let message: CoachOutgoing
+    let key: CoachKey
+
+    func reply() async throws -> CoachPaidReply {
+        provider.onMessage(key)
+        return CoachPaidReply(data: try await provider.inner.reply(to: message), cost: provider.cost)
+    }
+
+    func cancel() { provider.onCancel() }
+}
+
+/// For tests in which only the amounts count.
+struct NoCall: CoachPaidCall {
+    func reply() async throws -> CoachPaidReply { throw CoachProviderError.unavailable }
+    func cancel() {}
+}
+
+extension CoachAccess {
+    func pass(_ turn: Int, for provider: CoachProviderInfo, most: () -> CoachMoney) throws -> CoachPass {
+        try pass(turn, for: provider, most: most, start: { _ -> any CoachPaidCall in NoCall() })
     }
 }
 
@@ -110,7 +197,9 @@ final class CoachPhone {
         return CoachAccess(file: DurableFile(fileURL, calls: calls), vault: vault, nowMs: { () -> Int64 in time.now })
     }
 
-    func desk(_ provider: PaidProvider, _ access: CoachAccess? = nil, pace: CoachPace = CoachPace()) -> CoachDesk {
+    func desk(
+        _ provider: any CoachPaidProvider, _ access: CoachAccess? = nil, pace: CoachPace = CoachPace()
+    ) -> CoachDesk {
         let nowMs = athlete.nowMs
         let clock = CoachDesk.Clock(
             timeZone: { () -> TimeZone in CoachAthlete.utc }, nowMs: { () -> Int64 in nowMs }, pace: pace)

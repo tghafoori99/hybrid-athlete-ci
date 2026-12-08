@@ -87,10 +87,11 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
         _ before: BlockPlan, _ after: BlockPlan, holding weeks: [BlockWeekMinutes], _ workouts: BlockWorkouts,
         today: TrainingDay
     ) -> (first: [PhoneSuggestionLine], later: [PhoneSuggestionLine]) {
-        func text(_ sessions: [BlockSession]) -> String {
+        func text(_ sessions: [BlockSession], naming optional: String = "") -> String {
             if sessions.isEmpty { return "Free" }
             return sessions.map { session -> String in
-                "\(workouts.title(session.activity)) · \(workouts.detail(session.activity))"
+                let text = "\(workouts.title(session.activity)) · \(workouts.detail(session.activity))"
+                return session.isCore ? text : text + optional
             }.joined(separator: ", ")
         }
         var lines = weeks.map { item -> PhoneSuggestionLine in
@@ -99,8 +100,15 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
         var later: [PhoneSuggestionLine] = []
         for index in before.days.indices where before.days[index] != after.days[index] {
             let day = before.startDay.adding(index)
-            let line = PhoneSuggestionLine(
+            var line = PhoneSuggestionLine(
                 title: BlockText.day(day), before: text(before.days[index]), after: text(after.days[index]))
+            if line.before == line.after {
+                // The same training, and only what counts as a commitment differs (F5-04a).
+                let optional = " · \(PhoneBlockRow.optional)"
+                line = PhoneSuggestionLine(
+                    title: line.title, before: text(before.days[index], naming: optional),
+                    after: text(after.days[index], naming: optional))
+            }
             if weeks.isEmpty || day.monday == today.monday || after.days[index].count < before.days[index].count {
                 lines.append(line)
             } else {

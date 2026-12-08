@@ -64,21 +64,26 @@ enum CoachWords {
 
     /// The answer as the app writes it: words that follow each other are one text, and what the app writes stands apart
     /// from them.
-    static func join(_ pieces: [Piece]) -> String {
-        var text = ""
+    static func join(_ pieces: [Piece]) -> String { written(pieces).joined() }
+
+    /// What each piece adds to that text, with the space before it.
+    static func written(_ pieces: [Piece]) -> [String] {
+        var last: Character?
         var isAfterOwn = false
-        for piece in pieces {
+        return pieces.map { piece -> String in
+            var text = ""
             if piece.isWords {
                 if isAfterOwn, let first = piece.text.first, isLetter(first) || first == "(" { text += " " }
                 text += piece.text
                 if !piece.text.isEmpty { isAfterOwn = false }
             } else {
-                if let last = text.last, last != " ", last != "(" { text += " " }
+                if let last, last != " ", last != "(" { text += " " }
                 text += piece.text
                 isAfterOwn = true
             }
+            last = text.last ?? last
+            return text
         }
-        return text
     }
 
     /// Nil when the words are fine.

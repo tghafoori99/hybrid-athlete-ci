@@ -448,7 +448,7 @@ public struct StoreFiles: Sendable {
     }
 
     /// 0, or the system's error.
-    private static func ask(_ call: (Int32) -> Int32, _ url: URL) -> Int32 {
+    static func ask(_ call: (Int32) -> Int32, _ url: URL) -> Int32 {
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return errno }
         defer { _ = close(descriptor) }

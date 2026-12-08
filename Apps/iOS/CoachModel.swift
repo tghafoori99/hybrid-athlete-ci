@@ -89,8 +89,9 @@ final class CoachModel: ObservableObject {
 
     // MARK: A proposed change
 
-    func approve() -> BlockApproveOutcome {
-        BlockModel.shared.committed(screen.approve(on: ProbeModel.shared.store))
+    /// `id`: of the change that the review shows.
+    func approve(_ id: UUID) -> BlockApproveOutcome {
+        BlockModel.shared.committed(screen.approve(id, on: ProbeModel.shared.store))
     }
 
     func decline() { screen.decline() }

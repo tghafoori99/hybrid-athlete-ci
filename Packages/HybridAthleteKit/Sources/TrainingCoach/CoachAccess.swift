@@ -48,13 +48,13 @@ public struct CoachAccessState: Equatable, Sendable {
     public let canTurnOff: Bool
 }
 
-/// Lets one message through.
+/// A message that was let through, and has begun.
 struct CoachPass: Sendable {
-    let key: CoachKey
     /// The month it counts in.
     let month: Int
     /// What was reserved for it.
     let most: CoachMoney
+    let call: any CoachPaidCall
 }
 
 /// One for the app. Every call reads the file and, if it changes something, has written it when it returns.
@@ -100,6 +100,8 @@ public final class CoachAccess: @unchecked Sendable {
     private let nowMs: @Sendable () -> Int64
     /// One more each time the coach is turned off. A conversation keeps the one it began with.
     private var turns = 0
+    /// Turned off, whatever is still in the file and the Keychain. Only an `Allow` that was kept ends it.
+    private var isOff = false
 
     /// `support`: the app's folder that has the store's folder in it.
     public convenience init(
@@ -134,12 +136,17 @@ public final class CoachAccess: @unchecked Sendable {
     }
 
     /// Without a file there was no consent yet. One that makes no sense gives nothing back: there is no consent, and this
-    /// month counts as spent.
+    /// month counts as spent. That is written down at once, so that it does not count for a later month instead. If it
+    /// cannot be, the next read tries again.
     private func read() throws -> Record {
         guard let data = try file.read() else { return Record() }
         guard let record = try? JSONDecoder().decode(Record.self, from: data), record.format == Record.format,
               record.months.allSatisfy({ item -> Bool in item.spent >= 0 })
-        else { return Record(months: [Month(number: Self.month(nowMs()), spent: CoachMoney.most)]) }
+        else {
+            let spent = Record(months: [Month(number: Self.month(nowMs()), spent: CoachMoney.most)])
+            try? write(spent)
+            return spent
+        }
         return record
     }
 
@@ -157,7 +164,7 @@ public final class CoachAccess: @unchecked Sendable {
                 let record = try read()
                 let hasKey = try vault.load() != nil
                 let step: CoachStep
-                if record.consent != CoachConsent(provider) {
+                if isOff || record.consent != CoachConsent(provider) {
                     step = .consent
                 } else if !hasKey {
                     step = .key
@@ -169,7 +176,7 @@ public final class CoachAccess: @unchecked Sendable {
                     limit: record.limit.map { amount -> CoachMoney in CoachMoney(millionths: amount) },
                     canTurnOff: record.consent != nil || hasKey)
             } catch {
-                return CoachAccessState(step: .notRead, spent: .zero, limit: nil, canTurnOff: true)
+                return CoachAccessState(step: isOff ? .consent : .notRead, spent: .zero, limit: nil, canTurnOff: true)
             }
         }
     }
@@ -178,22 +185,26 @@ public final class CoachAccess: @unchecked Sendable {
     public func allow(_ provider: CoachProviderInfo) throws {
         try locked { () -> Void in
             var record = try read()
-            // A key for another provider, or one that was left by an earlier installation.
-            if record.consent?.provider.id != provider.id { try vault.remove() }
+            // A key for another provider, one that an earlier installation left, or one that `Turn off` could not
+            // remove.
+            if isOff || record.consent?.provider.id != provider.id { try vault.remove() }
             record.consent = CoachConsent(provider)
             try write(record)
+            isOff = false
         }
     }
 
     /// Only for the provider that has the consent.
     public func save(_ key: CoachKey, for provider: CoachProviderInfo) throws {
         try locked { () -> Void in
-            guard try read().consent == CoachConsent(provider) else { throw CoachStop(failure: .notAllowed) }
+            guard !isOff, try read().consent == CoachConsent(provider) else { throw CoachStop(failure: .notAllowed) }
             try vault.save(key)
         }
     }
 
+    /// At most the largest one of `CoachMoney.limits`.
     public func setLimit(_ limit: CoachMoney) throws {
+        guard let largest = CoachMoney.limits.max(), limit <= largest else { throw CoachStop(failure: .limitReached) }
         try locked { () -> Void in
             var record = try read()
             record.limit = limit.millionths
@@ -201,11 +212,12 @@ public final class CoachAccess: @unchecked Sendable {
         }
     }
 
-    /// No message begins after this, also if it throws: then the key or the consent may still be there. What was spent
-    /// stays, and so does the limit.
+    /// No message begins after this has returned, also if it throws: then the key or the consent may still be there, and
+    /// the next `Allow` removes them. What was spent stays, and so does the limit.
     public func turnOff() throws {
         try locked { () -> Void in
             turns += 1
+            isOff = true
             // Each is tried, whatever becomes of the other.
             let key = Result { () throws -> Void in try vault.remove() }
             var record = try read()
@@ -222,11 +234,15 @@ public final class CoachAccess: @unchecked Sendable {
     /// For a conversation that begins now.
     var turn: Int { locked { () -> Int in turns } }
 
-    /// Lets one message of a conversation through, once the most it can cost is kept on permanent storage. Otherwise it
-    /// throws a `CoachStop`, with nothing reserved. `most` is asked last, because it looks at the message.
-    func pass(_ turn: Int, for provider: CoachProviderInfo, most: () -> CoachMoney) throws -> CoachPass {
+    /// Starts one message of a conversation, once the most it can cost is kept on permanent storage. Otherwise it throws
+    /// a `CoachStop`, and nothing was started. All of it has the lock, so turning off comes before or after it, never in
+    /// between. `most` is asked last, because it looks at the message.
+    func pass(
+        _ turn: Int, for provider: CoachProviderInfo, most: () -> CoachMoney, start: (CoachKey) -> any CoachPaidCall
+    ) throws -> CoachPass {
         try locked { () -> CoachPass in
             guard turn == turns else { throw CoachStop(failure: .cancelled) }
+            guard !isOff else { throw CoachStop(failure: .notAllowed) }
             do {
                 var record = try read()
                 guard record.consent == CoachConsent(provider) else { throw CoachStop(failure: .notAllowed) }
@@ -237,9 +253,18 @@ public final class CoachAccess: @unchecked Sendable {
                 guard record.spent(from: month) + reserved <= CoachMoney(millionths: limit) else {
                     throw CoachStop(failure: .limitReached)
                 }
+                let before = record
                 record.spend(in: month) { spent -> CoachMoney in spent + reserved }
+                // If this fails, the new amount can be in the file all the same. Then too much is counted, never too
+                // little.
                 try write(record)
-                return CoachPass(key: key, month: month, most: reserved)
+                // The question was stopped, and nothing is started for it: the reservation is taken back. If that cannot
+                // be kept, it stays counted.
+                guard !Task.isCancelled else {
+                    try? write(before)
+                    throw CoachStop(failure: .cancelled)
+                }
+                return CoachPass(month: month, most: reserved, call: start(key))
             } catch let stop as CoachStop {
                 throw stop
             } catch {

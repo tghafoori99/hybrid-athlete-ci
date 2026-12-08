@@ -131,12 +131,14 @@ final class CoachScreenTests: XCTestCase {
             + CoachText.never + [CoachText.hint, CoachText.allow]
         XCTAssertEqual(text, [
             "Goes to Made-up AI, an AI service", "Sent", "Your plan", "Your gym and BJJ logs",
-            "Your question, goal and names, exactly as typed", "Never sent", "Apple Health", "Runs", "Heart rate",
-            "BJJ notes",
+            "Your question, goal and names exactly as typed, also about health", "Never sent from your records",
+            "Apple Health", "Runs", "Heart rate", "BJJ notes",
             "Your plan can still hint that you run, for example by the day a change begins or by what counts as done.",
             "Allow",
         ])
         XCTAssertEqual(CoachText.consentVersion, 1)
+        XCTAssertEqual(
+            CoachText.keyMeaning(info), "Kept on this phone. Only used to sign in to Made-up AI. Never shown again.")
         XCTAssertEqual(CoachDesk.policy, .forTests, "one consent is for everything that can be allowed")
     }
 
@@ -183,16 +185,19 @@ final class CoachScreenTests: XCTestCase {
     /// The engine takes no change after a caution. Whatever it would give, the screen has none either.
     func testAfterACautionThereIsNothingToApprove() async throws {
         let phone = try CoachPhone()
-        let proposal = try await phone.askForChange().exchange?.reply?.proposal
-        let outcome = answer([.words("Like this.")], try XCTUnwrap(proposal))
+        let found = try await phone.askForChange().proposal
+        let proposal = try XCTUnwrap(found)
+        let outcome = answer([.words("Like this.")], proposal)
         for (question, isOffered) in [(Self.question, true), (Self.cautious, false)] {
             var screen = readyScreen(question)
             let asked = try XCTUnwrap(screen.ask())
             screen.arrived(outcome, for: asked.id)
             XCTAssertEqual(screen.exchange?.reply?.proposal != nil, isOffered)
+            XCTAssertEqual(screen.canApprove(proposal.id), isOffered)
             guard !isOffered else { continue }
             let before = try phone.athlete.fingerprint()
-            XCTAssertEqual(screen.approve(on: phone.athlete.phone, now: phone.now()), .refused(CoachText.changed))
+            XCTAssertEqual(
+                screen.approve(proposal.id, on: phone.athlete.phone, now: phone.now()), .refused(CoachText.changed))
             XCTAssertEqual(try phone.athlete.fingerprint(), before)
         }
         let asked = try await phone.ask(Self.cautious, [
@@ -204,6 +209,23 @@ final class CoachScreenTests: XCTestCase {
         ])
         XCTAssertNil(asked.exchange?.reply?.proposal)
         XCTAssertEqual(asked.exchange?.caution, BlockText.caution)
+    }
+
+    /// A change is on the screen, and then the owner types about pain.
+    func testACautionInTheFieldHidesTheChange() async throws {
+        let phone = try CoachPhone()
+        var screen = try await phone.askForChange()
+        let id = try XCTUnwrap(screen.proposal).id
+        XCTAssertTrue(screen.canApprove(id))
+        screen.question = "My elbow hurts."
+        XCTAssertNotNil(screen.caution)
+        XCTAssertNil(screen.proposal)
+        XCTAssertFalse(screen.canApprove(id))
+        let before = try phone.athlete.fingerprint()
+        XCTAssertNotEqual(screen.approve(id, on: phone.athlete.phone, now: phone.now()), .approved)
+        XCTAssertEqual(try phone.athlete.fingerprint(), before)
+        screen.question = ""
+        XCTAssertTrue(screen.canApprove(id))
     }
 
     // MARK: T9
@@ -235,9 +257,27 @@ final class CoachScreenTests: XCTestCase {
                 XCTAssertNotEqual(part.voice, .record)
             }
         }
+        XCTAssertEqual(CoachShownPart.spoken(Array(shown.prefix(5))), [
+            CoachShownPart(voice: .ai, text: "You did"), CoachShownPart(voice: .record, text: "Press"),
+            CoachShownPart(voice: .record, text: "Squat"), CoachShownPart(voice: .ai, text: "Well"),
+        ])
         XCTAssertEqual(
-            CoachShownPart.spoken(Array(shown.prefix(5))),
-            "AI: You did. Your records: Press. Your records: Squat. AI: Well.")
+            CoachShownPart.Voice.allCases.map { voice -> String in voice.rawValue }, ["AI", "Your records", "App"])
+        // Also with nothing between two facts.
+        let close = answer([.fact(press), .words(""), .fact(squat)])
+        guard case .answer(let both) = close.result else { return XCTFail("\(close)") }
+        XCTAssertEqual(both.text, "Press Squat")
+        XCTAssertEqual(CoachShownPart.parts(both).map { part -> String in part.text }, ["Press", "", " Squat"])
+    }
+
+    /// The checks let these words through, and they sound like the label of a fact. They are one element, of the AI.
+    func testWordsCannotSoundLikeAFact() throws {
+        let words = "Fine. Your records: steady."
+        XCTAssertNil(CoachWords.problem([.words(words)]))
+        var screen = readyScreen()
+        let asked = try XCTUnwrap(screen.ask())
+        screen.arrived(answer([.words(words)]), for: asked.id)
+        XCTAssertEqual(screen.exchange?.reply?.spoken, [CoachShownPart(voice: .ai, text: words)])
     }
 
     /// A name can begin with a sign that becomes one with the space before it.
@@ -282,13 +322,33 @@ final class CoachScreenTests: XCTestCase {
         XCTAssertEqual(many.lines.count, 3, "also one of a later week")
     }
 
+    /// The same workout on two days, and a commitment on one of them. Without that word a swap would read as no change.
+    func testASwapOfACommitmentIsInTheReview() throws {
+        let athlete = try CoachAthlete()
+        let before = try athlete.facts().block.plan
+        var after = before
+        after.days[14] = before.days[19]
+        after.days[19] = before.days[14]
+        let change = PhoneBlockChange(from: before, to: after, library: try athlete.phone.planLibrary())
+        XCTAssertEqual(change.lines, [
+            PhoneSuggestionLine(
+                title: "Mon 14 Dec", before: "Short · About 37 min", after: "Short · About 37 min · Optional"),
+            PhoneSuggestionLine(
+                title: "Sat 19 Dec", before: "Short · About 37 min · Optional", after: "Short · About 37 min"),
+        ])
+    }
+
     func testAnApprovedChangeIsTheOneOnTheScreen() async throws {
         let phone = try CoachPhone()
         let athlete = phone.athlete
         var screen = try await phone.askForChange()
-        let proposal = try XCTUnwrap(screen.exchange?.reply?.proposal)
+        let proposal = try XCTUnwrap(screen.proposal)
         XCTAssertEqual(try versions(athlete).count, 1)
-        XCTAssertEqual(screen.approve(on: athlete.phone, now: phone.now()), .approved)
+        let untouched = try athlete.fingerprint()
+        XCTAssertEqual(
+            screen.approve(UUID(), on: athlete.phone, now: phone.now()), .refused(CoachText.changed), "another review")
+        XCTAssertEqual(try athlete.fingerprint(), untouched)
+        XCTAssertEqual(screen.approve(proposal.id, on: athlete.phone, now: phone.now()), .approved)
         XCTAssertNil(screen.exchange?.reply?.proposal)
         XCTAssertEqual(screen.exchange?.reply?.isApproved, true)
         let stored = try versions(athlete)
@@ -304,7 +364,7 @@ final class CoachScreenTests: XCTestCase {
 
         // A second tap, on the screen and on the change itself.
         let before = try athlete.fingerprint()
-        XCTAssertEqual(screen.approve(on: athlete.phone, now: phone.now()), .approved)
+        XCTAssertEqual(screen.approve(proposal.id, on: athlete.phone, now: phone.now()), .approved)
         XCTAssertEqual(proposal.approve(on: athlete.phone, now: phone.now()), .approved)
         XCTAssertEqual(try athlete.fingerprint(), before)
     }
@@ -338,24 +398,46 @@ final class CoachScreenTests: XCTestCase {
         for item in cases {
             let phone = try CoachPhone()
             var screen = try await phone.askForChange()
+            let id = try XCTUnwrap(screen.proposal).id
             try item.change(phone.athlete)
             let before = try phone.athlete.fingerprint()
             XCTAssertEqual(
-                screen.approve(on: phone.athlete.phone, now: phone.now(item.days)), .refused(CoachText.changed), item.name)
+                screen.approve(id, on: phone.athlete.phone, now: phone.now(item.days)), .refused(CoachText.changed),
+                item.name)
             XCTAssertEqual(try phone.athlete.fingerprint(), before, item.name)
             XCTAssertEqual(screen.exchange?.reply?.isApproved, false, item.name)
+            XCTAssertFalse(screen.canApprove(id), item.name)
         }
+    }
+
+    /// A day is marked, the change is refused, and the mark is taken away again. The owner was told to ask again.
+    func testARefusedChangeDoesNotComeBack() async throws {
+        let phone = try CoachPhone()
+        let athlete = phone.athlete
+        var screen = try await phone.askForChange()
+        let id = try XCTUnwrap(screen.proposal).id
+        func mark(_ mark: BlockDayMark?) throws {
+            try athlete.phone.markBlockDay(
+                CoachAthlete.monday.adding(11), as: mark, timeZone: CoachAthlete.utc, nowMs: athlete.nowMs)
+        }
+        try mark(.cannotTrain)
+        XCTAssertEqual(screen.approve(id, on: athlete.phone, now: phone.now()), .refused(CoachText.changed))
+        try mark(nil)
+        XCTAssertNil(screen.proposal)
+        XCTAssertEqual(screen.approve(id, on: athlete.phone, now: phone.now()), .refused(CoachText.changed))
+        XCTAssertEqual(try versions(athlete).count, 1)
     }
 
     func testNotNowStoresNothing() async throws {
         let phone = try CoachPhone()
         var screen = try await phone.askForChange()
         let before = try phone.athlete.fingerprint()
-        XCTAssertEqual(screen.approve(on: nil, now: phone.now()), .refused(BlockText.notSaved))
-        XCTAssertNotNil(screen.exchange?.reply?.proposal)
+        let id = try XCTUnwrap(screen.proposal).id
+        XCTAssertEqual(screen.approve(id, on: nil, now: phone.now()), .refused(BlockText.notSaved))
+        XCTAssertTrue(screen.canApprove(id), "nothing changed, so it can be tried again")
         screen.decline()
-        XCTAssertNil(screen.exchange?.reply?.proposal)
-        XCTAssertEqual(screen.approve(on: phone.athlete.phone, now: phone.now()), .refused(CoachText.changed))
+        XCTAssertNil(screen.proposal)
+        XCTAssertEqual(screen.approve(id, on: phone.athlete.phone, now: phone.now()), .refused(CoachText.changed))
         XCTAssertEqual(try phone.athlete.fingerprint(), before)
     }
 
@@ -366,14 +448,23 @@ final class CoachScreenTests: XCTestCase {
         let suggestion = try XCTUnwrap(BlockSuggestions.next(try athlete.facts()))
         XCTAssertEqual(suggestion.rule, .missedSession)
         try athlete.phone.approveSuggestion(suggestion, now: phone.now())
-        func planned() throws -> Int? {
-            try athlete.read(today: 14).review?.sports.first { item -> Bool in item.sport == .gym }?.corePlanned
+        func gym() throws -> SportReview {
+            let review = try athlete.read(today: 14).review
+            return try XCTUnwrap(review?.sports.first { item -> Bool in item.sport == .gym })
         }
-        XCTAssertEqual(try planned(), 2)
+        XCTAssertEqual(try gym().corePlanned, 2)
         var screen = try await phone.askForChange()
-        XCTAssertEqual(screen.approve(on: athlete.phone, now: phone.now()), .approved)
+        let id = try XCTUnwrap(screen.proposal).id
+        XCTAssertEqual(screen.approve(id, on: athlete.phone, now: phone.now()), .approved)
         XCTAssertEqual(try versions(athlete).count, 3)
-        XCTAssertEqual(try planned(), 2)
+        XCTAssertEqual(try gym().corePlanned, 2)
+        XCTAssertEqual(try gym().optionalDone, 0)
+        // The optional session that moved is done on its new day: once, and as nothing else.
+        let started = try athlete.start(day: 11)
+        _ = try athlete.log(started, exercise: 0, 30, 8)
+        try athlete.finish(started, minutes: 40)
+        let after = try gym()
+        XCTAssertEqual([after.corePlanned, after.coreDone, after.optionalDone, after.extra], [2, 0, 1, 0])
     }
 
     // MARK: T10

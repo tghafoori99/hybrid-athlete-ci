@@ -682,6 +682,23 @@ final class CoachEngineTests: XCTestCase {
         XCTAssertTrue(halves[1].contains("product: TrainingSession"))
         XCTAssertFalse(halves[1].contains("TrainingCoach"))
 
+        // A product can have more than one target, and each of them brings others.
+        var members: [String: [String]] = [:]
+        for part in manifest.components(separatedBy: ".library(").dropFirst() {
+            let names = quoted(try XCTUnwrap(part.components(separatedBy: "]").first))
+            let name = try XCTUnwrap(names.first)
+            members[name] = Array(names.dropFirst())
+        }
+        let products = halves[1].components(separatedBy: "product: ").dropFirst().map { part -> String in
+            String(part.prefix { sign -> Bool in sign.isLetter })
+        }
+        XCTAssertEqual(Set(products), ["TrainingStore", "TrainingSync", "TrainingSession"])
+        for product in products {
+            let targets = try XCTUnwrap(members[product], product)
+            XCTAssertTrue(targets.contains(product))
+            XCTAssertFalse(try reached(from: Set(targets)).contains("TrainingCoach"), product)
+        }
+
         let apps = try ["Shared", "watchOS"].flatMap { name -> [URL] in
             try swiftFiles(root.appendingPathComponent("Apps/\(name)"))
         }
@@ -708,7 +725,7 @@ final class CoachEngineTests: XCTestCase {
         // No other file of the app names one, and nothing in the package is one.
         for file in try phoneFiles() where file.lastPathComponent != "CoachSource.swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
-            for name in ["CoachPaidProvider", "CoachProvider ", "CoachProviderInfo("] {
+            for name in ["CoachPaidProvider", "CoachPaidCall", "CoachProvider ", "CoachProviderInfo("] {
                 XCTAssertFalse(text.contains(name), "\(name) in \(file.lastPathComponent)")
             }
         }
@@ -758,6 +775,11 @@ final class CoachEngineTests: XCTestCase {
         let views = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachViews.swift"), encoding: .utf8)
         XCTAssertTrue(views.contains("SecureField(CoachText.key, text: $typed)"))
         XCTAssertEqual(views.components(separatedBy: "$typed").count, 2, "in no other field")
+        XCTAssertTrue(views.contains(".onDisappear { typed = \"\" }\n"))
+        XCTAssertTrue(views.contains("if phase == .background { typed = \"\" }\n"))
+        // A key that works is not taken away before the new one is there.
+        XCTAssertTrue(vault.contains("= SecItemUpdate(Self.item as CFDictionary, value as CFDictionary)\n"))
+        XCTAssertEqual(vault.components(separatedBy: "remove()").count, 2, "saving does not remove")
         for file in try phoneFiles() {
             let text = try String(contentsOf: file, encoding: .utf8)
             let count = text.components(separatedBy: ".reveal()").count - 1
@@ -768,33 +790,60 @@ final class CoachEngineTests: XCTestCase {
         }
     }
 
-    /// Only a fact is bold.
+    /// The review approves what it shows, and nothing that is no longer offered.
+    func testTheReviewApprovesWhatItShows() throws {
+        let views = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachViews.swift"), encoding: .utf8)
+        XCTAssertTrue(views.contains("isEnabled: coach.screen.canApprove(proposal.id),\n"))
+        XCTAssertTrue(views.contains("switch coach.approve(proposal.id) {\n"))
+        XCTAssertTrue(views.contains("exchange: exchange, proposal: coach.screen.proposal,"))
+    }
+
+    /// Only a fact is bold. For VoiceOver each piece is an element with its source.
     func testTheAppDrawsWordsAndFactsApart() throws {
         let views = try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachViews.swift"), encoding: .utf8)
         XCTAssertTrue(views.contains("case .ai: return text.foregroundStyle(Theme.quiet)\n"))
         XCTAssertTrue(views.contains("case .record: return text.bold().foregroundStyle(Theme.yours)\n"))
         XCTAssertEqual(views.components(separatedBy: ".bold()").count, 2)
-        XCTAssertTrue(views.contains(".accessibilityLabel(reply.accessibilityText)\n"))
+        XCTAssertTrue(views.contains("ForEach(Array(reply.spoken.enumerated())"))
+        XCTAssertTrue(views.contains(".accessibilityLabel(part.voice.rawValue)\n"))
+        XCTAssertTrue(views.contains(".accessibilityValue(part.text)\n"))
     }
 
-    /// Also not through another target.
-    func testNoOtherTargetReachesTheCoach() throws {
+    /// What is between quotes.
+    private func quoted(_ text: String) -> [String] {
+        text.components(separatedBy: "\"").enumerated().filter { item -> Bool in item.offset % 2 == 1 }
+            .map { item -> String in item.element }
+    }
+
+    /// What each target of the package depends on.
+    private func links() throws -> [String: Set<String>] {
         let manifest = try self.manifest()
         let tail = try XCTUnwrap(manifest.components(separatedBy: "    targets: [").last)
         var links: [String: Set<String>] = [:]
         for part in tail.components(separatedBy: ".target(").dropFirst() {
             let target = part.components(separatedBy: ".testTarget(")[0]
-            let quoted = target.components(separatedBy: "\"").enumerated()
-                .filter { item -> Bool in item.offset % 2 == 1 }.map { item -> String in item.element }
-            let name = try XCTUnwrap(quoted.first)
-            links[name] = Set(quoted.dropFirst())
+            let names = quoted(target)
+            let name = try XCTUnwrap(names.first)
+            links[name] = Set(names.dropFirst())
         }
-        XCTAssertEqual(Set(links.keys), ["TrainingStore", "TrainingSync", "TrainingSession", "TrainingCoach"])
-        XCTAssertEqual(links["TrainingCoach"], ["TrainingSession", "TrainingStore"])
-        var reached: Set<String> = ["TrainingStore", "TrainingSync", "TrainingSession"]
+        return links
+    }
+
+    private func reached(from targets: Set<String>) throws -> Set<String> {
+        let links = try self.links()
+        var reached = targets
         for _ in links {
             for name in reached { reached.formUnion(links[name] ?? []) }
         }
+        return reached
+    }
+
+    /// Also not through another target.
+    func testNoOtherTargetReachesTheCoach() throws {
+        let links = try self.links()
+        XCTAssertEqual(Set(links.keys), ["TrainingStore", "TrainingSync", "TrainingSession", "TrainingCoach"])
+        XCTAssertEqual(links["TrainingCoach"], ["TrainingSession", "TrainingStore"])
+        let reached = try self.reached(from: ["TrainingStore", "TrainingSync", "TrainingSession"])
         XCTAssertTrue(reached.contains("GRDB"), "the links are followed")
         XCTAssertFalse(reached.contains("TrainingCoach"))
     }

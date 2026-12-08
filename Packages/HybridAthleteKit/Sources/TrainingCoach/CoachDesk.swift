@@ -9,8 +9,17 @@ public protocol CoachPaidProvider: Sendable {
     var info: CoachProviderInfo { get }
     /// The most that a reply to this message can cost. It answers at once and calls nothing else.
     func mostCost(of message: CoachOutgoing) -> CoachMoney
-    /// As `CoachProvider.reply`: it has to end soon after its task is cancelled, and sends nothing once it is.
-    func reply(to message: CoachOutgoing, key: CoachKey) async throws -> CoachPaidReply
+    /// Begins the call and returns at once. It waits for nothing and does not go to `CoachAccess`, which holds its lock
+    /// meanwhile. The key is only for signing in.
+    func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall
+}
+
+/// A call that has begun.
+public protocol CoachPaidCall: Sendable {
+    /// Asked for once. It has to end soon after `cancel`.
+    func reply() async throws -> CoachPaidReply
+    /// At any time, from any thread, and more than once. Nothing more is sent after it.
+    func cancel()
 }
 
 public struct CoachPaidReply: Sendable {
@@ -28,14 +37,22 @@ public struct CoachPaidReply: Sendable {
 /// Between the engine and a provider. For one conversation.
 struct CoachMeter: CoachProvider {
     let provider: any CoachPaidProvider
+    /// As the owner saw it.
+    let info: CoachProviderInfo
     let access: CoachAccess
     /// `CoachAccess.turn` when the question was asked.
     let turn: Int
 
     func reply(to message: CoachOutgoing) async throws -> Data {
-        let pass = try access.pass(turn, for: provider.info, most: { () -> CoachMoney in provider.mostCost(of: message) })
+        let pass = try access.pass(
+            turn, for: info, most: { () -> CoachMoney in provider.mostCost(of: message) },
+            start: { key -> any CoachPaidCall in provider.start(message, key: key) })
         // After a failure or without a cost the most it can cost stays counted.
-        let reply = try await provider.reply(to: message, key: pass.key)
+        let reply = try await withTaskCancellationHandler {
+            try await pass.call.reply()
+        } onCancel: {
+            pass.call.cancel()
+        }
         if let cost = reply.cost { access.settle(pass, cost) }
         return reply.data
     }
@@ -69,6 +86,8 @@ public final class CoachDesk: Sendable {
     static let policy = CoachPolicy(allowing: Set(CoachPolicy.Allowed.allCases))
 
     public let access: CoachAccess
+    /// Read once, so that what the owner sees, allows and enters a key for is also what the messages go to.
+    public let info: CoachProviderInfo
     private let provider: any CoachPaidProvider
     private let clock: Clock
     /// For every conversation: a provider that does not stop gets nothing more before it has ended.
@@ -80,17 +99,16 @@ public final class CoachDesk: Sendable {
 
     init(provider: any CoachPaidProvider, access: CoachAccess, clock: Clock) {
         self.provider = provider
+        info = provider.info
         self.access = access
         self.clock = clock
     }
 
-    public var info: CoachProviderInfo { provider.info }
-
-    public var state: CoachAccessState { access.state(for: provider.info) }
+    public var state: CoachAccessState { access.state(for: info) }
 
     /// At the tap, so that turning off later also ends a conversation that has not run yet.
     public func open(_ question: String, on store: AppDatabase?) -> CoachConversation {
-        let meter = CoachMeter(provider: provider, access: access, turn: access.turn)
+        let meter = CoachMeter(provider: provider, info: info, access: access, turn: access.turn)
         let engine = store.map { store -> CoachEngine in
             CoachEngine(
                 store: store, provider: meter, policy: Self.policy, limits: CoachLimits(), timeZone: clock.timeZone,

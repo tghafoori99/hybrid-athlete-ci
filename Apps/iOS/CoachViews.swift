@@ -22,7 +22,8 @@ struct CoachTabView: View {
                 if entersKey { CoachKeySection(coach: coach, saved: { entersKey = false }) }
                 CoachQuestionSection(coach: coach)
                 if let exchange = coach.screen.exchange {
-                    CoachExchangeSection(coach: coach, exchange: exchange, open: { proposal in review = proposal })
+                    CoachExchangeSection(
+                        exchange: exchange, proposal: coach.screen.proposal, open: { proposal in review = proposal })
                 }
                 CoachLimitSection(coach: coach)
             case .notRead:
@@ -49,7 +50,7 @@ struct CoachTabView: View {
             Text(CoachText.turnOffMeaning)
         }
         .sheet(item: $review) { proposal in
-            CoachReviewView(coach: coach, change: proposal.change)
+            CoachReviewView(coach: coach, proposal: proposal)
                 .interactiveDismissDisabled()
         }
         .refusal($coach.problem)
@@ -112,17 +113,22 @@ private struct CoachConsentSections: View {
     }
 }
 
-/// The key goes from here to the Keychain. The field is emptied at every tap.
+/// The key goes from here to the Keychain. The field is emptied at every tap, when it goes away, and when the app does.
 private struct CoachKeySection: View {
     let coach: CoachModel
     let saved: @MainActor () -> Void
     @State private var typed = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Section {
             SecureField(CoachText.key, text: $typed)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .onDisappear { typed = "" }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { typed = "" }
+                }
             Button("Save") {
                 let isSaved = coach.saveKey(typed)
                 typed = ""
@@ -132,7 +138,7 @@ private struct CoachKeySection: View {
         } header: {
             PlanHeader(text: CoachText.key)
         } footer: {
-            Text(CoachText.keyMeaning).font(Theme.footnote).foregroundStyle(Theme.quiet)
+            Text(CoachText.keyMeaning(coach.screen.provider)).font(Theme.footnote).foregroundStyle(Theme.quiet)
         }
         .listRowBackground(Theme.surface)
     }
@@ -205,8 +211,9 @@ private struct CoachCautionLabel: View {
 
 /// The question, the caution if it needs one, the answer, and the card of a proposed change.
 private struct CoachExchangeSection: View {
-    let coach: CoachModel
     let exchange: CoachExchange
+    /// Nil when there is nothing to approve now.
+    let proposal: CoachProposal?
     let open: @MainActor (CoachProposal) -> Void
 
     var body: some View {
@@ -220,7 +227,7 @@ private struct CoachExchangeSection: View {
                         .foregroundStyle(Theme.caution)
                 }
                 if !reply.parts.isEmpty { CoachAnswerText(reply: reply) }
-                if let proposal = reply.proposal { card(proposal) }
+                if let proposal { card(proposal) }
                 if reply.isApproved {
                     Label(CoachText.approved, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.saved)
                 }
@@ -249,14 +256,23 @@ private struct CoachExchangeSection: View {
     }
 }
 
-/// One text in which the AI's words are grey and a fact is bold. VoiceOver says whose each piece is.
+/// One text in which the AI's words are grey and a fact is bold. For VoiceOver each piece is an element of its own, whose
+/// label says whose it is.
 private struct CoachAnswerText: View {
     let reply: CoachShownReply
 
     var body: some View {
         reply.parts.reduce(Text(verbatim: "")) { (text: Text, part: CoachShownPart) -> Text in text + piece(part) }
             .font(Theme.row)
-            .accessibilityLabel(reply.accessibilityText)
+            .accessibilityChildren {
+                VStack {
+                    ForEach(Array(reply.spoken.enumerated()), id: \.offset) { _, part in
+                        Text(verbatim: part.text)
+                            .accessibilityLabel(part.voice.rawValue)
+                            .accessibilityValue(part.text)
+                    }
+                }
+            }
     }
 
     private func piece(_ part: CoachShownPart) -> Text {
@@ -273,8 +289,8 @@ private struct CoachAnswerText: View {
 
 /// The layout of `SuggestionReviewView`, for a change the coach proposed. It is approved as it is, or not.
 private struct CoachReviewView: View {
-    let coach: CoachModel
-    let change: PhoneBlockChange
+    @ObservedObject var coach: CoachModel
+    let proposal: CoachProposal
     @State private var refusal: String? = nil
     @Environment(\.dismiss) private var dismiss
 
@@ -282,17 +298,20 @@ private struct CoachReviewView: View {
         NavigationStack {
             List {
                 Section {
-                    Text(change.question).font(Theme.button).foregroundStyle(Theme.yours)
+                    Text(proposal.change.question).font(Theme.button).foregroundStyle(Theme.yours)
                 }
                 .listRowBackground(Theme.surface)
                 Section {
-                    ChangeRows(lines: change.lines, laterLines: [], workouts: change.workouts)
+                    ChangeRows(lines: proposal.change.lines, laterLines: [], workouts: proposal.change.workouts)
                 }
                 .listRowBackground(Theme.surface)
             }
             .planList()
             .safeAreaInset(edge: .bottom) {
-                BlockBar(title: CoachText.approve, color: Theme.saved, isEnabled: true, problem: refusal) { approve() }
+                BlockBar(
+                    title: CoachText.approve, color: Theme.saved, isEnabled: coach.screen.canApprove(proposal.id),
+                    problem: refusal
+                ) { approve() }
             }
             .navigationTitle(CoachText.review)
             .navigationBarTitleDisplayMode(.inline)
@@ -311,7 +330,7 @@ private struct CoachReviewView: View {
     }
 
     private func approve() {
-        switch coach.approve() {
+        switch coach.approve(proposal.id) {
         case .approved: dismiss()
         case .refused(let reason): refusal = reason
         }

@@ -10,10 +10,10 @@ import TrainingStore
 extension CoachProposal: Identifiable {
     public var id: UUID { draft.versionID }
 
-    /// The clock is read by the store.
-    public func approve(
+    /// Only for `CoachScreen`, which knows what is displayed. The clock is read by the store.
+    func approve(
         on store: AppDatabase?,
-        now: () -> (ms: Int64, timeZone: TimeZone) = { (ms: WallClock.nowMs(), timeZone: TimeZone.current) }
+        now: () -> (ms: Int64, timeZone: TimeZone)
     ) -> BlockApproveOutcome {
         guard let store else { return .refused(BlockText.notSaved) }
         do {

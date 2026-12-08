@@ -10,8 +10,10 @@ public enum CoachText {
     /// One more with every change to what the consent says below. Then the owner is asked again.
     public static let consentVersion = 1
     public static let sentTitle = "Sent"
-    public static let sent = ["Your plan", "Your gym and BJJ logs", "Your question, goal and names, exactly as typed"]
-    public static let neverTitle = "Never sent"
+    public static let sent = [
+        "Your plan", "Your gym and BJJ logs", "Your question, goal and names exactly as typed, also about health",
+    ]
+    public static let neverTitle = "Never sent from your records"
     public static let never = ["Apple Health", "Runs", "Heart rate", "BJJ notes"]
     /// F5-03, "Requirements for F5-04", 2.
     public static let hint =
@@ -23,7 +25,10 @@ public enum CoachText {
     // MARK: Set-up
 
     public static let key = "Key"
-    public static let keyMeaning = "Stays on this phone. It is never shown again."
+    public static func keyMeaning(_ provider: CoachProviderInfo) -> String {
+        "Kept on this phone. Only used to sign in to \(provider.name). Never shown again."
+    }
+
     public static let newKey = "New key"
     public static let noKey = "That is not a key. Paste it again."
     public static let limit = "Monthly limit"

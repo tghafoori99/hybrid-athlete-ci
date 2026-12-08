@@ -31,33 +31,30 @@ public struct CoachShownPart: Equatable, Sendable {
 
     /// In the order of the answer, with the text that the engine checked.
     static func parts(_ answer: CoachAnswer) -> [CoachShownPart] {
-        var pieces: [CoachWords.Piece] = []
-        var length = 0
-        return answer.parts.map { part -> CoachShownPart in
-            let voice: Voice
+        let voices = answer.parts.map { part -> Voice in
             switch part {
-            case .words: voice = .ai
-            case .fact: voice = .record
-            case .remark, .replacement: voice = .app
+            case .words: return .ai
+            case .fact: return .record
+            case .remark, .replacement: return .app
             }
-            pieces.append(CoachWords.Piece(isWords: voice == .ai, text: part.text))
-            // `join` only ever adds to the end. By scalars: a name can begin with a sign that joins the one before it.
-            let all = CoachWords.join(pieces).unicodeScalars
-            let added = String(String.UnicodeScalarView(all.dropFirst(length)))
-            length = all.count
-            return CoachShownPart(voice: voice, text: added)
+        }
+        let pieces = zip(voices, answer.parts).map { voice, part -> CoachWords.Piece in
+            CoachWords.Piece(isWords: voice == .ai, text: part.text)
+        }
+        return zip(voices, CoachWords.written(pieces)).map { voice, text -> CoachShownPart in
+            CoachShownPart(voice: voice, text: text)
         }
     }
 
-    /// "AI: You did. Your records: Press." Signs between two facts are left out.
-    static func spoken(_ parts: [CoachShownPart]) -> String {
-        parts.compactMap { part -> String? in
+    /// For VoiceOver: each is an element of its own, with its voice as the label, so that no words of the AI can sound
+    /// like the start of a fact. Signs between two facts are left out.
+    static func spoken(_ parts: [CoachShownPart]) -> [CoachShownPart] {
+        parts.compactMap { part -> CoachShownPart? in
             let words = part.text.drop { sign -> Bool in !sign.isLetter && !sign.isNumber }
             guard !words.isEmpty else { return nil }
             let text = part.voice == .ai ? String(words) : part.text
-            let sentence = "\(part.voice.rawValue): \(text.trimmingCharacters(in: .whitespaces))"
-            return ".?!".contains(sentence.last ?? " ") ? sentence : sentence + "."
-        }.joined(separator: " ")
+            return CoachShownPart(voice: part.voice, text: text.trimmingCharacters(in: .whitespaces))
+        }
     }
 }
 
@@ -67,11 +64,13 @@ public struct CoachShownReply: Equatable, Sendable {
     public let parts: [CoachShownPart]
     /// One sentence of the app: why there is no answer, or that the records changed.
     public let note: String?
-    /// To look at and approve.
-    public fileprivate(set) var proposal: CoachProposal?
-    public fileprivate(set) var isApproved = false
+    /// `CoachScreen.proposal` says whether it can be looked at now.
+    fileprivate(set) var proposal: CoachProposal?
+    fileprivate(set) var approvedID: UUID?
 
-    public var accessibilityText: String { CoachShownPart.spoken(parts) }
+    public var isApproved: Bool { approvedID != nil }
+
+    public var spoken: [CoachShownPart] { CoachShownPart.spoken(parts) }
 
     /// After a caution there is no change to approve, whatever the outcome has (T7).
     init(_ outcome: CoachOutcome, hasCaution: Bool) {
@@ -169,22 +168,25 @@ public struct CoachScreen: Equatable, Sendable {
 
     // MARK: A proposed change
 
+    /// To look at and approve. None while the question in the field shows a caution (T7).
+    public var proposal: CoachProposal? { caution == nil ? exchange?.reply?.proposal : nil }
+
+    public func canApprove(_ id: UUID) -> Bool { proposal?.id == id }
+
     /// `Not now`. Nothing is stored.
     public mutating func decline() { exchange?.reply?.proposal = nil }
 
-    /// `Approve`, for the change that is on the screen. A second tap does nothing.
+    /// `Approve`, for the change that is displayed. A second tap does nothing. After a refusal because something changed
+    /// there is nothing to approve any more, also if it changes back: the owner was told to ask again.
     public mutating func approve(
-        on store: AppDatabase?,
+        _ id: UUID, on store: AppDatabase?,
         now: () -> (ms: Int64, timeZone: TimeZone) = { (ms: WallClock.nowMs(), timeZone: TimeZone.current) }
     ) -> BlockApproveOutcome {
-        guard let proposal = exchange?.reply?.proposal else {
-            return exchange?.reply?.isApproved == true ? .approved : .refused(CoachText.changed)
-        }
+        if exchange?.reply?.approvedID == id { return .approved }
+        guard let proposal, proposal.id == id else { return .refused(CoachText.changed) }
         let outcome = proposal.approve(on: store, now: now)
-        if outcome == .approved {
-            exchange?.reply?.proposal = nil
-            exchange?.reply?.isApproved = true
-        }
+        if outcome == .approved { exchange?.reply?.approvedID = id }
+        if outcome == .approved || outcome == .refused(CoachText.changed) { exchange?.reply?.proposal = nil }
         return outcome
     }
 }
