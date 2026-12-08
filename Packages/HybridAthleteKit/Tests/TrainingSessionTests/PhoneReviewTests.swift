@@ -383,7 +383,9 @@ final class PhoneReviewTests: XCTestCase {
         XCTAssertEqual(shown.tried.first?.choices, [.keep, .drop, .again])
         XCTAssertEqual(ReviewText.triedNote, "Other things changed too, so this shows what happened, not why.")
 
-        // The answers, and what goes on to the block after.
+        // The answers, and what goes on to the block after. A line too few must fail here and not end the process:
+        // a run that breaks off names no failed test.
+        guard shown.tried.count == 3 else { return XCTFail("three lines were to be tried") }
         XCTAssertNil(answer(.followUp(shown.tried[2].id, .keep), second, day: 56))
         XCTAssertNil(answer(.followUp(shown.tried[0].id, .again), second, day: 56))
         shown = try screen(second, day: 56)

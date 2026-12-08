@@ -293,6 +293,19 @@ final class BackupRestoreTests: XCTestCase {
                 INSERT INTO training_block_end (block_id, last_day, ended_at_ms)
                 VALUES ('00000000-0000-0000-0000-0000000000B2', 10, 1);
                 """, expected: .damaged),
+            // It has a name, which is all the block review reads of a plan.
+            (name: "an ended block with a plan that cannot be read", sql: """
+                INSERT INTO training_block (block_id, start_day, weeks)
+                VALUES ('00000000-0000-0000-0000-0000000000B3', 4, 4);
+                INSERT INTO training_block_gym_limit (version_id, weekday, minutes)
+                VALUES ('x', 0, 60), ('x', 1, 60), ('x', 2, 60), ('x', 3, 60), ('x', 4, 60), ('x', 5, 60), ('x', 6, 60);
+                INSERT INTO training_block_week (version_id, week, effort_low, effort_high)
+                VALUES ('x', 1, 2, 3), ('x', 2, 2, 3), ('x', 3, 2, 3), ('x', 4, 2, 3);
+                INSERT INTO training_block_version (version_id, block_id, number, effective_day, name, approved_at_ms)
+                VALUES ('x', '00000000-0000-0000-0000-0000000000B3', 1, 4, 'Block', 1);
+                INSERT INTO training_block_end (block_id, last_day, ended_at_ms)
+                VALUES ('00000000-0000-0000-0000-0000000000B3', 10, 1);
+                """, expected: .damaged),
         ]
         for change in changes {
             cases.append((name: change.name, file: try forged(file, change.sql), expected: change.expected))

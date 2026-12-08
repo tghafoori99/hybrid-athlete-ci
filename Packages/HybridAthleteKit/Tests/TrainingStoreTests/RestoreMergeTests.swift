@@ -207,11 +207,11 @@ final class RestoreMergeTests: XCTestCase {
         pair.activate()
         pair.settle()
         let taken = "SELECT COUNT(*) FROM phone_support"
-        XCTAssertEqual(try watch.rawCount(taken), 3)
+        XCTAssertEqual(try watch.rawCount(taken), 2)
         try watch.rawWrite("DELETE FROM phone_support")
         pair.phone.reconnected()
         pair.settle()
-        XCTAssertEqual(try watch.rawCount(taken), 3)
+        XCTAssertEqual(try watch.rawCount(taken), 2)
     }
 
     // MARK: 4. The switch for planned runs

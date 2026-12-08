@@ -44,9 +44,6 @@ struct ProbeView: View {
                 ForEach(Array(state.lastBlocked.enumerated()), id: \.offset) { _, operation in
                     row("Blocked", operation.line(time: ProbeModel.dayAndTime))
                 }
-                if let last = state.lastReturn {
-                    row("Returned by the phone", last)
-                }
                 if let commit = state.lastCommitMs {
                     row("Last commit", String(format: "%.1f ms", commit))
                 }
