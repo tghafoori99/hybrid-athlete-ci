@@ -86,6 +86,7 @@ final class WatchWorkoutModel: ObservableObject {
         self.workoutSession = workoutSession
         figures = SessionFiguresReporter(store: store)
         probe.onStartRequest = { [weak self] request in self?.startRequested(request) }
+        probe.onSetsReturned = { [weak self] in self?.session?.setsReturned(nowMs: WallClock.nowMs()) }
         probe.addListener { [weak self] in self?.storeChanged() }
         settings = (try? store.watchSettings()) ?? .defaults
         // A session left by a process that was killed is recovered before any new one starts

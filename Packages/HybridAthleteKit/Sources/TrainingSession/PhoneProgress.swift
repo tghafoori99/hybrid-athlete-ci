@@ -32,11 +32,11 @@ public enum ProgressText {
         return next < last ? labels[next] : nil
     }
 
-    public static func minutes(_ minutes: Int64?) -> String {
+    static func minutes(_ minutes: Int64?) -> String {
         minutes.map { value -> String in "\(DisplayText.decimal(value, scale: 1)) min" } ?? PhoneText.dash
     }
 
-    public static func load(_ load: Int64?) -> String {
+    static func load(_ load: Int64?) -> String {
         load.map { value -> String in "\(DisplayText.decimal(value, scale: 1)) AU" } ?? PhoneText.dash
     }
 
@@ -50,11 +50,11 @@ public enum ProgressText {
     }
 
     /// "28 kg each × 10", "60 kg plates × 8", "BW × 12", "BW + 10 kg × 5": as the exercise records it (P4).
-    public static func set(_ weightGrams: Int64, _ reps: Int64, _ convention: LoadConvention) -> String {
+    static func set(_ weightGrams: Int64, _ reps: Int64, _ convention: LoadConvention) -> String {
         "\(weight(weightGrams, convention)) × \(reps)"
     }
 
-    public static func weight(_ grams: Int64, _ convention: LoadConvention) -> String {
+    static func weight(_ grams: Int64, _ convention: LoadConvention) -> String {
         let number = DisplayText.decimal(grams, scale: 1000)
         guard convention == .bodyweightPlus else { return "\(number) \(PhoneWords.unitWords(convention))" }
         return grams == 0 ? DisplayText.noLoad : "\(DisplayText.noLoad) + \(number) kg"

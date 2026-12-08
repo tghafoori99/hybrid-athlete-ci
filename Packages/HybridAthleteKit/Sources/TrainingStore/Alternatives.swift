@@ -30,12 +30,6 @@ extension PlanPublishing {
         let ids = Set(workouts.flatMap { item -> [String] in
             item.plan.exercises.map { row -> String in row.exerciseKey }
         }).sorted()
-        let found = try alternatives(db, of: ids)
-        return found.isEmpty ? nil : found
-    }
-
-    /// The same for any exercises of the library (F5-03).
-    static func alternatives(_ db: Database, of ids: [String]) throws -> [SnapshotAlternatives] {
         var found: [SnapshotAlternatives] = []
         for id in ids {
             let options = try Row.fetchAll(
@@ -68,7 +62,7 @@ extension PlanPublishing {
             }
             if !options.isEmpty { found.append(SnapshotAlternatives(exerciseID: id, options: options)) }
         }
-        return found
+        return found.isEmpty ? nil : found
     }
 }
 

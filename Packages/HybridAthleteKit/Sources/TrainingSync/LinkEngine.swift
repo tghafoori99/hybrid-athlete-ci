@@ -49,6 +49,8 @@ public enum LinkEvent: Equatable, Sendable {
     /// F3-05, the phone: it introduced its restored store, and does so again after a wait
     /// (`LinkEngine.msUntilIntroduction`).
     case introduced
+    /// F3-08, the watch: this many operations it had lost came back from the phone and are stored.
+    case setsReturned(Int)
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -65,6 +67,7 @@ public final class LinkEngine: @unchecked Sendable {
     private let monotonicMs: @Sendable () -> Int64
     let onEvent: @Sendable (LinkEvent) -> Void
     let planState: PlanStateLink
+    let returnedSets: ReturnedSetsLink
     private let lock = NSLock()
     /// Serialises the "already queued?" check with the enqueue, so concurrent flushes queue once.
     private let queueLock = NSLock()
@@ -115,6 +118,7 @@ public final class LinkEngine: @unchecked Sendable {
         self.monotonicMs = monotonicMs
         self.onEvent = onEvent
         planState = PlanStateLink(store: store, transport: transport, nowMs: nowMs, onEvent: onEvent)
+        returnedSets = ReturnedSetsLink(store: store, transport: transport, nowMs: nowMs, onEvent: onEvent)
     }
 
     /// The number of items with an immediate offer waiting for its answer. For tests and
@@ -461,6 +465,7 @@ public final class LinkEngine: @unchecked Sendable {
             case .phoneSupport(let support):
                 // Figures that waited for this phone have their operations now.
                 if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
+                returnedSets.ask()
                 return nil
             case .phoneHoldings(let holdings):
                 if try store.adoptPhone(holdings) {
@@ -468,6 +473,14 @@ public final class LinkEngine: @unchecked Sendable {
                     planState.connected(readingLast: true)
                     flush()
                 }
+                returnedSets.ask()
+                return nil
+            case .returnQuestion(let question):
+                return try store.returnAnswer(to: question).map { answer -> Data in
+                    try LinkWire.encode(.returnAnswer(answer))
+                }
+            case .returnAnswer:
+                // It counts only as the reply to a question (`ReturnedSetsLink`).
                 return nil
             }
         } catch {

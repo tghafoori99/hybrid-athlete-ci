@@ -23,6 +23,9 @@ final class ProbeModel: ObservableObject {
         var lastRefused: [RefusedUpdate] = []
         var lastBlocked: [BlockedOperation] = []
         var link = WatchLink.Status()
+        /// F3-08, the watch: how many operations came back from the phone last, and when. Since the launch.
+        var setsReturned: Int?
+        var setsReturnedAtMs: Int64?
         var lastCommitMs: Double?
         var problem: String?
     }
@@ -37,6 +40,8 @@ final class ProbeModel: ObservableObject {
     private var listeners: [@MainActor () -> Void] = []
     /// F3-07b, the watch: the phone asks to start a workout. Set before the first event arrives.
     var onStartRequest: (@MainActor (StartRequest) -> Void)?
+    /// F3-08, the watch: sets it had lost came back from the phone and are stored.
+    var onSetsReturned: (@MainActor () -> Void)?
 
     private init(role: DeviceRole) {
         snapshot.build = Self.buildLabel()
@@ -121,6 +126,11 @@ final class ProbeModel: ObservableObject {
     private func handle(_ event: LinkEvent) {
         retry?.note(event)
         if case .startRequested(let request) = event { onStartRequest?(request) }
+        if case .setsReturned(let count) = event {
+            snapshot.setsReturned = count
+            snapshot.setsReturnedAtMs = WallClock.nowMs()
+            onSetsReturned?()
+        }
         refresh()
     }
 
