@@ -49,6 +49,9 @@ public enum LinkEvent: Equatable, Sendable {
     /// F3-05, the phone: it introduced its restored store, and does so again after a wait
     /// (`LinkEngine.msUntilIntroduction`).
     case introduced
+    /// F3-08, the watch: this many operations it had lost came back from the phone and are stored, and how long
+    /// writing them took.
+    case setsReturned(Int, tookMs: Int64)
 }
 
 /// Moves pings, workout operations and their receipts between two stores over a `LinkTransport`.
@@ -65,6 +68,7 @@ public final class LinkEngine: @unchecked Sendable {
     private let monotonicMs: @Sendable () -> Int64
     let onEvent: @Sendable (LinkEvent) -> Void
     let planState: PlanStateLink
+    let returnedSets: ReturnedSetsLink
     private let lock = NSLock()
     /// Serialises the "already queued?" check with the enqueue, so concurrent flushes queue once.
     private let queueLock = NSLock()
@@ -115,6 +119,8 @@ public final class LinkEngine: @unchecked Sendable {
         self.monotonicMs = monotonicMs
         self.onEvent = onEvent
         planState = PlanStateLink(store: store, transport: transport, nowMs: nowMs, onEvent: onEvent)
+        returnedSets = ReturnedSetsLink(
+            store: store, transport: transport, nowMs: nowMs, monotonicMs: monotonicMs, onEvent: onEvent)
     }
 
     /// The number of items with an immediate offer waiting for its answer. For tests and
@@ -334,7 +340,7 @@ public final class LinkEngine: @unchecked Sendable {
     /// Handles a payload that arrived with a reply channel. Returns the reply: the receipt for a
     /// ping or an operation that is now committed, or nil when there is nothing to send back.
     public func receiveExpectingReply(_ payload: Data) -> Data? {
-        process(payload)
+        process(payload, canReply: true)
     }
 
     /// Handles a payload that arrived without a reply channel: a queued transfer, or a message
@@ -412,8 +418,9 @@ public final class LinkEngine: @unchecked Sendable {
 
     // MARK: Receiving
 
-    /// Commits whatever arrived. Returns a receipt payload when a ping or an operation was decided.
-    private func process(_ payload: Data) -> Data? {
+    /// Commits whatever arrived. Returns a receipt payload when a ping or an operation was decided. With `canReply`
+    /// also the answer to a question (F3-08), which is never a message of its own.
+    private func process(_ payload: Data, canReply: Bool = false) -> Data? {
         do {
             let (message, version) = try LinkWire.decodeVersioned(payload)
             switch message {
@@ -461,6 +468,7 @@ public final class LinkEngine: @unchecked Sendable {
             case .phoneSupport(let support):
                 // Figures that waited for this phone have their operations now.
                 if try store.recordPhoneSupport(support, nowMs: nowMs()) { flush() }
+                returnedSets.heard(support)
                 return nil
             case .phoneHoldings(let holdings):
                 if try store.adoptPhone(holdings) {
@@ -468,6 +476,15 @@ public final class LinkEngine: @unchecked Sendable {
                     planState.connected(readingLast: true)
                     flush()
                 }
+                returnedSets.ask()
+                return nil
+            case .returnQuestion(let question):
+                guard canReply else { return nil }
+                return try store.returnAnswer(to: question).map { answer -> Data in
+                    try LinkWire.encode(.returnAnswer(answer))
+                }
+            case .returnAnswer:
+                // It counts only as the reply to a question (`ReturnedSetsLink`).
                 return nil
             }
         } catch {

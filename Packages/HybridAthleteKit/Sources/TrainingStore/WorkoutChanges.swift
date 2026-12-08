@@ -318,11 +318,12 @@ extension AppDatabase {
         return subject.map { id -> Bool in added.contains(id.uuidString) } ?? false
     }
 
-    /// The watch heard from this phone. Another phone's word about changes no longer counts.
+    /// The watch heard from this phone. Another phone's word about changes, and that it returns sets (F3-08), no
+    /// longer counts.
     static func heard(_ db: Database, phone: UUID) throws {
         try db.execute(
-            sql: "DELETE FROM phone_support WHERE kind = 'changeWorkout' AND phone_installation_id <> ?",
-            arguments: [phone.uuidString])
+            sql: "DELETE FROM phone_support WHERE kind IN ('changeWorkout', ?) AND phone_installation_id <> ?",
+            arguments: [PhoneSupport.returnedSets, phone.uuidString])
     }
 
     /// The phone takes changes, and something that is held back without that is pending: a change, or

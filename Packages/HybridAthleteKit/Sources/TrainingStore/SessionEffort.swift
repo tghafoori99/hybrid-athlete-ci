@@ -131,13 +131,15 @@ extension AppDatabase {
         try dbQueue.read { db -> SessionEfforts in try Self.sessionEfforts(db) }
     }
 
-    static func sessionEfforts(_ db: Database) throws -> SessionEfforts {
+    /// Without runs no row is used that names a recording of Health (F5-03).
+    static func sessionEfforts(_ db: Database, withRuns: Bool = true) throws -> SessionEfforts {
         var efforts = SessionEfforts()
         let rows = try Row.fetchAll(
             db, sql: "SELECT answer, sport, session_id, rated_id, effort FROM session_effort ORDER BY answer")
         for row in rows {
             let number: Int64 = row["answer"]
             let sportText: String = row["sport"]
+            if !withRuns, sportText == RatedSport.run.rawValue { continue }
             let effort: Int64? = row["effort"]
             let sessionID = try uuid(row, "session_id")
             let answer = EffortAnswer(number: number, ratedID: try uuid(row, "rated_id"), effort: effort)

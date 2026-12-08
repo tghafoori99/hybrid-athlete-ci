@@ -134,6 +134,7 @@ extension LinkEngine {
         renewSupport()
         planState.connected(readingLast: true)
         flush()
+        returnedSets.ask()
     }
 
     /// The other device came into reach.
@@ -141,6 +142,7 @@ extension LinkEngine {
         renewSupport()
         planState.connected(readingLast: false)
         flush()
+        returnedSets.ask()
     }
 
     /// The other device's state arrived.

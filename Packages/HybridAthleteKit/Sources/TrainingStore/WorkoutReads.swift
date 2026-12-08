@@ -34,6 +34,8 @@ public struct ExerciseState: Equatable, Sendable {
     public let repTargetHigh: Int64?
     /// In slot order (ordinal): planned slots, then added ones.
     public let slots: [SlotState]
+    /// F3-08: how many slots of each kind the store has, those closed by a change too. `SlotState.number` counts them.
+    public internal(set) var storedSlotCounts: [SlotKind: Int] = [:]
     /// F3-02: the exercise's name and load step in the plan version the workout was started from.
     public internal(set) var exerciseName: String?
     public internal(set) var loadStepGrams: Int64?
@@ -142,7 +144,7 @@ extension AppDatabase {
                 guard let convention = LoadConvention(rawValue: conventionText) else {
                     throw StoreError.corruptRecord("performed_exercise.load_convention")
                 }
-                let slots = try Row.fetchAll(
+                let stored = try Row.fetchAll(
                     db, sql: """
                         SELECT o.id, o.ordinal, o.kind, \(Self.slotNumberColumn), \(Self.slotAddedColumn),
                                a.id AS attempt_id, a.revision, a.weight_grams, a.reps, a.rir, a.confirmed_at_ms
@@ -178,13 +180,18 @@ extension AppDatabase {
                     return SlotState(
                         occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added,
                         live: live, liveConfirmedAtMs: confirmedAtMs)
-                }.filter { slot -> Bool in layout.map { today -> Bool in !today.closedSlots.contains(slot.occurrenceID) } ?? true }
-                exercises.append(ExerciseState(
+                }
+                let slots = stored.filter { slot -> Bool in
+                    layout.map { today -> Bool in !today.closedSlots.contains(slot.occurrenceID) } ?? true
+                }
+                var exercise = ExerciseState(
                     performedExerciseID: exerciseID, exerciseKey: exerciseKey, loadConvention: convention,
                     implementCount: implementCount, restSeconds: restSeconds, suggestedWeightGrams: suggestedWeight,
                     suggestedReps: suggestedReps, warmupSuggestedWeightGrams: warmupWeight,
                     warmupSuggestedReps: warmupReps, repTargetLow: repTargetLow, repTargetHigh: repTargetHigh,
-                    slots: slots, exerciseName: exerciseName, loadStepGrams: loadStepGrams))
+                    slots: slots, exerciseName: exerciseName, loadStepGrams: loadStepGrams)
+                for slot in stored { exercise.storedSlotCounts[slot.kind, default: 0] += 1 }
+                exercises.append(exercise)
             }
             if let layout {
                 exercises = layout.arrange(exercises.map { item -> (id: UUID, item: ExerciseState) in
