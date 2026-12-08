@@ -811,17 +811,6 @@ public final class WatchSession {
         }
     }
 
-    /// F3-08: sets lost in a restart came back from the phone. The screen goes to the exercise that the last of
-    /// them leaves in front, as after a restart that lost nothing; an extra set already chosen stays. No haptic
-    /// and no new rest.
-    public func setsReturned(nowMs: Int64) {
-        if screen.phase == .logging, pendingAdd == nil { selectedExerciseID = nil }
-        reload(nowMs: nowMs)
-        // The rest of a set that a returned operation removed is over, and so is its notification.
-        alerts.follow(rest: storedRest(), nowMs: nowMs)
-        screen.restAlertHint = alerts.hint
-    }
-
     /// F3-02: Today from the received plan. Until one arrived the built-in workout stays.
     private func showPlan(_ read: WatchPlanRead?) {
         guard let read else { return }

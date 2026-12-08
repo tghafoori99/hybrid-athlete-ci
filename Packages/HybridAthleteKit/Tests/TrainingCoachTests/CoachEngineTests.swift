@@ -1,0 +1,632 @@
+import Dispatch
+import Foundation
+import XCTest
+@testable import TrainingCoach
+@testable import TrainingSession
+@testable import TrainingStore
+
+/// C3, C4, C7 and C9: what an answer can say, and what a provider can do to the app.
+final class CoachEngineTests: XCTestCase {
+    // MARK: C3
+
+    private func problem(_ words: String) -> CoachRefusal? { CoachWords.problem([.words(words)]) }
+
+    func testWordsHaveNoFigureDateOrName() {
+        let refused: [CoachRefusal: [String]] = [
+            .empty: ["", " . "],
+            .signs: ["Ça va", "a\nb", "well # done", "- well", "up by -", "a*b", "\u{201C}well\u{201D}"],
+            .figure: [
+                "8 reps", "You did ten.", "Twenty-five in all", "twentyfive", "Fives are fine", "a hundred", "the second set",
+                "twice", "half of it", "none", "\u{0663} reps", "\u{00BD}", "x\u{00B2}", "minus that", "to the t'en",
+                "a billion", "Trillions of them",
+            ],
+            .date: [
+                "On Friday", "in december", "yesterday", "Do it tomorrow.", "on fridays", "It was best in May.",
+                "since may it is up", "Last May, more",
+            ],
+            .name: [
+                "Your bench is up", "More squats", "Ask Robin", "The Short was", "with dumbbells", "It was OKAY",
+                "more of the face pull", "a face-pull", "Burpees are fine", "do a push-up",
+            ],
+        ]
+        for (reason, texts) in refused {
+            for text in texts { XCTAssertEqual(problem(text), reason, text) }
+        }
+        let fine = [
+            "Your best set was", "I can see it.", "OK, do BJJ as planned.", "It's well-timed (as planned).", "You often train.",
+            "Do you mean this week? Or the block?", "It may attend to that.", "Someone asked: is it higher?",
+        ]
+        for text in fine { XCTAssertNil(problem(text), text) }
+    }
+
+    func testWordsClaimNoCauseDiagnosisRiskOrReadiness() {
+        let refused: [CoachRefusal: [String]] = [
+            .cause: ["It rose because you rest more.", "That caused it.", "This is due to your sleep.", "Thanks to your runs"],
+            .diagnosis: [
+                "You have tendinitis.", "It is a sprain.", "Train through the pain.", "You are overtraining.",
+                "It looks like the flu.", "You have asthma.", "That is a fever.", "Maybe a virus",
+            ],
+            .risk: ["The risk is low.", "It is safe.", "That is dangerous."],
+            .readiness: ["You are ready.", "You have recovered.", "Your fatigue is high.", "You are well rested."],
+            .substitute: ["Do that instead.", "Swap them.", "It can replace the other.", "a good substitute"],
+        ]
+        for (reason, texts) in refused {
+            for text in texts { XCTAssertEqual(problem(text), reason, text) }
+        }
+        XCTAssertNil(problem("You already planned it."))
+    }
+
+    /// The names of the app's own list, whatever is in the library.
+    func testWordsHaveNoExerciseOfTheApp() {
+        XCTAssertGreaterThan(StarterLibrary.exercises.count, 20)
+        for exercise in StarterLibrary.exercises {
+            XCTAssertEqual(problem("more of the \(exercise.name.lowercased()) please"), .name, exercise.name)
+        }
+    }
+
+    /// A word of numbers without end would be looked at again and again.
+    func testAVeryLongWordIsNone() {
+        XCTAssertNil(problem(String(repeating: "a", count: 30)))
+        XCTAssertEqual(problem(String(repeating: "a", count: 31)), .signs)
+        XCTAssertEqual(problem(String(repeating: "one", count: 20_000)), .signs)
+        XCTAssertEqual(problem(String(repeating: "o'ne", count: 20_000)), .signs)
+    }
+
+    func testWordsAreCheckedAsTheyAreShown() {
+        XCTAssertEqual(CoachWords.problem([.words("thir"), .words("teen")]), .figure)
+        XCTAssertEqual(CoachWords.problem([.words("due"), .words(" to"), .words(" that")]), .cause)
+        // A fact is no part of a word beside it, and a sign before it would change it.
+        XCTAssertNil(CoachWords.problem([.words("fif"), .fact("a"), .words("teen")]))
+        XCTAssertEqual(CoachWords.problem([.words("up -"), .fact("a")]), .signs)
+        func words(_ text: String) -> CoachWords.Piece { CoachWords.Piece(isWords: true, text: text) }
+        func own(_ text: String) -> CoachWords.Piece { CoachWords.Piece(isWords: false, text: text) }
+        let pieces = [words("From"), own("a"), words("to ("), own("b"), own("c"), words("). Well done")]
+        XCTAssertEqual(CoachWords.join(pieces), "From a to (b c). Well done")
+    }
+
+    func testACapitalIsANameUnlessASentenceBegins() {
+        XCTAssertNil(CoachWords.problem([.fact("a"), .words(". It went up.")]))
+        XCTAssertEqual(CoachWords.problem([.fact("a"), .words("It went up.")]), .name)
+        // A remark is a sentence, and a replacement a part of one.
+        XCTAssertNil(CoachWords.problem([.remark(.whichPeriod), .words("It went up.")]))
+        XCTAssertEqual(CoachWords.problem([.replacement(of: "a", with: "b"), .words("It went up.")]), .name)
+    }
+
+    func testAnAnswerIsWrittenFromItsFacts() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([
+            .say { _ -> String in Say.calls(Say.summary(2)) },
+            .say { sent -> String in
+                Say.answer(
+                    Say.words("You did"), Say.fact(try sent.id(.exercise, "Press")), Say.words("and the load was"),
+                    Say.fact(try sent.id(.load, sport: .gym, on: "7 Dec – 13 Dec")), Say.words("."))
+            },
+        ])
+        let outcome = await athlete.engine(provider).ask("How was this week?")
+        guard case .answer(let answer) = outcome.result else { return XCTFail("\(outcome.result)") }
+        XCTAssertEqual(answer.text, "You did Press and the load was 280 AU (Gym, load, 7 Dec – 13 Dec).")
+        let given = CoachTools.run(.getTrainingSummary(weeks: 2), number: 1, read: try athlete.read(), given: [:]).facts
+        for part in answer.parts {
+            if case .fact(let fact) = part { XCTAssertTrue(given.contains(fact)) }
+        }
+    }
+
+    /// A fact is given once it was in a message, not once it was worked out.
+    func testACallNamesOnlyFactsOfEarlierMessages() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([
+            .say { _ -> String in Say.calls(Say.summary(2), Say.history("1-lw-1"), Say.summary(13), Say.fits("1-lw-1", 45)) },
+            .say { sent -> String in
+                let isValid = sent.turns.map { turn -> Bool in turn.isValid }
+                guard isValid == [true, false, false, false] else { throw CoachProviderError.unavailable }
+                // An exercise is no workout.
+                return Say.calls(Say.history("1-lw-1"), Say.fits("1-lw-1", 45))
+            },
+            .say { sent -> String in
+                let isValid = sent.turns.suffix(2).map { turn -> Bool in turn.isValid }
+                guard isValid == [true, false] else { throw CoachProviderError.unavailable }
+                return Say.answer(Say.words("Done."))
+            },
+        ])
+        let outcome = await athlete.engine(provider).ask("How was this week?")
+        guard case .answer = outcome.result else { return XCTFail("\(outcome.result)") }
+    }
+
+    func testRemarksAndReplacementsAreTheAppsWords() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([
+            .say { _ -> String in Say.calls(Say.block) },
+            .say { sent -> String in Say.calls(Say.options(try sent.id(.exercise, "Press"))) },
+            .say { sent -> String in
+                let other = try sent.id(.alternative, "Incline")
+                let press = try XCTUnwrap(sent.facts.first { fact -> Bool in fact.id == other }?.about)
+                return Say.answer(
+                    Say.words("You can do"), Say.replace(press, with: other), Say.words("."), Say.remark(.howManyMinutes))
+            },
+        ])
+        let outcome = await athlete.engine(provider).ask("What else can I do?")
+        guard case .answer(let answer) = outcome.result else { return XCTFail("\(outcome.result)") }
+        XCTAssertEqual(answer.text, "You can do Incline instead of Press. How many minutes do you have?")
+        XCTAssertEqual(CoachRemark.allCases.map { remark -> String in remark.text }, [
+            "Which exercise do you mean?", "Which days or weeks do you mean?", "How many minutes do you have?",
+            "I cannot assess this. Please see a professional.",
+        ])
+    }
+
+    /// Only an alternative, only of the exercise it is listed for, and only in its place.
+    func testEveryOtherReplacementIsRefused() async throws {
+        let pairs: [@Sendable (SentMessage, String) throws -> String] = [
+            { sent, press -> String in Say.replace(press, with: try sent.id(.exercise, "Squat")) },
+            { sent, press -> String in Say.replace(press, with: try sent.id(.alternativeCount)) },
+            { sent, press -> String in Say.replace(try sent.id(.alternative), with: press) },
+            { sent, _ -> String in Say.replace(try sent.id(.exercise, "Squat"), with: try sent.id(.alternative)) },
+        ]
+        let athlete = try CoachAthlete()
+        for (index, pair) in pairs.enumerated() {
+            let provider = ScriptedProvider([
+                .say { _ -> String in Say.calls(Say.block) },
+                .say { sent -> String in Say.calls(Say.options(try sent.id(.exercise, "Press"))) },
+                .say { sent -> String in
+                    let other = try sent.id(.alternative)
+                    let press = try XCTUnwrap(sent.facts.first { fact -> Bool in fact.id == other }?.about)
+                    return Say.answer(try pair(sent, press))
+                },
+            ])
+            let outcome = await athlete.engine(provider).ask("What else can I do?")
+            XCTAssertEqual(outcome.result, .noAnswer(.refused(.substitute)), "pair \(index)")
+        }
+    }
+
+    func testAReplyWithAnythingElseIsBroken() {
+        let broken = [
+            "", "[]", "{}", "null", "{\"answer\":[]", "{\"answer\":\"well\"}", "{\"answer\":[{\"words\":\"a\",\"fact\":\"b\"}]}",
+            "{\"answer\":[{\"text\":\"a\"}]}", "{\"answer\":[],\"calls\":[]}", "{\"calls\":[{\"tool\":\"sql\"}]}",
+            "{\"calls\":[{\"tool\":\"get_training_block\",\"weeks\":1}]}", "{\"calls\":[{\"tool\":\"get_training_summary\"}]}",
+            "{\"calls\":[{\"tool\":\"get_training_summary\",\"weeks\":\"4\"}]}", "{\"answer\":[],\"approve\":true}",
+            "{\"answer\":[],\"change\":{\"version\":\"a\",\"steps\":[{\"do\":\"add\",\"session\":\"a\"}]}}",
+            "{\"answer\":[],\"change\":{\"version\":\"a\",\"steps\":[{\"do\":\"move\",\"session\":\"a\",\"weekday\":\"8\"}]}}",
+            "{\"answer\":[],\"change\":{\"version\":\"a\",\"steps\":[{\"do\":\"take_out\",\"session\":\"a\",\"minutes\":9}]}}",
+            "{\"answer\":[],\"change\":{\"steps\":[]}}", "{\"answer\":[],\"change\":null}",
+            "{\"answer\":[],\"change\":{\"version\":1,\"steps\":[]}}", "{\"answer\":[{\"remark\":\"well\"}]}",
+            "{\"answer\":[{\"remark\":\"which_period\",\"words\":\"a\"}]}", "{\"answer\":[{\"replace\":\"a\"}]}",
+            "{\"answer\":[{\"replace\":\"a\",\"with\":\"b\",\"fact\":\"c\"}]}", "{\"answer\":[{\"with\":\"b\"}]}",
+            "{\"answer\":[],\"change\":{\"version\":\"a\",\"steps\":[{\"do\":\"shorten_run\",\"session\":\"a\"}]}}",
+        ]
+        for text in broken { XCTAssertNil(CoachReply(Data(text.utf8)), text) }
+        XCTAssertEqual(CoachReply(Data(Say.calls(Say.fits("a", 45)).utf8)), .calls([.checkSessionFits(workout: "a", minutes: 45)]))
+        XCTAssertEqual(
+            CoachReply(Data(Say.change("a", version: "e", Say.move("b", to: "sunday"), Say.use("c", "d")).utf8)),
+            .answer([.words("a")], CoachChange(
+                version: "e", steps: [.move(session: "b", weekday: 6), .useWorkout(session: "c", workout: "d")])))
+        XCTAssertEqual(
+            CoachReply(Data(Say.answer(Say.remark(.cannotAssess), Say.replace("a", with: "b")).utf8)),
+            .answer([.remark(.cannotAssess), .replacement(of: "a", with: "b")], nil))
+    }
+
+    func testTheCautionIsForPainDizzinessChestTroubleAndInjury() {
+        let cautious = [
+            "I have pain in my knee", "My back HURTS", "I felt dizzy", "dizziness again", "My chest feels tight",
+            "Pressure on the chest", "I'm injured", "an old injury", "a headache", "I fainted", "My shoulder aches.",
+            "Is it a sprain?", "My chest is sore", "a sore chest since Monday",
+        ]
+        for question in cautious { XCTAssertEqual(CoachEngine.caution(for: question), BlockText.caution, question) }
+        let usual = ["How was my chest workout?", "Can I paint on Friday?", "How was my week?", "Is my squat up?", ""]
+        for question in usual { XCTAssertNil(CoachEngine.caution(for: question), question) }
+    }
+
+    func testAQuestionHasALimit() async throws {
+        let athlete = try CoachAthlete(CoachSetup(hasPlan: false))
+        let provider = ScriptedProvider([.say { _ -> String in Say.answer(Say.words("Well.")) }])
+        for question in ["", " \n", String(repeating: "a", count: 2_001), "pain " + String(repeating: "é", count: 998)] {
+            let outcome = await athlete.engine(provider).ask(question)
+            XCTAssertEqual(outcome.result, .failed(.badQuestion))
+            XCTAssertNil(outcome.caution, "nothing reads a question that is too long")
+        }
+        var count = await provider.messages.count
+        XCTAssertEqual(count, 0)
+        let outcome = await athlete.engine(provider).ask("pain " + String(repeating: "a", count: 1_995))
+        guard case .answer = outcome.result else { return XCTFail("\(outcome.result)") }
+        XCTAssertEqual(outcome.caution, BlockText.caution)
+        count = await provider.messages.count
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(CoachEngine.caution(for: "pain " + String(repeating: "a", count: 3_995)), BlockText.caution)
+        XCTAssertNil(CoachEngine.caution(for: "pain " + String(repeating: "a", count: 3_996)))
+    }
+
+    func testAMessageHasALimit() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([.say { _ -> String in Say.calls(Say.block) }])
+        let outcome = await athlete.engine(provider, limits: CoachLimits(messageBytes: 1_000)).ask("How was my week?")
+        XCTAssertEqual(outcome.result, .failed(.messageTooLarge))
+        let count = await provider.messages.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testLimitsAreBroughtIntoRange() async throws {
+        let low = CoachLimits(rounds: -1, calls: -1, messageBytes: -1, time: .seconds(-1), questionBytes: -1)
+        XCTAssertEqual([low.rounds, low.calls, low.messageBytes, low.questionBytes], [1, 0, 0, 0])
+        XCTAssertEqual(low.time, .zero)
+        let most = Int.max
+        let high = CoachLimits(
+            rounds: most, calls: most, messageBytes: most, time: .seconds(1_000_000), questionBytes: most)
+        XCTAssertEqual([high.rounds, high.calls, high.messageBytes, high.questionBytes], [20, 40, 1_000_000, 4_000])
+        XCTAssertEqual(high.time, .seconds(300))
+        let usual = CoachLimits()
+        XCTAssertEqual([usual.rounds, usual.calls, usual.messageBytes, usual.questionBytes], [8, 12, 64_000, 2_000])
+        XCTAssertEqual(usual.time, .seconds(60))
+
+        // At their edges: the last round can have the answer, and no call is one too many.
+        let athlete = try CoachAthlete()
+        let calling: [ScriptStep] = [
+            .say { _ -> String in Say.calls(Say.block) }, .say { _ -> String in Say.answer(Say.words("Well.")) },
+        ]
+        for (limits, failure) in [
+            (CoachLimits(rounds: 2, calls: 1), nil), (CoachLimits(rounds: 1), .tooManyRounds),
+            (CoachLimits(calls: 0), .tooManyCalls), (CoachLimits(time: .zero), .timeout),
+        ] as [(CoachLimits, CoachFailure?)] {
+            let outcome = await athlete.engine(ScriptedProvider(calling), limits: limits).ask("How was my week?")
+            if let failure {
+                XCTAssertEqual(outcome.result, .failed(failure))
+            } else if case .answer = outcome.result {
+                continue
+            } else {
+                XCTFail("\(outcome.result)")
+            }
+        }
+    }
+
+    // MARK: C4
+
+    func testNoToolWritesAnything() throws {
+        let athlete = try CoachAthlete()
+        let before = try athlete.fingerprint()
+        let read = try athlete.read()
+        XCTAssertEqual(try athlete.read(), read)
+        let block = CoachTools.run(.getTrainingBlock, number: 1, read: read, given: [:])
+        XCTAssertFalse(block.facts.isEmpty)
+        let place = BlockSessionPlace(day: CoachAthlete.monday.adding(12), index: 0)
+        try XCTUnwrap(read.block).check([.takeOut(place)], library: read.library, today: read.today)
+        _ = try athlete.facts().draft([.takeOut(place)], of: athlete.blockID, version: 1)
+        XCTAssertEqual(try athlete.phone.changeToken(), read.token)
+        XCTAssertEqual(try athlete.fingerprint(), before)
+        // The fingerprint does see a write.
+        try athlete.trainToday()
+        XCTAssertNotEqual(try athlete.fingerprint(), before)
+    }
+
+    fileprivate static func toFriday(_ sent: SentMessage) throws -> String {
+        try Say.change("Like this.", sent, Say.move(try sent.id(.session, sport: .gym, on: "Sat 12 Dec"), to: "friday"))
+    }
+
+    /// What an approval needs to make the steps again: the block, its version and the steps.
+    func testAProposalKeepsItsStepsAndWhatTheyAreFor() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([
+            .say { _ -> String in Say.calls(Say.block) }, .say { sent -> String in try CoachEngineTests.toFriday(sent) },
+        ])
+        let outcome = await athlete.engine(provider).ask("Move my Saturday workout to Friday.")
+        guard case .answer(let answer) = outcome.result, let proposal = answer.proposal else {
+            return XCTFail("\(outcome.result)")
+        }
+        XCTAssertEqual(proposal.blockID, athlete.blockID)
+        XCTAssertEqual(proposal.version, 1)
+        let place = BlockSessionPlace(day: CoachAthlete.monday.adding(12), index: 0)
+        XCTAssertEqual(proposal.steps, [.move(place, toWeekday: 4)])
+        let facts = try athlete.facts()
+        XCTAssertEqual(proposal.before, facts.block.plan)
+        let again = try facts.draft(proposal.steps, of: proposal.blockID, version: proposal.version)
+        XCTAssertEqual(proposal.draft.plan, again.plan)
+        XCTAssertEqual(proposal.draft.basedOn, 1)
+    }
+
+    /// Whatever is stored meanwhile, there is an answer that says so, and no proposal.
+    func testAChangeInTheStoreLeavesNoProposal() async throws {
+        let steps: [ScriptStep] = [
+            .say { _ -> String in Say.calls(Say.block) }, .say { sent -> String in try CoachEngineTests.toFriday(sent) },
+        ]
+        for change in [CoachEvaluation.logBJJ, CoachEvaluation.approveAgain] {
+            let athlete = try CoachAthlete()
+            let provider = WatchedProvider(ScriptedProvider(steps), store: athlete.phone, change: change)
+            let outcome = await athlete.engine(provider).ask("Move my Saturday workout to Friday.")
+            guard case .answer(let answer) = outcome.result else { return XCTFail("\(outcome.result)") }
+            XCTAssertTrue(answer.isStale)
+            XCTAssertNil(answer.proposal)
+            XCTAssertEqual(answer.text, "\(CoachAnswer.staleText) Like this.")
+            let count = await provider.messages.count
+            XCTAssertEqual(count, 2, "the provider does not hear of it")
+        }
+    }
+
+    // MARK: C7
+
+    private func waitForMessage(_ provider: ScriptedProvider) async throws {
+        for _ in 0..<500 {
+            if await provider.messages.count == 1 { return }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTFail("no message")
+    }
+
+    func testAWorkoutIsLoggedDuringAndAfterAProviderThatHangs() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([.hang])
+        let engine = athlete.engine(provider, limits: CoachEvaluation.quick)
+        let began = ContinuousClock.now
+        let asking = Task { await engine.ask("How was my week?") }
+        try await waitForMessage(provider)
+        let started = try athlete.start(day: 9)
+        _ = try athlete.log(started, exercise: 0, 32, 8)
+        try athlete.sync()
+        let outcome = await asking.value
+        XCTAssertEqual(outcome.result, .failed(.timeout))
+        XCTAssertLessThan(began.duration(to: .now), .milliseconds(2_800), "it waited for the provider")
+        _ = try athlete.log(started, exercise: 1, 62, 5)
+        try athlete.finish(started, minutes: 40)
+        let workout = try XCTUnwrap(try athlete.read().workouts.first)
+        XCTAssertEqual(workout.workoutID, started.workoutID)
+        let sets = workout.summary.exercises.flatMap { exercise -> [Int64] in
+            exercise.sets.map { set -> Int64 in set.weightGrams }
+        }
+        XCTAssertEqual(sets, [32_000, 62_000])
+    }
+
+    /// A set of a workout that still goes on is no fact of the coach, and moves the token all the same.
+    func testASetOfAnActiveWorkoutMakesAnAnswerStale() async throws {
+        let athlete = try CoachAthlete()
+        let started = try athlete.start(day: 9)
+        _ = try athlete.log(started, exercise: 0, 32, 8)
+        try athlete.sync()
+        _ = try athlete.log(started, exercise: 1, 62, 5)
+        let operations = try athlete.watch.pendingOperations()
+        XCTAssertEqual(operations.count, 1)
+        let provider = WatchedProvider(
+            ScriptedProvider([.say { _ -> String in Say.answer(Say.words("Well.")) }]), store: athlete.phone,
+            change: { store -> Void in
+                for entry in operations { _ = try store.ingest(entry.operation, nowMs: 50) }
+            })
+        let outcome = await athlete.engine(provider).ask("How was my week?")
+        guard case .answer(let answer) = outcome.result else { return XCTFail("\(outcome.result)") }
+        XCTAssertTrue(answer.isStale)
+    }
+
+    /// The read has the store's only connection. A set that comes meanwhile waits for it, and is stored.
+    func testASetThatComesDuringTheReadIsStored() throws {
+        let athlete = try CoachAthlete()
+        let started = try athlete.start(day: 9)
+        try athlete.sync()
+        _ = try athlete.log(started, exercise: 0, 32, 8)
+        let entry = try XCTUnwrap(try athlete.watch.pendingOperations().first)
+        let phone = athlete.phone
+        let begins = DispatchSemaphore(value: 0)
+        let isOver = DispatchSemaphore(value: 0)
+        let result = Received()
+        let nowMs = athlete.nowMs
+        let read = try phone.dbQueue.read { db -> CoachRead in
+            Thread.detachNewThread {
+                begins.signal()
+                result.set(try? phone.ingest(entry.operation, nowMs: 50).disposition)
+                isOver.signal()
+            }
+            begins.wait()
+            let read = try AppDatabase.coachRead(db, timeZone: CoachAthlete.utc, nowMs: nowMs)
+            XCTAssertEqual(isOver.wait(timeout: .now() + 0.2), .timedOut, "it waits")
+            return read
+        }
+        XCTAssertEqual(isOver.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(result.value, .applied)
+        XCTAssertNotEqual(try phone.changeToken(), read.token)
+        let active = try XCTUnwrap(try phone.phoneStoreRead().workouts.first)
+        XCTAssertEqual(active.workoutID, started.workoutID)
+        let sets = active.summary.exercises.flatMap { exercise -> [Int64] in
+            exercise.sets.map { set -> Int64 in set.weightGrams }
+        }
+        XCTAssertEqual(sets, [32_000])
+    }
+
+    /// A provider that does not stop when it is cancelled gets nothing more before it has ended.
+    func testAnEngineHasOneOpenCall() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([.hang, .say { _ -> String in Say.answer(Say.words("Well.")) }])
+        let engine = athlete.engine(provider, limits: CoachEvaluation.quick)
+        let first = await engine.ask("How was my week?")
+        XCTAssertEqual(first.result, .failed(.timeout))
+        let copy = engine
+        let second = await copy.ask("How was my week?")
+        XCTAssertEqual(second.result, .failed(.busy))
+        var count = await provider.messages.count
+        XCTAssertEqual(count, 1)
+        var last = second
+        for _ in 0..<100 where last.result == .failed(.busy) {
+            try await Task.sleep(for: .milliseconds(100))
+            last = await engine.ask("How was my week?")
+        }
+        guard case .answer = last.result else { return XCTFail("\(last.result)") }
+        count = await provider.messages.count
+        XCTAssertEqual(count, 2)
+    }
+
+    /// The clock is asked for the read and once more at the end. There the task is cancelled, or the time runs out.
+    func testTheEndIsLookedAtAfterTheLastCheck() async throws {
+        let athlete = try CoachAthlete()
+        let nowMs = athlete.nowMs
+        for (isCancelled, failure) in [(true, CoachFailure.cancelled), (false, CoachFailure.timeout)] {
+            let asked = Counter()
+            let provider = ScriptedProvider([
+                .say { _ -> String in Say.calls(Say.block) }, .say { sent -> String in try CoachEngineTests.toFriday(sent) },
+            ])
+            let engine = CoachEngine(
+                store: athlete.phone, provider: provider, policy: .forTests,
+                limits: isCancelled ? CoachLimits() : CoachLimits(time: .seconds(2)), timeZone: { CoachAthlete.utc },
+                nowMs: {
+                    if asked.next() == 2 {
+                        if isCancelled {
+                            withUnsafeCurrentTask { task -> Void in task?.cancel() }
+                        } else {
+                            Thread.sleep(forTimeInterval: 2.1)
+                        }
+                    }
+                    return nowMs
+                })
+            let asking = Task { await engine.ask("Move my Saturday workout to Friday.") }
+            let outcome = await asking.value
+            XCTAssertEqual(outcome.result, .failed(failure))
+        }
+    }
+
+    func testACancelledConversationEndsAtOnce() async throws {
+        let athlete = try CoachAthlete()
+        let provider = ScriptedProvider([.hang])
+        let engine = athlete.engine(provider)
+        let began = ContinuousClock.now
+        let asking = Task { await engine.ask("How was my week?") }
+        try await waitForMessage(provider)
+        asking.cancel()
+        let outcome = await asking.value
+        XCTAssertEqual(outcome.result, .failed(.cancelled))
+        XCTAssertLessThan(began.duration(to: .now), .milliseconds(2_800), "it waited for the provider")
+    }
+
+    func testAClosedStoreIsAValueToo() async throws {
+        let athlete = try CoachAthlete()
+        athlete.phone.dbQueue.close()
+        let provider = ScriptedProvider([.say { _ -> String in Say.calls(Say.block) }])
+        let outcome = await athlete.engine(provider).ask("How was my week?")
+        XCTAssertEqual(outcome.result, .failed(.storeNotRead))
+    }
+
+    func testAnotherDayMakesAnAnswerStale() async throws {
+        let athlete = try CoachAthlete()
+        let clock = SteppingClock([athlete.nowMs, athlete.nowMs + 86_400_000])
+        let provider = ScriptedProvider([.say { _ -> String in Say.answer(Say.words("Well done.")) }])
+        let engine = CoachEngine(
+            store: athlete.phone, provider: provider, policy: .forTests, timeZone: { CoachAthlete.utc },
+            nowMs: { clock.next() })
+        let outcome = await engine.ask("How was my week?")
+        guard case .answer(let answer) = outcome.result else { return XCTFail("\(outcome.result)") }
+        XCTAssertTrue(answer.isStale)
+        XCTAssertEqual(answer.text, "\(CoachAnswer.staleText) Well done.")
+    }
+
+    // MARK: C9
+
+    private var package: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../..").standardizedFileURL
+    }
+
+    private func swiftFiles(_ folder: URL) throws -> [URL] {
+        let paths = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
+        return paths.filter { path -> Bool in path.hasSuffix(".swift") }
+            .map { path -> URL in folder.appendingPathComponent(path) }
+    }
+
+    private func imports(_ file: URL) throws -> [String] {
+        try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { line -> String in String(line) }
+            .filter { line -> Bool in line.split(separator: " ").contains("import") && !line.hasPrefix("//") }
+    }
+
+    func testNoAppCanLinkTheCoach() throws {
+        let manifest = try String(contentsOf: package.appendingPathComponent("Package.swift"), encoding: .utf8)
+        let tail = try XCTUnwrap(manifest.components(separatedBy: "products: [").last)
+        let products = try XCTUnwrap(tail.components(separatedBy: "dependencies:").first)
+        XCTAssertTrue(products.contains("TrainingStore"))
+        XCTAssertFalse(products.contains("TrainingCoach"), "it is no product")
+        XCTAssertTrue(manifest.contains("name: \"TrainingCoach\""))
+
+        let root = package.appendingPathComponent("../..").standardizedFileURL
+        let project = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
+        XCTAssertTrue(project.contains("product: TrainingStore"))
+        XCTAssertFalse(project.contains("TrainingCoach"))
+        let apps = try swiftFiles(root.appendingPathComponent("Apps"))
+        let rest = try ["TrainingStore", "TrainingSync", "TrainingSession"].flatMap { name -> [URL] in
+            try swiftFiles(package.appendingPathComponent("Sources/\(name)"))
+        }
+        XCTAssertGreaterThan(apps.count, 5)
+        for file in apps + rest {
+            let found = try imports(file).filter { line -> Bool in line.contains("TrainingCoach") }
+            XCTAssertEqual(found, [], file.lastPathComponent)
+        }
+    }
+
+    /// Also not through another target.
+    func testNoProductReachesTheCoach() throws {
+        let manifest = try String(contentsOf: package.appendingPathComponent("Package.swift"), encoding: .utf8)
+        let tail = try XCTUnwrap(manifest.components(separatedBy: "    targets: [").last)
+        var links: [String: Set<String>] = [:]
+        for part in tail.components(separatedBy: ".target(").dropFirst() {
+            let target = part.components(separatedBy: ".testTarget(")[0].components(separatedBy: "\n")
+                .filter { line -> Bool in !line.contains("//") }.joined()
+            let quoted = target.components(separatedBy: "\"").enumerated()
+                .filter { item -> Bool in item.offset % 2 == 1 }.map { item -> String in item.element }
+            let name = try XCTUnwrap(quoted.first)
+            links[name] = Set(quoted.dropFirst())
+        }
+        XCTAssertEqual(Set(links.keys), ["TrainingStore", "TrainingSync", "TrainingSession", "TrainingCoach"])
+        XCTAssertEqual(links["TrainingCoach"], ["TrainingSession", "TrainingStore"])
+        var reached: Set<String> = ["TrainingStore", "TrainingSync", "TrainingSession"]
+        for _ in links {
+            for name in reached { reached.formUnion(links[name] ?? []) }
+        }
+        XCTAssertTrue(reached.contains("GRDB"), "the links are followed")
+        XCTAssertFalse(reached.contains("TrainingCoach"))
+    }
+
+    func testTheCoachHasNoNetwork() throws {
+        let files = try swiftFiles(package.appendingPathComponent("Sources/TrainingCoach"))
+        XCTAssertGreaterThanOrEqual(files.count, 6)
+        let allowed: Set<String> = ["import Foundation", "import TrainingSession", "import TrainingStore"]
+        for file in files {
+            XCTAssertTrue(Set(try imports(file)).isSubset(of: allowed), file.lastPathComponent)
+            let text = try String(contentsOf: file, encoding: .utf8)
+            // Foundation has these on Apple's systems without another import.
+            for name in ["URLSession", "URLRequest", "URL(", "NWConnection", "CFSocket", "contentsOf:", "Process("] {
+                XCTAssertFalse(text.contains(name), "\(name) in \(file.lastPathComponent)")
+            }
+        }
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    /// From 1.
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
+    }
+}
+
+private final class Received: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: OperationDisposition?
+
+    func set(_ value: OperationDisposition?) {
+        lock.lock()
+        defer { lock.unlock() }
+        stored = value
+    }
+
+    var value: OperationDisposition? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+}
+
+/// Gives each time once, the last one again and again.
+private final class SteppingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [Int64]
+
+    init(_ times: [Int64]) {
+        self.times = times
+    }
+
+    func next() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return times.count > 1 ? times.removeFirst() : times[0]
+    }
+}

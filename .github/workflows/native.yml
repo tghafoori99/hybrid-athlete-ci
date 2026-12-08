@@ -88,8 +88,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && !inputs.skip_mutations
     runs-on: ubuntu-latest
     container: swift:6.2
-    # 305 mutations took over 100 minutes in one job on 3 Dec; on 7 Dec 2 of 4 shards of 107 1 of 10 of 55 and 3 of 16 of 46 ran past 60. 25 per shard took 64 to 106 minutes with 857 tests.
-    timeout-minutes: 180
+    # 305 mutations took over 100 minutes in one job on 3 Dec; on 7 Dec 2 of 4 shards of 107 1 of 10 of 55 and 3 of 16 of 46 ran past 60. 841 tests take 2 to 3 minutes.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

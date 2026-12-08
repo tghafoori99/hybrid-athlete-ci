@@ -129,7 +129,8 @@ public enum BlockSuggestions {
     }
 }
 
-private struct SuggestionMaker {
+/// F5-03 uses its checks for a change that did not come from a rule (`BlockSteps`).
+struct SuggestionMaker {
     private let facts: BlockFacts
     private let versionID: UUID
     private let block: TrainingBlock
@@ -185,19 +186,23 @@ private struct SuggestionMaker {
 
     // MARK: What every suggestion has to keep
 
-    /// The suggestion for `next`, or nil when it changes nothing, would break a hard limit (A3), or would change
-    /// what a record has fulfilled (A4).
-    private func make(
-        _ rule: SuggestionRule, _ change: BlockSuggestionChange, _ next: BlockPlan, about: [String] = [],
-        new: [BlockNewWorkout] = [], movedFrom: TrainingDay? = nil
-    ) -> BlockSuggestion? {
-        guard next != plan else { return nil }
+    /// The draft for `next`, or nil when it would break a hard limit (A3) or change what a record has fulfilled (A4).
+    func draft(_ next: BlockPlan, new: [BlockNewWorkout] = []) -> BlockDraft? {
         let draft = BlockDraft(
             blockID: block.id, versionID: versionID, basedOn: newest.number, effectiveDay: start, plan: next,
             newWorkouts: new)
         let problems = BlockRules.problems(next, from: start, seconds: draft.gymSeconds(facts.library))
         let startsWithLongRun = next.days[0].contains { session -> Bool in session.isLongRun }
         guard problems.isEmpty, !(facts.followsLongRun && startsWithLongRun), keepsRecords(draft) else { return nil }
+        return draft
+    }
+
+    /// The suggestion for `next`, or nil when it changes nothing or has no draft.
+    private func make(
+        _ rule: SuggestionRule, _ change: BlockSuggestionChange, _ next: BlockPlan, about: [String] = [],
+        new: [BlockNewWorkout] = [], movedFrom: TrainingDay? = nil
+    ) -> BlockSuggestion? {
+        guard next != plan, let draft = self.draft(next, new: new) else { return nil }
 
         var key = [rule.rawValue, newest.id.uuidString] + about
         var used = Set<UUID>()
@@ -264,7 +269,7 @@ private struct SuggestionMaker {
     private func offset(_ day: TrainingDay) -> Int { day.days(since: block.startDay) }
 
     /// A day that may change: all of its sessions are still to do.
-    private func isOpen(_ index: Int) -> Bool {
+    func isOpen(_ index: Int) -> Bool {
         let day = block.startDay.adding(index)
         return day >= start && day < block.endDay && !trained.contains(day)
     }
@@ -286,7 +291,7 @@ private struct SuggestionMaker {
 
     /// `target` is one of the 7 days of an approved `Take it easier`, and `day` is not. A session from there was not
     /// made easier. The days count from the first one of that version, so no time zone changes them.
-    private func isEased(_ target: TrainingDay, butNot day: TrainingDay) -> Bool {
+    func isEased(_ target: TrainingDay, butNot day: TrainingDay) -> Bool {
         block.versions.contains { version -> Bool in
             guard facts.eased.contains(version.id) else { return false }
             let first = version.effectiveDay

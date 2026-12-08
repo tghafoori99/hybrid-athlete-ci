@@ -32,11 +32,19 @@ public enum ProgressText {
         return next < last ? labels[next] : nil
     }
 
-    static func minutes(_ minutes: Int64?) -> String {
+    /// The titles of histories: a name that more than one has gets its equipment.
+    public static func titles(_ names: [String], _ lifts: [LiftID]) -> [String] {
+        zip(names, lifts).map { name, lift -> String in
+            let isShared = names.filter { other -> Bool in other == name }.count > 1
+            return isShared ? "\(name) · \(PhoneWords.equipmentName(lift.equipmentKey))" : name
+        }
+    }
+
+    public static func minutes(_ minutes: Int64?) -> String {
         minutes.map { value -> String in "\(DisplayText.decimal(value, scale: 1)) min" } ?? PhoneText.dash
     }
 
-    static func load(_ load: Int64?) -> String {
+    public static func load(_ load: Int64?) -> String {
         load.map { value -> String in "\(DisplayText.decimal(value, scale: 1)) AU" } ?? PhoneText.dash
     }
 
@@ -50,11 +58,11 @@ public enum ProgressText {
     }
 
     /// "28 kg each × 10", "60 kg plates × 8", "BW × 12", "BW + 10 kg × 5": as the exercise records it (P4).
-    static func set(_ weightGrams: Int64, _ reps: Int64, _ convention: LoadConvention) -> String {
+    public static func set(_ weightGrams: Int64, _ reps: Int64, _ convention: LoadConvention) -> String {
         "\(weight(weightGrams, convention)) × \(reps)"
     }
 
-    static func weight(_ grams: Int64, _ convention: LoadConvention) -> String {
+    public static func weight(_ grams: Int64, _ convention: LoadConvention) -> String {
         let number = DisplayText.decimal(grams, scale: 1000)
         guard convention == .bodyweightPlus else { return "\(number) \(PhoneWords.unitWords(convention))" }
         return grams == 0 ? DisplayText.noLoad : "\(DisplayText.noLoad) + \(number) kg"
@@ -410,12 +418,8 @@ public struct PhoneProgress: Equatable, Sendable {
     private static func lifts(_ read: PhoneStoreRead, clock: PhoneClock) -> [PhoneLift] {
         let histories = LiftHistory.all(read.workouts)
         let names = histories.map { lift -> String in DisplayText.exerciseName(lift.id.exerciseKey, planned: lift.name) }
-        return histories.enumerated().map { index, lift -> PhoneLift in
-            let name = names[index]
-            let isShared = names.filter { other -> Bool in other == name }.count > 1
-            let title = isShared ? "\(name) · \(PhoneWords.equipmentName(lift.id.equipmentKey))" : name
-            return PhoneLift.make(lift, title: title, clock: clock)
-        }
+        let titles = ProgressText.titles(names, histories.map { lift -> LiftID in lift.id })
+        return zip(histories, titles).map { lift, title -> PhoneLift in PhoneLift.make(lift, title: title, clock: clock) }
     }
 }
 
