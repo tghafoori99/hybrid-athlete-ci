@@ -54,7 +54,7 @@ public struct ReturnAnswer: Codable, Equatable, Sendable {
 extension PhoneSupport {
     /// The phone answers a `ReturnQuestion`. Not an operation kind: a watch that does not know it stores it, and
     /// it means nothing there.
-    static let returnedSets = "returnedSets"
+    public static let returnedSets = "returnedSets"
 }
 
 extension AppDatabase {
