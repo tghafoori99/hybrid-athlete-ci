@@ -147,11 +147,15 @@ final class CoachAccessTests: XCTestCase {
             let info = provider.info
             let vault = phone.vault
             provider.onMessage = { _ -> Void in
-                XCTAssertNoThrow(try access.turnOff())
-                XCTAssertNil(vault.stored)
-                XCTAssertEqual(access.state(for: info).step, .consent)
-                XCTAssertFalse(access.state(for: info).canTurnOff)
-                if isOnAgain { XCTAssertNoThrow(try CoachPhone.turnOn(access, info)) }
+                do {
+                    try access.turnOff()
+                    XCTAssertNil(vault.stored)
+                    XCTAssertEqual(access.state(for: info).step, .consent)
+                    XCTAssertFalse(access.state(for: info).canTurnOff)
+                    if isOnAgain { try CoachPhone.turnOn(access, info) }
+                } catch {
+                    XCTFail("\(error)")
+                }
             }
             let desk = phone.desk(provider, access)
             try CoachPhone.turnOn(access, info)
