@@ -377,29 +377,32 @@ extension AppDatabase {
 
     /// What one block's review is worked out from. Read-only and one read transaction.
     public func blockReview(_ blockID: UUID) throws -> BlockReviewRead {
-        try dbQueue.read { db -> BlockReviewRead in
-            let answers = try ReviewRecords.answers(db)
-            guard let block = try BlockRecords.blocks(db, only: blockID.uuidString).first else {
-                throw StoreError.invalid("no such block")
-            }
-            var before: TrainingBlock?
-            if !answers.due(in: blockID).isEmpty, let earlier = answers.blocks.before(blockID) {
-                before = try BlockRecords.blocks(db, only: earlier.id.uuidString).first
-            }
-            // Whether runs are awaited does not depend on the day or the time zone.
-            let running = try SuggestionRecords.running(db, today: block.lastDay, timeZone: .current)
-            var approved = try SuggestionRecords.approved(db, of: blockID)
-            if let before {
-                let earlier = try SuggestionRecords.approved(db, of: before.id)
-                approved = (moves: earlier.moves + approved.moves, eased: earlier.eased.union(approved.eased))
-            }
-            let facts = BlockReviewFacts(
-                records: try BlockRecords.trained(db),
-                workouts: try ReviewRecords.workouts(db, from: (before ?? block).startDay, to: block.lastDay),
-                runs: try Self.healthRunsRead(db), awaitsRuns: running.isAwaited, efforts: try Self.sessionEfforts(db),
-                bjj: try Self.bjjSessions(db), moves: approved.moves, eased: approved.eased)
-            return BlockReviewRead(block: block, before: before, answers: answers, facts: facts)
+        try dbQueue.read { db -> BlockReviewRead in try Self.blockReview(db, blockID) }
+    }
+
+    /// The same inside a transaction (F5-03).
+    static func blockReview(_ db: Database, _ blockID: UUID) throws -> BlockReviewRead {
+        let answers = try ReviewRecords.answers(db)
+        guard let block = try BlockRecords.blocks(db, only: blockID.uuidString).first else {
+            throw StoreError.invalid("no such block")
         }
+        var before: TrainingBlock?
+        if !answers.due(in: blockID).isEmpty, let earlier = answers.blocks.before(blockID) {
+            before = try BlockRecords.blocks(db, only: earlier.id.uuidString).first
+        }
+        // Whether runs are awaited does not depend on the day or the time zone.
+        let running = try SuggestionRecords.running(db, today: block.lastDay, timeZone: .current)
+        var approved = try SuggestionRecords.approved(db, of: blockID)
+        if let before {
+            let earlier = try SuggestionRecords.approved(db, of: before.id)
+            approved = (moves: earlier.moves + approved.moves, eased: earlier.eased.union(approved.eased))
+        }
+        let facts = BlockReviewFacts(
+            records: try BlockRecords.trained(db),
+            workouts: try ReviewRecords.workouts(db, from: (before ?? block).startDay, to: block.lastDay),
+            runs: try Self.healthRunsRead(db), awaitsRuns: running.isAwaited, efforts: try Self.sessionEfforts(db),
+            bjj: try Self.bjjSessions(db), moves: approved.moves, eased: approved.eased)
+        return BlockReviewRead(block: block, before: before, answers: answers, facts: facts)
     }
 }
 

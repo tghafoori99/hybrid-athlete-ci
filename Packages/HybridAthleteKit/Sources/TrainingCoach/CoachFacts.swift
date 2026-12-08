@@ -1,0 +1,206 @@
+import Foundation
+import TrainingSession
+import TrainingStore
+
+// F5-03: what a coach can know. Every value a tool returns is a fact with an ID, a typed value, its day or period, the
+// records it comes from, and its data classes. A `CoachFact` cannot be encoded: only `CoachGate` writes a message.
+
+/// What kind of data a value was made from. A value made from several has the class of each.
+public enum CoachClass: String, CaseIterable, Hashable, Sendable {
+    /// Block, workouts, marks.
+    case plan
+    /// Gym sets, BJJ, effort.
+    case logged
+    /// Everything from Apple Health, and any total that can contain it. Planned running minutes are in here too: a
+    /// draft starts them from the average of the imported runs (R1 in `BlockRules`).
+    case health
+    /// Names, goals, and anything else the owner typed, also a question.
+    case words
+}
+
+/// The raw value also says on the screen what a figure is.
+public enum CoachFactKind: String, CaseIterable, Sendable {
+    case today
+    case blockName = "block name"
+    case goal
+    case blockVersion = "block version"
+    case blockWeeks = "block length"
+    case repsInReserve = "gym effort"
+    case gymLimit = "gym time limit"
+    case cannotTrain = "cannot train"
+    case session
+    case sessionState = "session state"
+    case sessionMinutes = "planned time"
+    case workout
+    case workoutMinutes = "estimated time"
+    case exercise
+    case sessions
+    case minutes = "time"
+    case withoutTime = "sessions without time"
+    case rated = "rated sessions"
+    case load
+    case workoutCount = "workouts"
+    case bestSet = "best set"
+    case estimate = "estimated 1RM"
+    case coreDone = "core sessions done"
+    case optionalDone = "optional sessions done"
+    case extra = "not in the plan"
+    case firstSet = "first best set"
+    case lastSet = "last best set"
+    case liftChange = "change"
+    case runMinutes = "running"
+    case plannedRunMinutes = "planned running"
+    case longestRun = "longest run"
+    case alternativeCount = "alternatives"
+    case alternative
+    case checkedAtGym = "checked at the gym"
+    case fits
+}
+
+public enum CoachUnit: String, Sendable {
+    case sessions, weeks, workouts, exercises
+}
+
+public enum CoachValue: Equatable, Sendable {
+    /// A name or a goal, in the owner's words.
+    case text(String)
+    case count(Int, CoachUnit)
+    case version(Int64)
+    case minutes(Int64)
+    /// `SessionLoad`, in arbitrary units.
+    case load(Int64)
+    case set(weightGrams: Int64, reps: Int64, LoadConvention)
+    case weight(grams: Int64, LoadConvention)
+    case reserve(BlockEffort)
+    case part(done: Int, planned: Int)
+    case day(TrainingDay)
+    case session(isCore: Bool, Sport, isLongRun: Bool)
+    case state(BlockSessionState)
+    case change(LiftChange, isInLighterWeek: Bool)
+    case yesNo(Bool)
+    /// Missing. Never 0.
+    case notKnown
+
+    /// With its unit, as the app's own screens write it.
+    public var text: String {
+        switch self {
+        case .text(let words): return words
+        case .count(let count, let unit): return "\(count) \(count == 1 ? String(unit.rawValue.dropLast()) : unit.rawValue)"
+        case .version(let number): return "version \(number)"
+        case .minutes(let minutes): return ProgressText.minutes(minutes)
+        case .load(let load): return ProgressText.load(load)
+        case .set(weightGrams: let grams, reps: let reps, let convention): return ProgressText.set(grams, reps, convention)
+        case .weight(grams: let grams, let convention): return ProgressText.weight(grams, convention)
+        case .reserve(let effort): return BlockText.effort(effort)
+        case .part(done: let done, planned: let planned): return "\(done) of \(planned)"
+        case .day(let day): return BlockText.day(day)
+        case .session(isCore: let isCore, let sport, isLongRun: let isLong):
+            let names: [Sport: String] = [.gym: "gym session", .running: isLong ? "long run" : "easy run", .bjj: "BJJ session"]
+            return "\(isCore ? "core" : "optional") \(names[sport] ?? "")"
+        case .state(let state):
+            switch state {
+            case .done: return "done"
+            case .toDo: return "to do"
+            case .missed: return "missed"
+            case .leftOut: return "optional, not done"
+            }
+        case .change(let change, isInLighterWeek: let isLighter):
+            let word: String
+            switch change {
+            case .up: word = "up"
+            case .down: word = "down"
+            case .same: word = "same"
+            case .mixed: word = "mixed"
+            }
+            return isLighter ? "\(word), lighter week" : word
+        case .yesNo(let isSo): return isSo ? "yes" : "no"
+        case .notKnown: return "not known"
+        }
+    }
+}
+
+public struct CoachPeriod: Equatable, Sendable {
+    public let first: TrainingDay
+    public let last: TrainingDay
+
+    init(_ first: TrainingDay, _ last: TrainingDay) {
+        self.first = first
+        self.last = last
+    }
+
+    /// "Wed 2 Dec", "30 Nov – 6 Dec".
+    var text: String { first == last ? BlockText.day(first) : "\(BlockText.date(first)) – \(BlockText.date(last))" }
+}
+
+/// The record a fact names, for a later tool call or a change. It stays on the phone.
+public enum CoachLink: Hashable, Sendable {
+    case exercise(String)
+    case lift(LiftID)
+    case workout(UUID)
+    case session(BlockSessionPlace)
+}
+
+public struct CoachFact: Equatable, Sendable {
+    /// Unique in a conversation. Facts are numbered per call and per set of classes, so the IDs of one set say nothing
+    /// about how many facts of another there are.
+    public let id: String
+    /// The tool call it came from, from 1.
+    public let call: Int
+    public let kind: CoachFactKind
+    public let value: CoachValue
+    public let classes: Set<CoachClass>
+    /// Nil for all sports together, and where there is no sport.
+    public let sport: Sport?
+    public let period: CoachPeriod?
+    /// The ID of the fact with the name of what this one is about.
+    public let about: String?
+    /// That name, for the screen only.
+    public let subject: String?
+    /// The IDs of the records it was made from. They stay on the phone.
+    public let sources: [String]
+    public let link: CoachLink?
+
+    /// As the app writes it in an answer. A figure always says what it is and when it was, so words around it cannot
+    /// make another figure of it: "30 kg each × 8 (Press, best set, Mon 7 Dec)".
+    public var shown: String {
+        switch value {
+        case .text, .day: return value.text
+        default: break
+        }
+        var details: [String] = []
+        if let subject { details.append(subject) }
+        if let sport { details.append(ProgressText.sport(sport)) }
+        details.append(kind.rawValue)
+        if let period { details.append(period.text) }
+        return "\(value.text) (\(details.joined(separator: ", ")))"
+    }
+}
+
+/// The facts of one tool call, in order.
+struct CoachSheet {
+    let call: Int
+    private(set) var facts: [CoachFact] = []
+    private var counts: [String: Int] = [:]
+
+    init(call: Int) {
+        self.call = call
+    }
+
+    /// `classes` is fixed per kind of fact and never depends on what was found: whether a total has a run in it would
+    /// tell of the run.
+    @discardableResult
+    mutating func add(
+        _ kind: CoachFactKind, _ value: CoachValue, _ classes: Set<CoachClass>, sport: Sport? = nil,
+        period: CoachPeriod? = nil, about: CoachFact? = nil, sources: [String] = [], link: CoachLink? = nil
+    ) -> CoachFact {
+        let group = CoachClass.allCases.filter { item -> Bool in classes.contains(item) }
+            .map { item -> String in String(item.rawValue.prefix(1)) }.joined()
+        let number = (counts[group] ?? 0) + 1
+        counts[group] = number
+        let fact = CoachFact(
+            id: "\(call)-\(group)-\(number)", call: call, kind: kind, value: value, classes: classes, sport: sport,
+            period: period, about: about?.id, subject: about?.value.text, sources: sources, link: link)
+        facts.append(fact)
+        return fact
+    }
+}

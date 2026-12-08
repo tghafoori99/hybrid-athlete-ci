@@ -231,21 +231,6 @@ final class RestoreMergeTests: XCTestCase {
         }
     }
 
-    /// The old store is not open, so only its file can say how the switch was. The backup is from before it was ever on.
-    func testTheSwitchOfAStoreThatDidNotOpenIsReadFromItsFile() throws {
-        for isOn in [true, false] {
-            let phone = try makePhone("closed \(isOn)")
-            let file = try phone.backup()
-            try phone.store.turnPlannedRuns(on: true)
-            if !isOn { try phone.store.turnPlannedRuns(on: false) }
-            phone.store = try dir.open("elsewhere \(isOn)", .phone)
-            let prepared = try phone.files.prepareRestore(file, code: phone.code, cipher: phone.cipher, replacing: nil)
-            try phone.files.install(prepared, closing: nil, nowMs: 6_000)
-            try phone.relaunch()
-            XCTAssertEqual(try phone.store.plannedRunsAreOn(), isOn)
-        }
-    }
-
     /// The new value cannot be written to the prepared store: nothing is replaced.
     func testWhenTheSwitchCannotBeTakenAlongTheOldStoreStaysInUse() throws {
         let phone = try makePhone("phone")

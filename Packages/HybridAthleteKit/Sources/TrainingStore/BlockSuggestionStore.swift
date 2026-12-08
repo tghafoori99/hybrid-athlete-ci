@@ -243,7 +243,7 @@ enum SuggestionRecords {
     }
 
     /// The exercises and workouts as `planLibrary` reads them, without gyms, use and what the watch has.
-    private static func library(_ db: Database) throws -> PlanLibrary {
+    static func library(_ db: Database) throws -> PlanLibrary {
         var exercises: [LibraryExercise] = []
         for row in try Row.fetchAll(db, sql: "SELECT * FROM library_exercise ORDER BY name COLLATE NOCASE, id") {
             let archivedAtMs: Int64? = row["archived_at_ms"]
