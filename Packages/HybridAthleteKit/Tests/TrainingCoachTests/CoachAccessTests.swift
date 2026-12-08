@@ -182,6 +182,19 @@ final class CoachAccessTests: XCTestCase {
         XCTAssertEqual(events.all, ["start", "off"])
     }
 
+    /// Why the message did not go out, or nil.
+    private static func send(_ message: CoachOutgoing, by meter: CoachMeter, isCancelled: Bool) async -> CoachFailure? {
+        if isCancelled { cancelThisTask() }
+        do {
+            _ = try await meter.reply(to: message)
+            return nil
+        } catch let stop as CoachStop {
+            return stop.failure
+        } catch {
+            return nil
+        }
+    }
+
     /// The task is cancelled before its message, or while the reservation goes to the drive.
     func testAStoppedQuestionStartsNothingAndCostsNothing() async throws {
         for isDuringTheFlush in [false, true] {
@@ -193,19 +206,13 @@ final class CoachAccessTests: XCTestCase {
             try CoachPhone.turnOn(phone.access(), info)
             let drive = Drive(onFlush: { () -> Void in
                 events.add("flush")
-                if isDuringTheFlush { Self.cancelThisTask() }
+                if isDuringTheFlush { CoachAccessTests.cancelThisTask() }
             })
             let access = phone.access(drive.calls)
             let meter = CoachMeter(provider: provider, info: info, access: access, turn: access.turn)
             let message = try CoachGate.message(question: Self.question, turns: [], policy: CoachDesk.policy)
             let sending = Task { () -> CoachFailure? in
-                if !isDuringTheFlush { Self.cancelThisTask() }
-                do {
-                    _ = try await meter.reply(to: message)
-                    return nil
-                } catch {
-                    return (error as? CoachStop)?.failure
-                }
+                await CoachAccessTests.send(message, by: meter, isCancelled: !isDuringTheFlush)
             }
             let failure = await sending.value
             XCTAssertEqual(failure, .cancelled)
