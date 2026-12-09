@@ -154,6 +154,28 @@ final class CoachAccessTests: XCTestCase {
         XCTAssertEqual(conversation.engine?.limits.time, .seconds(60))
     }
 
+    /// F5-04b: a failure that provably cost nothing gives the reservation back, and the engine reads the failure inside
+    /// it. Any other failure keeps the reservation.
+    func testOnlyAnUnchargedFailureGivesTheReservationBack() async throws {
+        let cases: [(error: any Error, failure: CoachFailure, spent: Int64)] = [
+            (CoachUncharged(CoachProviderError.refusedKey), .refusedKey, 0),
+            (CoachUncharged(CoachProviderError.rateLimited), .rateLimited, 0),
+            (CoachUncharged(CoachProviderError.unavailable), .unavailable, 0),
+            (CoachUncharged(CoachProviderError.noAnswer), .noAnswer, 0),
+            (CoachProviderError.refusedKey, .refusedKey, 100), (CoachProviderError.unavailable, .unavailable, 100),
+            (CoachProviderError.noAnswer, .noAnswer, 100), (CoachProviderError.declined, .declined, 100),
+        ]
+        for item in cases {
+            let phone = try CoachPhone()
+            let desk = phone.desk(FailingProvider(error: item.error))
+            try CoachPhone.turnOn(desk.access, desk.info)
+            let result = await ask(desk, phone)
+            XCTAssertEqual(result, .failed(item.failure), "\(item.error)")
+            XCTAssertEqual(desk.state.spent, money(item.spent), "\(item.error)")
+            XCTAssertEqual(phone.access().state(for: desk.info).spent, money(item.spent), "kept: \(item.error)")
+        }
+    }
+
     func testNoMessageBeginsAfterTurningOffHasReturned() async throws {
         let phone = try CoachPhone()
         let access = phone.access()
@@ -737,4 +759,20 @@ private struct PlainCipher: BackupCipher {
         guard Data(sealed.suffix(16)) == sum([plain, secret, salt, header], 16) else { throw BackupProblem.damaged }
         return plain
     }
+}
+
+/// Every call fails with its one error; each reply could cost 100 millionths.
+private struct FailingProvider: CoachPaidProvider {
+    struct Call: CoachPaidCall {
+        let error: any Error
+
+        func reply() async throws -> CoachPaidReply { throw error }
+        func cancel() {}
+    }
+
+    let error: any Error
+    let info = CoachProviderInfo(id: "made-up", name: "Made-up AI")
+
+    func mostCost(of message: CoachOutgoing) -> CoachMoney { CoachMoney(millionths: 100) }
+    func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall { Call(error: error) }
 }

@@ -8,7 +8,8 @@ import TrainingCoach
 // shared/model-migration.md. Claude Opus 5.5's cache writes ($5, five minutes) and reads ($0.20):
 // shared/model-migration.md, "What carries over unchanged from Claude Opus 5". Claude Opus 4.8's cache writes (1.25
 // times input, five minutes): shared/prompt-caching.md, "Economics". Its cache reads (0.1 times input on every model
-// not named otherwise): shared/model-migration.md, the pricing of Claude Fable 5.1.
+// not named otherwise): shared/model-migration.md, the pricing of Claude Fable 5.1. US-only inference costs 1.1 times
+// every rate: shared/google-cloud-anthropic-managed.md, "the same 1.1x multiplier as on the Claude API".
 
 struct ClaudeRates: Equatable, Sendable {
     let model: String
@@ -42,35 +43,24 @@ struct ClaudeTokens: Decodable, Equatable, Sendable {
     }
 }
 
-/// A reply's `usage`. With a fallback, `iterations` has every attempt and the top level only the last one.
+/// A reply's `usage`.
 struct ClaudeUsage: Decodable, Sendable {
-    struct Attempt: Decodable, Sendable {
-        let type: String?
-        let model: String?
-        let tokens: ClaudeTokens
-
-        private enum Key: String, CodingKey {
-            case type, model
-        }
-
-        init(from decoder: any Decoder) throws {
-            let values = try decoder.container(keyedBy: Key.self)
-            type = try values.decodeIfPresent(String.self, forKey: .type)
-            model = try values.decodeIfPresent(String.self, forKey: .model)
-            tokens = try ClaudeTokens(from: decoder)
-        }
-    }
-
     let tokens: ClaudeTokens
-    let iterations: [Attempt]?
+    /// Where it ran, which sets the price: "global" or "us".
+    let geography: String?
+    /// It has `iterations`: more than one attempt, or a record of them, which this package does not price.
+    let hasAttempts: Bool
 
     private enum Key: String, CodingKey {
+        case geography = "inference_geo"
         case iterations
     }
 
     init(from decoder: any Decoder) throws {
         tokens = try ClaudeTokens(from: decoder)
-        iterations = try decoder.container(keyedBy: Key.self).decodeIfPresent([Attempt].self, forKey: .iterations)
+        let values = try decoder.container(keyedBy: Key.self)
+        geography = try? values.decodeIfPresent(String.self, forKey: .geography)
+        hasAttempts = values.contains(.iterations)
     }
 }
 
@@ -81,13 +71,17 @@ enum ClaudePrices {
         model: ClaudeRequest.fallback, input: 5_000_000, output: 25_000_000, cacheWrite: 6_250_000, cacheRead: 500_000)
     /// Every model a request can run on. After a refusal the fallback runs in the same request, and both can be paid.
     static let all = [opus, fallback]
+    /// Each rate times this, in tenths: 1.0 where it ran anywhere, 1.1 where it ran only in the US.
+    static let geographies: [String: Int64] = ["global": 10, "us": 11]
+    /// The highest of them, for the most.
+    static let highestGeography: Int64 = 11
     /// Tokens of a request beyond its bytes: roles, the schema as the model sees it, and the like. Generous.
     static let overhead: Int64 = 4_096
     /// More of one kind in one reply is no count to trust.
     static let mostTokens: Int64 = 10_000_000
 
     /// Every model's whole attempt: the input as many tokens as it has bytes, all at its highest input rate, and
-    /// `max_tokens` of output. Never below what a reply can cost.
+    /// `max_tokens` of output, everything at the highest geography. Never below what a reply can cost.
     static func most(for message: CoachOutgoing) -> CoachMoney {
         let input = Int64(message.data.count) + ClaudeRequest.fixedBytes + overhead
         var parts: Int64 = 0
@@ -95,37 +89,27 @@ enum ClaudePrices {
             let highest = max(rates.input, rates.cacheWrite, rates.cacheRead)
             parts += input * highest + ClaudeRequest.maxTokens * rates.output
         }
-        return money(parts)
+        return money(parts, tenths: highestGeography)
     }
 
-    /// From the reply's usage and the model of each attempt. Nil when either is missing or unknown: then the meter
-    /// keeps the most it could cost.
-    static func cost(of usage: ClaudeUsage, model: String?) -> CoachMoney? {
-        var attempts: [(tokens: ClaudeTokens, model: String?)] = [(usage.tokens, model)]
-        if let iterations = usage.iterations, !iterations.isEmpty {
-            attempts = iterations.map { attempt -> (tokens: ClaudeTokens, model: String?) in
-                (attempt.tokens, attempt.model ?? ranOn(attempt.type))
-            }
-        }
-        guard attempts.count <= 4 else { return nil }
-        var parts: Int64 = 0
-        for attempt in attempts {
-            guard let known = attempt.model.flatMap({ name -> ClaudeRates? in rates(for: name) }),
-                  let part = price(attempt.tokens, at: known)
-            else { return nil }
-            parts += part
-        }
-        return money(parts)
+    /// Only for one attempt on the requested model, with every count and its geography. Anything else, a fallback
+    /// above all, is nil: then the meter keeps the most it could cost.
+    static func cost(of usage: ClaudeUsage, model: String?, fellBack: Bool) -> CoachMoney? {
+        guard !fellBack, !usage.hasAttempts else { return nil }
+        guard let model, isRequested(model) else { return nil }
+        guard let tenths = usage.geography.flatMap({ name -> Int64? in geographies[name] }) else { return nil }
+        guard let parts = price(usage.tokens, at: opus) else { return nil }
+        return money(parts, tenths: tenths)
     }
 
-    /// The model's own name, or the same with its date: "claude-opus-5-5-20261101".
-    static func rates(for model: String) -> ClaudeRates? {
-        all.first { rates -> Bool in model == rates.model || isSnapshot(model, of: rates.model) }
+    /// The requested model's own name, or the same with its date: "claude-opus-5-5-20261101".
+    static func isRequested(_ model: String) -> Bool {
+        model == opus.model || isSnapshot(model, of: opus.model)
     }
 
     /// Part of a millionth counts as a whole one.
-    static func money(_ parts: Int64) -> CoachMoney {
-        CoachMoney(millionths: (parts + 999_999) / 1_000_000)
+    static func money(_ parts: Int64, tenths: Int64) -> CoachMoney {
+        CoachMoney(millionths: (parts * tenths + 9_999_999) / 10_000_000)
     }
 
     private static func isSnapshot(_ model: String, of name: String) -> Bool {
@@ -134,20 +118,11 @@ enum ClaudePrices {
         return date.count == 8 && date.allSatisfy { sign -> Bool in sign.isASCII && sign.isNumber }
     }
 
-    /// An attempt that does not name its model: the requested one, or after a refusal the one fallback.
-    private static func ranOn(_ type: String?) -> String? {
-        switch type {
-        case "message"?: return ClaudeRequest.model
-        case "fallback_message"?: return ClaudeRequest.fallback
-        default: return nil
-        }
-    }
-
-    /// In millionths of a dollar times a million.
+    /// In millionths of a dollar times a million. Every count is needed: one that is missing is not known.
     private static func price(_ tokens: ClaudeTokens, at rates: ClaudeRates) -> Int64? {
-        guard let input = tokens.input, let output = tokens.output else { return nil }
-        let written = tokens.cacheWrite ?? 0
-        let read = tokens.cacheRead ?? 0
+        guard let input = tokens.input, let output = tokens.output, let written = tokens.cacheWrite,
+              let read = tokens.cacheRead
+        else { return nil }
         let counts = [input, output, written, read]
         guard counts.allSatisfy({ count -> Bool in count >= 0 && count <= mostTokens }) else { return nil }
         return input * rates.input + output * rates.output + written * rates.cacheWrite + read * rates.cacheRead

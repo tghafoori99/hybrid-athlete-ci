@@ -29,6 +29,17 @@ public protocol CoachPaidCall: Sendable {
     func cancel()
 }
 
+/// F5-04b: a failure of a call that provably cost nothing, such as one that was never sent. The meter gives the
+/// reservation back and passes on the failure inside. Any other failure keeps the reservation.
+public struct CoachUncharged: Error {
+    /// What the engine reads.
+    public let error: any Error
+
+    public init(_ error: any Error) {
+        self.error = error
+    }
+}
+
 public struct CoachPaidReply: Sendable {
     /// In the form of `CoachReply`.
     public let data: Data
@@ -54,11 +65,17 @@ struct CoachMeter: CoachProvider {
         let pass = try access.pass(
             turn, for: info, most: { () -> CoachMoney in provider.mostCost(of: message) },
             start: { key -> any CoachPaidCall in provider.start(message, key: key) })
-        // After a failure or without a cost the most it can cost stays counted.
-        let reply = try await withTaskCancellationHandler {
-            try await pass.call.reply()
-        } onCancel: {
-            pass.call.cancel()
+        // After a failure or without a cost the most it can cost stays counted, unless the call cost nothing.
+        let reply: CoachPaidReply
+        do {
+            reply = try await withTaskCancellationHandler {
+                try await pass.call.reply()
+            } onCancel: {
+                pass.call.cancel()
+            }
+        } catch let uncharged as CoachUncharged {
+            access.settle(pass, .zero)
+            throw uncharged.error
         }
         if let cost = reply.cost { access.settle(pass, cost) }
         return reply.data

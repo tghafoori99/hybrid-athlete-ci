@@ -21,6 +21,8 @@ enum ClaudeRequest {
     /// Thinking is always on for this model and counts towards it; see the builder's notes of F5-04b.
     static let maxTokens: Int64 = 16_000
     static let effort = "medium"
+    /// Seconds without data before a request fails: as long as a conversation may take, `ClaudeProvider.limits`.
+    static let timeout: TimeInterval = 180
 
     /// Stable: no date, name or record in it, so that it can be cached.
     static let system = """
@@ -64,9 +66,9 @@ enum ClaudeRequest {
     /// fewer than its tokens.
     static let fixedBytes: Int64 = Int64((try? body(text: "").count) ?? 1_000_000)
 
-    /// The key goes in its header and nowhere else.
+    /// The key goes in its header and nowhere else. Only `ClaudeCall.begin` and tests make one, and none keeps it.
     static func make(_ message: CoachOutgoing, key: CoachKey) throws -> URLRequest {
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue(key.reveal(), forHTTPHeaderField: "x-api-key")
         request.setValue(version, forHTTPHeaderField: "anthropic-version")
