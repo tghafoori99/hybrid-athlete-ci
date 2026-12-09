@@ -32,7 +32,7 @@ struct StubRequest: Sendable {
 
 /// Every request of a session with this protocol class ends here, so no test reaches the network. A test tells its
 /// requests from those of earlier tests by the made-up key it used.
-final class ClaudeStub: URLProtocol, @unchecked Sendable {
+final class ClaudeStub: URLProtocol {
     private static let state = StubState()
 
     /// The app's own provider, with only the protocol class put in.
@@ -70,7 +70,7 @@ final class ClaudeStub: URLProtocol, @unchecked Sendable {
         case .offline:
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
         case .failing(let code):
-            client?.urlProtocol(self, didFailWithError: URLError(URLError.Code(rawValue: code)))
+            client?.urlProtocol(self, didFailWithError: URLError(Self.code(code)))
         case .hang:
             break
         }
@@ -88,6 +88,15 @@ final class ClaudeStub: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {
         Self.state.stop(request.value(forHTTPHeaderField: "x-api-key") ?? "")
+    }
+
+    /// A code from its raw value: on Linux the initializer can fail, on Apple's systems it cannot.
+    private static func code(_ rawValue: Int) -> URLError.Code {
+        #if canImport(FoundationNetworking)
+        return URLError.Code(rawValue: rawValue) ?? .unknown
+        #else
+        return URLError.Code(rawValue: rawValue)
+        #endif
     }
 
     /// On Apple's systems the body comes as a stream.
