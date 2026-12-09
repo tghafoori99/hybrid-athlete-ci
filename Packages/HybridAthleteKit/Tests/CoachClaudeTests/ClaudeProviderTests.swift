@@ -748,9 +748,11 @@ final class ClaudeProviderTests: XCTestCase {
         XCTAssertEqual(reply.data, Data(#"{"answer":"no"}"#.utf8))
         XCTAssertNil(CoachReply(reply.data), "the engine's brokenMessage")
 
+        // Two good replies, so that taking either of them would show.
         let twice = Self.success.replacingOccurrences(
             of: #"{"type": "thinking", "thinking": "", "signature": "made-up"}"#,
-            with: #"{"type": "text", "text": "{}"}"#)
+            with: #"{"type": "text", "text": "{\"reply\":{\"answer\":[{\"words\":\"First.\"}]}}"}"#)
+        XCTAssertNotEqual(twice, Self.success)
         let two = try await ask(.http(200, twice), key: "test-key-twice")
         XCTAssertEqual(two.data, Data(), "two texts are no reply the engine can read")
 
@@ -778,7 +780,7 @@ final class ClaudeProviderTests: XCTestCase {
         }
     }
 
-    /// The object under `reply`, read as JSON and written again, whatever its spacing, escapes or signs.
+    /// The object under `reply`, exactly as Claude wrote it, whatever its spacing, escapes or signs.
     func testTheReplyIsUnwrapped() {
         let replies: [(text: String, reply: CoachReply)] = [
             (#"{"reply":{"answer":[{"words":"Well done."}]}}"#, .answer([.words("Well done.")], nil)),
@@ -796,25 +798,80 @@ final class ClaudeProviderTests: XCTestCase {
         }
         XCTAssertEqual(
             ClaudeAnswer.unwrap(Data(#"{"reply":{"answer":[{"words":"Well done."}]}}"#.utf8)), Data(Self.wellDone.utf8))
+        let spaced = #"{ "answer" : [ { "words" : "Well done." } ] , "change" : null }"#
+        XCTAssertEqual(ClaudeAnswer.unwrap(Data(" {\"reply\" :  \(spaced)\n}".utf8)), Data(spaced.utf8))
+        let numbers = #"{"calls":[{"tool":"check_session_fits","workout":"1-p-1","minutes":-0.5e+2}]}"#
+        XCTAssertEqual(ClaudeAnswer.unwrap(Data(#"{"reply":\#(numbers)}"#.utf8)), Data(numbers.utf8))
     }
 
-    /// Anything but the one key over one object is no reply. What Foundation lets by, the engine still checks.
+    /// Anything but strict JSON of the one key over one object is no reply: also what Foundation would let by.
     func testAnythingElseIsNoReply() {
+        let well = #"{"answer":[{"words":"Well done."}]}"#
         let texts = [
             "", "{}", Self.wellDone, #"{"reply":{}"#, #"{"reply":{}}}"#, #"{"reply":{},"more":1}"#,
             #"{"more":1,"reply":{}}"#, #"{"reply":[]}"#, #"{"reply":"{}"}"#, #"{"reply":null}"#, #"{"Reply":{}}"#,
             #"{"reply":{"answer":"}"}"#, #"[{"reply":{}}]"#, #"{"reply":{}} x"#, #"x{"reply":{}}"#, #"{"reply":{]}"#,
             #"{"reply":[}}"#, #""reply""#, "null",
+            // Trailing commas: in the wrapper, in an object of the reply, in an array of the reply.
+            #"{"reply":\#(well),}"#, #"{"reply":{"answer":[{"words":"Well done."}],}}"#,
+            #"{"reply":{"answer":[{"words":"Well done."},]}}"#, #"{"reply":{"answer":[{"words":"Well done.",}]}}"#,
+            #"{,"reply":\#(well)}"#, #"{"reply":{"answer":[,{"words":"Well done."}]}}"#,
+            // `reply` twice, written alike or escaped.
+            #"{"reply":\#(well),"reply":\#(well)}"#, #"{"reply":\#(well),"re\u0070ly":\#(well)}"#,
+            #"{"reply":{},"reply":\#(well)}"#,
+            // Other JSON that is not JSON.
+            #"{'reply':\#(well)}"#, #"{reply:\#(well)}"#, #"{"reply":{"answer":[{"words":'Well'}]}}"#,
+            #"{"reply":{"calls":[{"tool":"get_training_summary","weeks":04}]}}"#,
+            #"{"reply":{"calls":[{"tool":"get_training_summary","weeks":4.}]}}"#,
+            #"{"reply":{"calls":[{"tool":"get_training_summary","weeks":+4}]}}"#,
+            #"{"reply":{"calls":[{"tool":"get_training_summary","weeks":NaN}]}}"#,
+            #"{"reply":{"answer":[{"words":"Bad \x escape"}]}}"#, #"{"reply":{"answer":[{"words":"\u00e"}]}}"#,
+            "{\"reply\":{\"answer\":[{\"words\":\"A\ttab\"}]}}", #"{"reply":{"answer":[{"words":"Open}]}}"#,
+            #"{"reply":{"answer":[{"words":"Well done."}]}} // note"#, #"{"reply":{"answer":[true,]}}"#,
+            #"{"reply":{"answer":[tru]}}"#, #"{"reply":{"x":}}"#, #"{"reply":{"x" 1}}"#,
+            String(repeating: "[", count: 70) + String(repeating: "]", count: 70),
+            #"{"reply":"# + String(repeating: #"{"a":"#, count: 70) + "1" + String(repeating: "}", count: 71),
         ]
         for text in texts { XCTAssertEqual(ClaudeAnswer.unwrap(Data(text.utf8)), Data(), text) }
-        let lenient = [
-            #"{"reply":{"answer":[{"words":"Well done."},]}}"#, #"{"reply":{"answer":[{"words":"Well done."}],}}"#,
-            #"{"reply":{"answer":[{"words":"Well done."}]},}"#,
-            #"{"reply":{"answer":[{"words":"Well done."}]},"reply":{"answer":[{"words":"Well done."}]}}"#,
+    }
+
+    /// The engine checks the size of what Claude wrote: padding inside the reply counts.
+    func testTheEngineSeesTheReplyAsWritten() async throws {
+        let limit = CoachLimits().messageBytes
+        let padding = String(repeating: " ", count: limit)
+        let padded = Self.success.replacingOccurrences(
+            of: #"{\"reply\":{\"answer\":[{\"words\":\"Well done.\"}]}}"#,
+            with: #"{\"reply\":{\"answer\":[{\"words\":\"Well done.\"}]\#(padding)}}"#)
+        XCTAssertNotEqual(padded, Self.success)
+        let large = try await ask(.http(200, padded), key: "test-key-padded")
+        XCTAssertEqual(large.data, Data(#"{"answer":[{"words":"Well done."}]\#(padding)}"#.utf8))
+        XCTAssertGreaterThan(large.data.count, limit, "the engine's size check refuses it: a broken message")
+        XCTAssertNotNil(CoachReply(large.data), "only its size is wrong")
+        let small = try await ask(.http(200, Self.success), key: "test-key-unpadded")
+        XCTAssertLessThanOrEqual(small.data.count, limit)
+    }
+
+    /// Bytes or a response came back: the service was reached, so the call keeps its reservation, whatever the error.
+    func testAReachedServiceKeepsTheReservation() throws {
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: ClaudeRequest.endpoint, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:]))
+        let some = Data(#"{"id": "msg_made_up", "#.utf8)
+        let cases: [(data: Data?, response: URLResponse?, code: URLError.Code, isUncharged: Bool)] = [
+            (some, response, .notConnectedToInternet, false), (Data(), response, .timedOut, false),
+            (some, nil, .networkConnectionLost, false), (Data(), response, .cannotConnectToHost, false),
+            (nil, response, .notConnectedToInternet, false), (some, nil, .dnsLookupFailed, false),
+            (some, nil, .notConnectedToInternet, false),
+            (Data(), nil, .notConnectedToInternet, true), (nil, nil, .cannotFindHost, true),
         ]
-        for text in lenient {
-            let data = ClaudeAnswer.unwrap(Data(text.utf8))
-            XCTAssertTrue(data.isEmpty || CoachReply(data) == .answer([.words("Well done.")], nil), text)
+        for item in cases {
+            do {
+                _ = try ClaudeAnswer.reply(item.data, item.response, URLError(item.code))
+                XCTFail("a reply from an error")
+            } catch {
+                let opened = Self.opened(error)
+                XCTAssertEqual(opened.error as? CoachProviderError, .unavailable, "\(item.code.rawValue)")
+                XCTAssertEqual(opened.isUncharged, item.isUncharged, "\(item.code.rawValue) \(item)")
+            }
         }
     }
 
