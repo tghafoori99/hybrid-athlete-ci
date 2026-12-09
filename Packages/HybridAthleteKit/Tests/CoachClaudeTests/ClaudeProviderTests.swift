@@ -390,10 +390,12 @@ final class ClaudeProviderTests: XCTestCase {
     }
 
     /// A redirect that comes back is a failure, and nothing more is sent.
+    /// A key per case: both places have 37 characters, so their length cannot tell them apart.
     func testARedirectIsAFailure() async throws {
         for status in [307, 308] {
-            for place in ["https://api.anthropic.com/v1/messages", "https://elsewhere.example/v1/messages"] {
-                let key = "test-key-moved-\(status)-\(place.count)"
+            let places = ["https://api.anthropic.com/v1/messages", "https://elsewhere.example/v1/messages"]
+            for (index, place) in places.enumerated() {
+                let key = "test-key-moved-\(status)-\(index)"
                 let error = Self.opened(await failure(.redirect(status, place), key: key))
                 XCTAssertEqual(error.error as? CoachProviderError, .noAnswer, "\(status) \(place)")
                 XCTAssertFalse(error.isUncharged)
