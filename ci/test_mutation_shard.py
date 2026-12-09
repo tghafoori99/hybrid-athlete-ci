@@ -297,15 +297,22 @@ class ChangedSelection(unittest.TestCase):
         self.assertIsNone(mc.load_entries(b"raise SystemExit(3)\n", "kit"))
         self.assertIsNone(mc.load_entries(b"SETS = {}\n", "kit"))
         self.assertIsNone(mc.load_entries(b"def (\n", "kit"))
+        self.assertIsNone(mc.load_entries(b'SETS = {"kit": (".", [("A1", "r", "f", "a")])}\n', "kit"))
         self.assertEqual(mc.load_entries(b'SETS = {"kit": (".", [("A1", "r", "f", "a", "b")])}\n', "kit"),
                          [("A1", "r", "f", "a", "b")])
+        self.assertEqual(mc.load_entries(SCRIPT.read_bytes(), "kit"), [tuple(m) for m in KIT_ENTRIES])
 
 
 class PlanDigest(unittest.TestCase):
-    def test_the_digest_is_the_sha256_of_the_ids_in_order(self):
-        self.assertEqual(mc.digest(ENTRIES[:2]), hashlib.sha256(b"A1\nA2").hexdigest())
+    def test_the_digest_is_the_sha256_of_the_ids_as_a_json_array_in_order(self):
+        self.assertEqual(mc.digest(ENTRIES[:2]), hashlib.sha256(b'["A1","A2"]').hexdigest())
         self.assertNotEqual(mc.digest(ENTRIES[:2]), mc.digest(ENTRIES[1::-1]), "order counts")
         self.assertNotEqual(mc.digest(KIT), mc.digest(KIT[:-1]), "a lost mutation counts")
+
+    def test_the_digest_keeps_the_boundaries_between_ids(self):
+        ids = lambda *names: [(name, "rule", "f", "a", "b") for name in names]
+        self.assertNotEqual(mc.digest(ids("A\nB", "C")), mc.digest(ids("A", "B\nC")))
+        self.assertNotEqual(mc.digest(ids('A","B')), mc.digest(ids("A", "B")))
 
     def test_a_shard_runs_only_the_plan_it_was_given(self):
         plan = json.loads(check("--plan").stdout.strip().splitlines()[-1])
@@ -351,11 +358,36 @@ class CanonicalPaths(unittest.TestCase):
     def test_other_spellings_of_a_path_are_refused(self):
         for rel in ["./" + PKG + "/Sources/Alpha/One.swift", PKG + "/Sources/../Sources/Alpha/One.swift",
                     PKG + "\\Sources\\Alpha\\One.swift", "/" + PKG + "/Sources/Alpha/One.swift",
-                    PKG + "//Sources/Alpha/One.swift", PKG + "/Sources/./Alpha/One.swift", ""]:
+                    PKG + "//Sources/Alpha/One.swift", PKG + "/Sources/./Alpha/One.swift", "",
+                    "C:/Repo/" + PKG + "/Sources/Alpha/One.swift", "C:" + PKG + "/Sources/Alpha/One.swift",
+                    "file:" + PKG + "/Sources/Alpha/One.swift"]:
             with self.subTest(rel=rel):
                 problems = mc.path_problems([("Z1", "rule", rel, "a", "b")])
                 self.assertEqual(len(problems), 1)
                 self.assertIn("Z1", problems[0])
+
+    def test_a_path_through_a_symlink_is_refused(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name) / "repo"
+        source = root / PKG / "Sources" / "Alpha" / "One.swift"
+        source.parent.mkdir(parents=True)
+        source.write_text("let one_a = 1\n", encoding="utf-8")
+        (root / "ci").mkdir()
+        outside = Path(folder.name) / "outside.swift"
+        outside.write_text("let x = 1\n", encoding="utf-8")
+        try:
+            (root / "ci" / "link.swift").symlink_to(source)
+            (root / "Linked").symlink_to(root / PKG, target_is_directory=True)
+            (root / "ci" / "out.swift").symlink_to(outside)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"symlinks cannot be made here: {error}")
+        self.assertEqual(mc.path_problems([("A1", "rule", PKG + "/Sources/Alpha/One.swift", "a", "b")], root), [])
+        for rel in ["ci/link.swift", "Linked/Sources/Alpha/One.swift", "ci/out.swift"]:
+            with self.subTest(rel=rel):
+                problems = mc.path_problems([("Z1", "rule", rel, "a", "b")], root)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("symlink", problems[0])
 
     def test_command_line_check_refuses_a_path_that_is_not_canonical(self):
         code = ("import importlib.util, sys; "
@@ -417,10 +449,33 @@ class HarnessChange(unittest.TestCase):
         self.assertTrue(mc.harness_changed(source, source.replace('["Packages/HybridAthleteKit"]', '["."]')))
         self.assertFalse(mc.harness_changed(source, source.replace('"a", "b"', '"a", "c"')))
 
+    def test_a_value_read_through_globals_is_the_harness(self):
+        # Review of fix round 1: each changes only the value read dynamically, and selected nothing.
+        entry_list = ('REF_DATA = [("R1", "rule", "Sources/x.swift", "a", "PkgA")]\n'
+                      'KIT_DATA = [("K1", "rule", "Pkg/x.swift", "b", "c")]\n'
+                      'SETS = {"reference": (".", REF_DATA), "kit": (globals()["REF_DATA"][0][4], KIT_DATA)}\n')
+        self.assertTrue(mc.harness_changed(entry_list, entry_list.replace('"PkgA"', '"PkgB"')))
+        constant = ('import builtins\n'
+                    'ROOT_SETTING = "PkgA"\n'
+                    'DATA = [("A1", "rule", "x.swift", "a", "b")]\n'
+                    'SETS = {"kit": (builtins.globals()["ROOT_SETTING"], DATA)}\n')
+        self.assertTrue(mc.harness_changed(constant, constant.replace('"PkgA"', '"PkgB"')))
+
+    def test_any_dynamic_access_makes_every_statement_the_harness(self):
+        uses = ['getattr(re, "KIT_A")', "G = globals()", "import builtins\nG = builtins.globals()",
+                "setattr(re, 'X', 1)", "V = vars()", "L = locals()", "E = eval('1')", "exec('1')",
+                "C = compile('1', 'f', 'eval')", "M = __import__('re')", "import importlib",
+                "from builtins import eval as e", "D = re.__dict__", "import sys\nS = sys.modules",
+                "B = __builtins__", "F = re.purge('globals')", "N = ['vars']"]
+        for use in uses:
+            with self.subTest(use=use):
+                source = HARNESS + use + "\n"
+                self.assertTrue(mc.harness_changed(source, source.replace('"x", "y"', '"x", "z"')), "entry list")
+                self.assertTrue(mc.harness_changed(source, source.replace('/Sources/A/a.swift', '/Sources/A/b.swift')),
+                                "path constant")
+
     def test_unfamiliar_shapes_are_the_harness(self):
         cases = {
-            "a constant read through getattr": HARNESS + 'getattr(re, "KIT_A")\n',
-            "a constant read through globals()": HARNESS + 'G = globals()\n',
             "an entry list read by the code": HARNESS + "COUNT = len(LIST)\n",
             "an entry that is not a 5-tuple": HARNESS.replace('"x", "y"),', '"x"),'),
             "an entry with a computed text": HARNESS.replace('"x", "y"),', '"x", "y".upper()),'),
@@ -456,22 +511,33 @@ class HarnessChange(unittest.TestCase):
 
 
 def script_with(entries, tail=""):
-    """This script with the kit entries replaced by entries (and tail added at the end)."""
+    """This script with the kit entries replaced by entries, no aliases, and tail added at the end."""
     source = SCRIPT.read_text(encoding="utf-8")
-    node = next(n for n in ast.parse(source).body if mc._assigned(n) == "NATIVE_STORE")
     lines = source.splitlines(keepends=True)
     items = "".join(f"    ({m[0]!r}, {m[1]!r}, KIT + {m[2][len(PKG):]!r}, {m[3]!r}, {m[4]!r}),\n" for m in entries)
-    return "".join(lines[:node.lineno - 1]) + "NATIVE_STORE = [\n" + items + "]\n" + "".join(lines[node.end_lineno:]) + tail
+    replace = {"NATIVE_STORE": "NATIVE_STORE = [\n" + items + "]\n",
+               "ALIASES": 'ALIASES = {"reference": {}, "kit": {}}\n'}
+    nodes = [n for n in ast.parse(source).body if mc._assigned(n) in replace]
+    for node in sorted(nodes, key=lambda n: n.lineno, reverse=True):
+        lines[node.lineno - 1:node.end_lineno] = [replace[mc._assigned(node)]]
+    return "".join(lines) + tail
 
 
 @unittest.skipIf(shutil.which("git") is None, "git is not installed")
 class ChangedSinceWithGit(unittest.TestCase):
     """changed_since in a real repository of two commits, through a copy of this script in it."""
     ENTRIES = [
-        ("A1", "rule", PKG + "/Sources/Alpha/One.swift", "a", "b"),
-        ("A2", "rule", PKG + "/Sources/Alpha/Two.swift", "c", "d"),
-        ("B1", "rule", PKG + "/Sources/Beta/One.swift", "e", "f"),
+        ("A1", "rule", PKG + "/Sources/Alpha/One.swift", "one_a = 1", "one_a = 0"),
+        ("A2", "rule", PKG + "/Sources/Alpha/Two.swift", "two_a = 2", "two_a = 0"),
+        ("B1", "rule", PKG + "/Sources/Beta/One.swift", "one_b = 1", "one_b = 0"),
     ]
+    SOURCES = {
+        "Sources/Alpha/One.swift": "let one_a = 1\nlet three_a = 3\n",
+        "Sources/Alpha/Two.swift": "let two_a = 2\n",
+        "Sources/Beta/One.swift": "let one_b = 1\n",
+        "Tests/AlphaTests/AlphaTests.swift": "// tests\n",
+        "Tests/BetaTests/BetaTests.swift": "// tests\n",
+    }
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -481,9 +547,8 @@ class ChangedSinceWithGit(unittest.TestCase):
         config.write_text("", encoding="utf-8")
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1"}
         self.root = Path(folder.name) / "repo"
-        for rel in ["Sources/Alpha/One.swift", "Sources/Alpha/Two.swift", "Sources/Beta/One.swift",
-                    "Tests/AlphaTests/AlphaTests.swift", "Tests/BetaTests/BetaTests.swift"]:
-            self.write(PKG + "/" + rel, f"// {rel}\n")
+        for rel, text in self.SOURCES.items():
+            self.write(PKG + "/" + rel, text)
         self.write("docs/notes.md", "notes\n")
         self.write("ci/mutation_check.py", script_with(self.ENTRIES))
         self.git("init", "-q")
@@ -510,10 +575,32 @@ class ChangedSinceWithGit(unittest.TestCase):
         selected, reasons = self.module.changed_since(self.base, "kit", entries, {})
         return [m[0] for m in selected], reasons
 
+    def cli(self, *args):
+        """The copy's own command line, as CI runs it."""
+        done = subprocess.run([sys.executable, "-I", "-B", str(self.root / "ci" / "mutation_check.py"),
+                               "--set", "kit", "--check", *args], cwd=self.root, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return done.returncode, done.stdout
+
     def test_a_target_only_change(self):
-        self.write(PKG + "/Sources/Alpha/Two.swift", "// changed\n")
+        self.write(PKG + "/Sources/Alpha/Two.swift", "let two_a = 2\n// changed\n")
         self.commit()
         self.assertEqual(self.selected(), (["A2"], ["Sources/Alpha: target files changed (1 mutations)"]))
+
+    def test_the_command_line_plans_and_shards_a_change_against_a_valid_base(self):
+        self.write(PKG + "/Sources/Alpha/Two.swift", "let two_a = 2\n// changed\n")
+        self.commit()
+        code, out = self.cli("--plan", "--changed-since", self.base)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"kit: 1 of 3 selected since {self.base}\n  Sources/Alpha: target files changed (1 mutations)\n",
+                      out)
+        plan = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(plan, {"selected": 1, "shards": 1, "matrix": [1], "digest": mc.digest([("A2",)])})
+        code, out = self.cli("--shard", "1/1", "--expect-digest", plan["digest"], "--changed-since", self.base)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"kit shard 1/1: 1 mutations, A2 to A2 (changed since {self.base}: 1 of 3 selected)", out)
+        code, out = self.cli("--plan")
+        self.assertEqual(json.loads(out.strip().splitlines()[-1])["selected"], 3, out)
 
     def test_a_change_in_the_tests_of_a_module(self):
         self.write(PKG + "/Tests/BetaTests/BetaTests.swift", "// changed\n")
@@ -526,7 +613,7 @@ class ChangedSinceWithGit(unittest.TestCase):
         self.assertEqual(self.selected()[0], ["A1", "A2", "B1"])
 
     def test_a_new_entry(self):
-        entries = self.ENTRIES + [("A3", "rule", PKG + "/Sources/Alpha/One.swift", "g", "h")]
+        entries = self.ENTRIES + [("A3", "rule", PKG + "/Sources/Alpha/One.swift", "three_a = 3", "three_a = 0")]
         self.write("ci/mutation_check.py", script_with(entries))
         self.commit()
         self.assertEqual(self.selected(entries), (["A3"], ["A3: new entries"]))

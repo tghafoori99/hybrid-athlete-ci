@@ -33,7 +33,6 @@ mutation, and again on exit. The last line printed is a summary line starting "s
 import argparse
 import ast
 import hashlib
-import importlib.util
 import json
 import re
 import subprocess
@@ -4950,16 +4949,33 @@ def plan(selected):
 
 def digest(mutations):
     """sha256 of the ids in order. Every shard recomputes the selection; a shard whose digest differs
-    from the plan's would take its share of another list, so it must refuse to run."""
-    return hashlib.sha256("\n".join(m[0] for m in mutations).encode("utf-8")).hexdigest()
+    from the plan's would take its share of another list, so it must refuse to run. A JSON array keeps
+    the boundaries between ids, whatever characters they hold."""
+    ids = json.dumps([m[0] for m in mutations], separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(ids.encode("ascii")).hexdigest()
 
 
-def path_problems(entries):
-    """Entries whose file is not a canonical repository-relative POSIX path. git names a changed file
-    only that way, so another spelling of the same file would escape the selection."""
-    return [f"{m[0]}: file {m[2]!r} is not a canonical repository-relative path "
-            f"(no ./, no .., no backslash, no leading or doubled /)"
-            for m in entries if "\\" in m[2] or any(part in ("", ".", "..") for part in m[2].split("/"))]
+def _path_problem(rel, root):
+    """Why rel is not the one name git gives that file, or None."""
+    parts = rel.split("/")
+    if "\\" in rel or ":" in rel or any(part in ("", ".", "..") for part in parts):
+        return "is not a canonical repository-relative path (no ./, .., backslash, colon, leading or doubled /)"
+    for k in range(1, len(parts) + 1):
+        if root.joinpath(*parts[:k]).is_symlink():
+            return f"goes through the symlink {'/'.join(parts[:k])}, so git names the file another way"
+    try:
+        root.joinpath(*parts).resolve().relative_to(root.resolve())
+    except ValueError:
+        return "does not resolve inside the repository"
+    return None
+
+
+def path_problems(entries, root=ROOT):
+    """Entries whose file is not named as git names it: a canonical repository-relative POSIX path,
+    with no symlink on the way, inside the repository. Another name for the same file would escape
+    the selection, because git reports changes under the real path only."""
+    found = ((m[0], m[2], _path_problem(m[2], root)) for m in entries)
+    return [f"{mid}: file {rel!r} {problem}" for mid, rel, problem in found if problem]
 
 
 def summary(label, total, survived, broken, note=""):
@@ -4982,10 +4998,10 @@ def _id_ranges(ids, everything):
     return ", ".join(g[0] if len(g) == 1 else f"{g[0]}..{g[-1]}" for g in groups)
 
 
-def select_changed(changed, base_entries, entries, aliases, modules, harness_changed=False):
+def select_changed(changed, base_entries, entries, aliases, kit_modules, harness_changed=False):
     """The mutations that run (aliases left out, in list order) which a change could affect, and the
     reasons, as (selected, reasons). changed: the changed paths. base_entries: the same set in the
-    base version of this script, or None when it cannot be read. modules: the module folders under
+    base version of this script, or None when it cannot be read. kit_modules: the module folders under
     Sources/ of the kit. harness_changed: this script changed outside its mutation lists."""
     everything = runnable(entries, aliases)
     changed = set(changed)  # read twice below, so an iterator must not be used up by the first pass
@@ -5001,7 +5017,7 @@ def select_changed(changed, base_entries, entries, aliases, modules, harness_cha
         elif path.startswith(tests):
             folder, _, rest = path[len(tests):].partition("/")
             module = folder[:-len("Tests")] if folder.endswith("Tests") else None
-            if rest and module in modules:
+            if rest and module in kit_modules:
                 tested.add(module)
             else:
                 full.append(f"{path} changed, and it is not in a <Module>Tests folder of a Sources/<Module>")
@@ -5058,10 +5074,24 @@ def _is_text(node, names):
     return False
 
 
-# Ways to read a global without naming it. A script that uses any of them keeps every path constant
-# in its harness, because such a read cannot be traced.
-DYNAMIC = {"getattr", "globals", "vars", "locals", "eval", "exec", "__import__"}
-DYNAMIC_ATTRIBUTES = {"__dict__", "modules"}  # module.__dict__, sys.modules
+# Ways to reach a global without naming it in code. Such a read cannot be traced, so a script that
+# uses any of these names anywhere (as a name, an attribute, an import or a string) has no data
+# statements at all. Written as one string, so that this list is not itself a use.
+DYNAMIC = set("getattr setattr globals vars locals eval exec compile __import__ importlib __dict__ modules "
+              "__builtins__".split())
+
+
+def _dynamic(nodes):
+    """Whether any of nodes names a way in DYNAMIC."""
+    for n in nodes:
+        if isinstance(n, ast.alias):
+            names = [*n.name.split("."), n.asname]
+        else:
+            names = [n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute)
+                     else n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None]
+        if any(name in DYNAMIC for name in names):
+            return True
+    return False
 
 
 def _data_statements(body):
@@ -5070,8 +5100,11 @@ def _data_statements(body):
     (a) NAME = [...] where NAME is the entry list of a set in SETS, read nowhere else, and every item
         is a 5-tuple of text (string literals, path constants of the shape (b), joined by +);
     (b) a path constant NAME = "..." or NAME = OTHER + "...", OTHER of the same shape, bound once,
-        and read only inside statements (a) and other statements (b)."""
+        and read only inside statements (a) and other statements (b).
+    A script that uses a name in DYNAMIC anywhere has none: every statement is harness."""
     nodes = [n for node in body for n in ast.walk(node)]
+    if _dynamic(nodes):
+        return set()
     loads = Counter(n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
     stores = Counter(n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
     # Every other way a name can be bound (def, class, import, argument, global ...) or reached as an
@@ -5093,7 +5126,7 @@ def _data_statements(body):
             paths.add(name)
 
     lists = set()
-    # SETS itself is harness; it only names the entry lists. load_entries reads module.SETS of a base.
+    # SETS itself is harness; it only names the entry lists.
     sets = [node for node in body if _assigned(node) == "SETS"]
     if len(sets) == 1 and stores["SETS"] == 1 and "SETS" not in bound and isinstance(sets[0].value, ast.Dict):
         for key, value in zip(sets[0].value.keys, sets[0].value.values):
@@ -5107,9 +5140,7 @@ def _data_statements(body):
                 for item in node.value.elts))
     data = {k for k, node in enumerate(body) if entry_list(node)}
 
-    dynamic = any((isinstance(n, ast.Name) and n.id in DYNAMIC)
-                  or (isinstance(n, ast.Attribute) and n.attr in DYNAMIC_ATTRIBUTES) for n in nodes)
-    constants = set() if dynamic else {k for k, node in enumerate(body) if _assigned(node) in paths}
+    constants = {k for k, node in enumerate(body) if _assigned(node) in paths}
     # A constant read anywhere but inside data is harness, and so then is every constant it reads.
     while True:
         inside = Counter(n.id for k in data | constants for n in ast.walk(body[k].value) if isinstance(n, ast.Name))
@@ -5148,15 +5179,21 @@ def git(*args):
 
 def load_entries(source, name):
     """The entries of set name in another version of this script (bytes), or None when that version
-    cannot be loaded."""
+    cannot be loaded. It runs in a Python of its own, so a base that exits, hangs or changes state
+    cannot touch this run, and this script reads no module dynamically."""
+    load = ("import json, runpy, sys; found = runpy.run_path(sys.argv[1]); "
+            "print(json.dumps([list(m) for m in found['SETS'][sys.argv[2]][1]]))")
     try:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "mutation_check_base.py"
             path.write_bytes(source)
-            spec = importlib.util.spec_from_file_location("mutation_check_base", path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return [tuple(m) for m in module.SETS[name][1]]
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", load, str(path), name],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        entries = json.loads(done.stdout) if done.returncode == 0 else None
+        if not (isinstance(entries, list) and all(isinstance(m, list) and len(m) == 5
+                                                  and all(isinstance(x, str) for x in m) for m in entries)):
+            return None
+        return [tuple(m) for m in entries]
     except KeyboardInterrupt:
         raise
     except BaseException:  # whatever goes wrong, SystemExit too, a base that cannot be read means a full run
@@ -5182,8 +5219,8 @@ def changed_since(ref, name, entries, aliases):
     base = load_entries(base_source, name) if ok else None
     moved = ok and harness_changed(base_source.decode("utf-8", "replace"),
                                    (ROOT / script).read_text(encoding="utf-8"))
-    modules = {p.name for p in (ROOT / KIT / "Sources").iterdir() if p.is_dir()}
-    return select_changed(changed, base, entries, aliases, modules, moved)
+    kit_modules = {p.name for p in (ROOT / KIT / "Sources").iterdir() if p.is_dir()}
+    return select_changed(changed, base, entries, aliases, kit_modules, moved)
 
 
 def _shard_arg(text):
