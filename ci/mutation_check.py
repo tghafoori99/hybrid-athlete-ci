@@ -19,25 +19,13 @@ every target text occurs exactly once, every id is unique, and no two entries ma
 in the list for traceability but does not run. --check also confirms that the shards partition the
 mutations that run exactly, for n = 1 to 8 and for the n given.
 
---changed-since <git-ref> (kit set only) runs only the mutations a change since that commit could
-affect: the entry is new or changed, its target file changed, or the tests of its module changed.
-A change to Package.swift or Package.resolved, to a test outside a <Module>Tests folder that matches
-a Sources/<Module>, or to this script outside its mutation lists selects every mutation, and so
-does a base that cannot be read. Landing uses it; a release needs a run without it. --plan (with
---check) ends with a JSON line giving the shard count and the digest of the selection; a shard given
---expect-digest refuses to run a list with another digest, or with another shard count.
-
 A Swift toolchain is needed unless --check is given. The source is restored after every
 mutation, and again on exit. The last line printed is a summary line starting "summary:".
 """
 import argparse
-import ast
-import hashlib
-import json
 import re
 import subprocess
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -125,6 +113,10 @@ KIT_PHONE_BACKUP = KIT + "/Sources/TrainingSession/PhoneBackup.swift"
 KIT_RETURNED = KIT + "/Sources/TrainingStore/ReturnedSets.swift"
 KIT_RETURNED_LINK = KIT + "/Sources/TrainingSync/ReturnedSetsLink.swift"
 KIT_GATE = KIT + "/Sources/TrainingStore/CommandGate.swift"
+KIT_CLAUDE_REQUEST = KIT + "/Sources/CoachClaude/ClaudeRequest.swift"
+KIT_CLAUDE_PROVIDER = KIT + "/Sources/CoachClaude/ClaudeProvider.swift"
+KIT_CLAUDE_ANSWER = KIT + "/Sources/CoachClaude/ClaudeAnswer.swift"
+KIT_CLAUDE_PRICES = KIT + "/Sources/CoachClaude/ClaudePrices.swift"
 
 NATIVE_STORE = [
     ("K01", "the connection runs with synchronous FULL", KIT_DB,
@@ -4566,9 +4558,6 @@ NATIVE_STORE = [
     ("CT2", "[F5-04a] T1 the iPhone app links the coach", "project.yml",
      "      - package: HybridAthleteKit\n        product: TrainingCoach\n",
      ""),
-    ("CT3", "[F5-04a] T1 the app has no provider", "Apps/iOS/CoachSource.swift",
-     "? { nil }\n}\n",
-     "? { SampleCoach() }\n}\n\nprivate struct SampleCoach: CoachPaidProvider, CoachPaidCall {\n    let info = CoachProviderInfo(id: \"sample\", name: \"Sample\")\n    func mostCost(of message: CoachOutgoing) -> CoachMoney { .zero }\n    func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall { self }\n    func reply() async throws -> CoachPaidReply { throw CancellationError() }\n    func cancel() {}\n}\n"),
     ("CT4", "[F5-04a] T1 no tab without a provider", "Apps/iOS/HybridApp.swift",
      "            if let coach = CoachModel.shared {\n                Tab(\"Coach\", systemImage: \"bubble.left.and.bubble.right\") {\n                    NavigationStack { CoachTabView(coach: coach) }\n                }\n            }\n",
      "            Tab(\"Coach\", systemImage: \"bubble.left.and.bubble.right\") {\n                NavigationStack {\n                    if let coach = CoachModel.shared { CoachTabView(coach: coach) }\n                }\n            }\n"),
@@ -4848,6 +4837,162 @@ NATIVE_STORE = [
     ("CT96", "[F5-04a] T1 no product of the watch brings the coach", KIT + "/Package.swift",
      "targets: [\"TrainingSession\"]",
      "targets: [\"TrainingSession\", \"TrainingCoach\"]"),
+    ("CC1", "[F5-04b] CC-T1 the watch app does not link Claude", "project.yml",
+     "        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch and iPhone.\n        NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.\n    dependencies:\n",
+     "        NSHealthShareUsageDescription: Hybrid reads your heart rate and active energy during a workout to show them on your watch and iPhone.\n        NSHealthUpdateUsageDescription: Hybrid saves each workout you log to Health, so it counts in Fitness and your Activity rings.\n    dependencies:\n      - package: HybridAthleteKit\n        product: CoachClaude\n"),
+    ("CC2", "[F5-04b] CC-T1 the iPhone app links Claude", "project.yml",
+     "      - package: HybridAthleteKit\n        product: CoachClaude\n",
+     ""),
+    ("CC3", "[F5-04b] CC-T1 no product of the watch brings Claude", KIT + "/Package.swift",
+     "targets: [\"TrainingSession\"]",
+     "targets: [\"TrainingSession\", \"CoachClaude\"]"),
+    ("CC4", "[F5-04b] CC-T1 no target of the watch reaches Claude", KIT + "/Package.swift",
+     "name: \"TrainingSync\",\n            dependencies: [\"TrainingStore\"]),",
+     "name: \"TrainingSync\",\n            dependencies: [\"TrainingStore\", \"CoachClaude\"]),"),
+    ("CC5", "[F5-04b] CC-T1 the app's provider is Claude", "Apps/iOS/CoachSource.swift",
+     "{ ClaudeProvider() }",
+     "{ nil }"),
+    ("CC6", "[F5-04b] CC-T1 the only host is the API's, over HTTPS", KIT_CLAUDE_REQUEST,
+     "\"https://api.anthropic.com/v1/messages\"",
+     "\"http://api.anthropic.com/v1/messages\""),
+    ("CC7", "[F5-04b] CC-T2 the key goes in its own header", KIT_CLAUDE_REQUEST,
+     "forHTTPHeaderField: \"x-api-key\")",
+     "forHTTPHeaderField: \"authorization\")"),
+    ("CC8", "[F5-04b] CC-T2 the key is in no address", KIT_CLAUDE_REQUEST,
+     "URLRequest(url: endpoint,",
+     "URLRequest(url: endpoint.appendingPathComponent(key.reveal()),"),
+    ("CC9", "[F5-04b] CC-T2 the key is in no body", KIT_CLAUDE_REQUEST,
+     "request.httpBody = try body(message)",
+     "request.httpBody = try body(message) + Data(key.reveal().utf8)"),
+    ("CC10", "[F5-04b] CC-T2 an open call shows no key", KIT_CLAUDE_PROVIDER,
+     "var description: String { \"A call to Claude\" }",
+     "var description: String { \"\\(task?.currentRequest?.allHTTPHeaderFields ?? [:])\" }"),
+    ("CC11", "[F5-04b] CC-T3 the user turn is the gate's message", KIT_CLAUDE_REQUEST,
+     "\"content\": .string(text)",
+     "\"content\": .string(text + \" \")"),
+    ("CC12", "[F5-04b] CC-T3 no sampling parameters", KIT_CLAUDE_REQUEST,
+     "            \"max_tokens\": .integer(maxTokens),\n",
+     "            \"max_tokens\": .integer(maxTokens),\n            \"temperature\": .integer(1),\n"),
+    ("CC13", "[F5-04b] CC-T3 the effort is medium, and said", KIT_CLAUDE_REQUEST,
+     "static let effort = \"medium\"",
+     "static let effort = \"high\""),
+    ("CC14", "[F5-04b] CC-T3 the fallback is fixed", KIT_CLAUDE_REQUEST,
+     "static let fallback = \"claude-opus-4-8\"",
+     "static let fallback = \"claude-opus-5\""),
+    ("CC15", "[F5-04b] CC-T3 the model is Claude Opus 5.5", KIT_CLAUDE_REQUEST,
+     "static let model = \"claude-opus-5-5\"",
+     "static let model = \"claude-opus-5\""),
+    ("CC16", "[F5-04b] CC-T3 the fallback's beta of the array form", KIT_CLAUDE_REQUEST,
+     "\"server-side-fallback-2026-07-01\"",
+     "\"server-side-fallback-2026-06-09\""),
+    ("CC17", "[F5-04b] CC-T3 the API version", KIT_CLAUDE_REQUEST,
+     "static let version = \"2026-10-21\"",
+     "static let version = \"2023-06-01\""),
+    ("CC18", "[F5-04b] CC-T3 every object of the schema is closed", KIT_CLAUDE_REQUEST,
+     "\"additionalProperties\": .bool(false),",
+     "\"additionalProperties\": .bool(true),"),
+    ("CC19", "[F5-04b] CC-T3 the system prompt is cached", KIT_CLAUDE_REQUEST,
+     "            \"cache_control\": .object([\"type\": .string(\"ephemeral\")]),\n",
+     ""),
+    ("CC20", "[F5-04b] CC-T4 the most counts both attempts", KIT_CLAUDE_PRICES,
+     "for rates in all {",
+     "for rates in all.prefix(1) {"),
+    ("CC21", "[F5-04b] CC-T4 the most prices input at its highest rate", KIT_CLAUDE_PRICES,
+     "let highest = max(rates.input, rates.cacheWrite, rates.cacheRead)",
+     "let highest = rates.input"),
+    ("CC22", "[F5-04b] CC-T4 part of a millionth counts as a whole one", KIT_CLAUDE_PRICES,
+     "(parts + 999_999) / 1_000_000",
+     "parts / 1_000_000"),
+    ("CC23", "[F5-04b] CC-T4 an unknown model has no cost", KIT_CLAUDE_PRICES,
+     "isSnapshot(model, of: rates.model) }",
+     "isSnapshot(model, of: rates.model) } ?? opus"),
+    ("CC24", "[F5-04b] CC-T4 a dated model is the same model", KIT_CLAUDE_PRICES,
+     "model == rates.model || isSnapshot(model, of: rates.model)",
+     "model == rates.model"),
+    ("CC25", "[F5-04b] CC-T4 the fallback is priced at its own rates", KIT_CLAUDE_PRICES,
+     "case \"fallback_message\"?: return ClaudeRequest.fallback",
+     "case \"fallback_message\"?: return ClaudeRequest.model"),
+    ("CC26", "[F5-04b] CC-T4 every attempt counts", KIT_CLAUDE_PRICES,
+     "if let iterations = usage.iterations, !iterations.isEmpty {",
+     "if let iterations = usage.iterations, iterations.isEmpty {"),
+    ("CC27", "[F5-04b] CC-T4 a cache write at its rate", KIT_CLAUDE_PRICES,
+     "written * rates.cacheWrite",
+     "written * rates.input"),
+    ("CC28", "[F5-04b] CC-T4 a cache read at its rate", KIT_CLAUDE_PRICES,
+     "read * rates.cacheRead",
+     "read * rates.input"),
+    ("CC29", "[F5-04b] CC-T4 the fallback's cache write is 1.25 times its input", KIT_CLAUDE_PRICES,
+     "cacheWrite: 6_250_000",
+     "cacheWrite: 5_000_000"),
+    ("CC30", "[F5-04b] CC-T5 a refusal is a failure, whatever its content", KIT_CLAUDE_ANSWER,
+     "        if stop.reason == \"refusal\" { throw CoachProviderError.declined }\n",
+     ""),
+    ("CC31", "[F5-04b] CC-T5 a reply cut off is a failure", KIT_CLAUDE_ANSWER,
+     "        if stop.reason == \"max_tokens\" { throw CoachProviderError.tooLong }\n",
+     ""),
+    ("CC32", "[F5-04b] CC-T5 only an ended turn is a reply", KIT_CLAUDE_ANSWER,
+     "guard stop.reason == \"end_turn\" else",
+     "guard stop.reason != nil else"),
+    ("CC33", "[F5-04b] CC-T5 a forbidden key is a wrong key", KIT_CLAUDE_ANSWER,
+     "case 401, 403:",
+     "case 401:"),
+    ("CC34", "[F5-04b] CC-T5 overloaded is busy", KIT_CLAUDE_ANSWER,
+     "case 402, 429, 529:",
+     "case 402, 429:"),
+    ("CC35", "[F5-04b] CC-T5 any other status is no answer", KIT_CLAUDE_ANSWER,
+     "default: throw CoachProviderError.noAnswer",
+     "default: throw CoachProviderError.unavailable"),
+    ("CC36", "[F5-04b] CC-T5 no network is unavailable", KIT_CLAUDE_ANSWER,
+     "throw CoachProviderError.unavailable",
+     "throw CoachProviderError.noAnswer"),
+    ("CC37", "[F5-04b] CC-T5 one text or none", KIT_CLAUDE_ANSWER,
+     "texts.count == 1 ? texts[0] : \"\"",
+     "texts.isEmpty ? \"\" : texts[0]"),
+    ("CC38", "[F5-04b] CC-T5 the engine knows a declined question", KIT + "/Sources/TrainingCoach/CoachEngine.swift",
+     "case CoachProviderError.declined: return .declined",
+     "case CoachProviderError.declined: return .unavailable"),
+    ("CC39", "[F5-04b] CC-T5 the engine knows a reply cut off", KIT + "/Sources/TrainingCoach/CoachEngine.swift",
+     "case CoachProviderError.tooLong: return .messageTooLarge",
+     "case CoachProviderError.tooLong: return .unavailable"),
+    ("CC40", "[F5-04b] CC-T5 the engine knows no answer", KIT + "/Sources/TrainingCoach/CoachEngine.swift",
+     "case CoachProviderError.noAnswer: return .noAnswer",
+     "case CoachProviderError.noAnswer: return .unavailable"),
+    ("CC41", "[F5-04b] CC-T6 a call cancelled before it begins sends nothing", KIT_CLAUDE_PROVIDER,
+     "        guard !isCancelled else { return }\n",
+     ""),
+    ("CC42", "[F5-04b] CC-T3 the schema's root is one object, not an anyOf", KIT_CLAUDE_REQUEST,
+     "\"schema\": ClaudeSchema.wrapped])",
+     "\"schema\": ClaudeSchema.reply])"),
+    ("CC43", "[F5-04b] CC-T3 the one key of the wrap is reply", KIT_CLAUDE_REQUEST,
+     "static let wrapped = object([\"reply\": reply])",
+     "static let wrapped = object([\"answer\": reply])"),
+    ("CC44", "[F5-04b] CC-T5 the reply is unwrapped", KIT_CLAUDE_ANSWER,
+     "CoachPaidReply(data: unwrap(Data(text.utf8)), cost: cost)",
+     "CoachPaidReply(data: Data(text.utf8), cost: cost)"),
+    ("CC45", "[F5-04b] CC-T5 the unwrap takes only the key reply", KIT_CLAUDE_ANSWER,
+     "guard take(Array(\"\\\"reply\\\"\".utf8)) else { return Data() }",
+     "guard take(Array(\"\\\"\".utf8)) else { return Data() }\n        while at < bytes.count, bytes[at] != UInt8(ascii: \"\\\"\") { at += 1 }\n        at += 1"),
+    ("CC46", "[F5-04b] CC-T5 nothing may follow the wrap", KIT_CLAUDE_ANSWER,
+     "        guard at == bytes.count else { return Data() }\n",
+     ""),
+    ("CC47", "[F5-04b] CC-T5 a bracket inside a string is no bracket", KIT_CLAUDE_ANSWER,
+     "            } else if byte == UInt8(ascii: \"\\\"\") {\n                inString = true\n",
+     "            } else if byte == UInt8(ascii: \"\\\"\") {\n                inString = false\n"),
+    ("CC48", "[F5-04b] CC-T5 an escaped quote does not end a string", KIT_CLAUDE_ANSWER,
+     "                if byte == UInt8(ascii: \"\\\\\") {\n                    index += 1\n",
+     "                if byte == UInt8(ascii: \"\\\\\") {\n"),
+    ("CC49", "[F5-04b] three minutes for a conversation with Claude", KIT_CLAUDE_PROVIDER,
+     "public let limits = CoachLimits(time: .seconds(180))",
+     "public let limits = CoachLimits()"),
+    ("CC50", "[F5-04b] the desk reads the provider's limits", KIT + "/Sources/TrainingCoach/CoachDesk.swift",
+     "        limits = provider.limits\n",
+     "        limits = CoachLimits()\n"),
+    ("CC51", "[F5-04b] the desk gives its limits to the engine", KIT + "/Sources/TrainingCoach/CoachDesk.swift",
+     "policy: Self.policy, limits: limits, timeZone:",
+     "policy: Self.policy, limits: CoachLimits(time: .seconds(180)), timeZone:"),
+    ("CC52", "[F5-04b] a provider without its own limits keeps the engine's", KIT + "/Sources/TrainingCoach/CoachDesk.swift",
+     "var limits: CoachLimits { CoachLimits() }",
+     "var limits: CoachLimits { CoachLimits(time: .seconds(180)) }"),
 ]
 
 SETS = {
@@ -4935,294 +5080,6 @@ def partition_problems(mutations, n):
     return problems
 
 
-# A mutation takes about 7 minutes (a rebuild and every test), so 12 keep a shard well inside its
-# 240-minute limit. 90 is the shard count of a full run.
-PER_SHARD = 12
-MAX_SHARDS = 90
-
-
-def plan(selected):
-    """The shard plan for this many selected mutations, in the form the workflow reads."""
-    shards = min(MAX_SHARDS, max(1, -(-selected // PER_SHARD)))
-    return {"selected": selected, "shards": shards, "matrix": list(range(1, shards + 1))}
-
-
-def digest(mutations):
-    """sha256 of the ids in order. Every shard recomputes the selection; a shard whose digest differs
-    from the plan's would take its share of another list, so it must refuse to run. A JSON array keeps
-    the boundaries between ids, whatever characters they hold."""
-    ids = json.dumps([m[0] for m in mutations], separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(ids.encode("ascii")).hexdigest()
-
-
-def _path_problem(rel, root):
-    """Why rel is not the one name git gives that file, or None."""
-    parts = rel.split("/")
-    if "\\" in rel or ":" in rel or any(part in ("", ".", "..") for part in parts):
-        return "is not a canonical repository-relative path (no ./, .., backslash, colon, leading or doubled /)"
-    for k in range(1, len(parts) + 1):
-        if root.joinpath(*parts[:k]).is_symlink():
-            return f"goes through the symlink {'/'.join(parts[:k])}, so git names the file another way"
-    try:
-        root.joinpath(*parts).resolve().relative_to(root.resolve())
-    except ValueError:
-        return "does not resolve inside the repository"
-    return None
-
-
-def path_problems(entries, root=ROOT):
-    """Entries whose file is not named as git names it: a canonical repository-relative POSIX path,
-    with no symlink on the way, inside the repository. Another name for the same file would escape
-    the selection, because git reports changes under the real path only."""
-    found = ((m[0], m[2], _path_problem(m[2], root)) for m in entries)
-    return [f"{mid}: file {rel!r} {problem}" for mid, rel, problem in found if problem]
-
-
-def summary(label, total, survived, broken, note=""):
-    """The last line of a run. Readers add up fields 5 and 7 (caught, total) of
-    'summary: kit shard i/n: C of N caught, ...', so the counts keep their places and a partial run
-    says so after them, in note."""
-    return (f"summary: {label}: {total - survived - broken} of {total} caught, "
-            f"{survived} survived, {broken} did not compile{note}")
-
-
-def _id_ranges(ids, everything):
-    """The ids as 'A..C, F': neighbours in the list that runs are joined."""
-    position = {m[0]: k for k, m in enumerate(everything)}
-    groups = []
-    for mid in ids:
-        if groups and position[mid] == position[groups[-1][-1]] + 1:
-            groups[-1].append(mid)
-        else:
-            groups.append([mid])
-    return ", ".join(g[0] if len(g) == 1 else f"{g[0]}..{g[-1]}" for g in groups)
-
-
-def select_changed(changed, base_entries, entries, aliases, kit_modules, harness_changed=False):
-    """The mutations that run (aliases left out, in list order) which a change could affect, and the
-    reasons, as (selected, reasons). changed: the changed paths. base_entries: the same set in the
-    base version of this script, or None when it cannot be read. kit_modules: the module folders under
-    Sources/ of the kit. harness_changed: this script changed outside its mutation lists."""
-    everything = runnable(entries, aliases)
-    changed = set(changed)  # read twice below, so an iterator must not be used up by the first pass
-    sources, tests = KIT + "/Sources/", KIT + "/Tests/"
-    full, tested = [], set()
-    if base_entries is None:
-        full.append("the base version of the mutation set cannot be read")
-    if harness_changed:
-        full.append("ci/mutation_check.py changed outside its mutation lists")
-    for path in sorted(changed):
-        if path in (KIT + "/Package.swift", KIT + "/Package.resolved"):
-            full.append(f"{path} changed")
-        elif path.startswith(tests):
-            folder, _, rest = path[len(tests):].partition("/")
-            module = folder[:-len("Tests")] if folder.endswith("Tests") else None
-            if rest and module in kit_modules:
-                tested.add(module)
-            else:
-                full.append(f"{path} changed, and it is not in a <Module>Tests folder of a Sources/<Module>")
-    if full:
-        return everything, [f"full run: {reason}" for reason in full]
-
-    base = {m[0]: tuple(m) for m in base_entries}
-    selected, new, edited, targets, by_tests = [], [], [], Counter(), Counter()
-    for m in everything:
-        mid, rel = m[0], m[2]
-        folder, _, rest = rel[len(sources):].partition("/") if rel.startswith(sources) else ("", "", "")
-        module = folder if rest else None
-        is_new = mid not in base
-        is_edited = not is_new and base[mid] != tuple(m)
-        in_target = rel in changed
-        in_tests = module in tested
-        if is_new:
-            new.append(mid)
-        if is_edited:
-            edited.append(mid)
-        if in_target:
-            targets[f"Sources/{module}" if module else rel] += 1
-        if in_tests:
-            by_tests[module] += 1
-        if is_new or is_edited or in_target or in_tests:
-            selected.append(m)
-    reasons = []
-    if new:
-        reasons.append(f"{_id_ranges(new, everything)}: new entries")
-    if edited:
-        reasons.append(f"{_id_ranges(edited, everything)}: changed entries")
-    reasons += [f"{area}: target files changed ({n} mutations)" for area, n in targets.items()]
-    reasons += [f"Tests/{module}Tests changed: {n} mutations of Sources/{module}" for module, n in by_tests.items()]
-    if not selected:
-        reasons.append("no change touches a mutation entry, its target file or the tests of its module")
-    return selected, reasons
-
-
-def _assigned(node):
-    """The name a top-level NAME = value statement assigns, else None."""
-    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-        return node.targets[0].id
-    return None
-
-
-def _is_text(node, names):
-    """A string literal (implicit concatenation is one literal), one of names, or a + of those."""
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, str)
-    if isinstance(node, ast.Name):
-        return node.id in names
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _is_text(node.left, names) and _is_text(node.right, names)
-    return False
-
-
-# Ways to reach a global without naming it in code. Such a read cannot be traced, so a script that
-# uses any of these names anywhere (as a name, an attribute, an import or a string) has no data
-# statements at all. Written as one string, so that this list is not itself a use.
-DYNAMIC = set("getattr setattr globals vars locals eval exec compile __import__ importlib __dict__ modules "
-              "__builtins__".split())
-
-
-def _dynamic(nodes):
-    """Whether any of nodes names a way in DYNAMIC."""
-    for n in nodes:
-        if isinstance(n, ast.alias):
-            names = [*n.name.split("."), n.asname]
-        else:
-            names = [n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute)
-                     else n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None]
-        if any(name in DYNAMIC for name in names):
-            return True
-    return False
-
-
-def _data_statements(body):
-    """Indexes of the top-level statements the harness leaves out; every other statement, and every
-    shape not recognised here, is harness:
-    (a) NAME = [...] where NAME is the entry list of a set in SETS, read nowhere else, and every item
-        is a 5-tuple of text (string literals, path constants of the shape (b), joined by +);
-    (b) a path constant NAME = "..." or NAME = OTHER + "...", OTHER of the same shape, bound once,
-        and read only inside statements (a) and other statements (b).
-    A script that uses a name in DYNAMIC anywhere has none: every statement is harness."""
-    nodes = [n for node in body for n in ast.walk(node)]
-    if _dynamic(nodes):
-        return set()
-    loads = Counter(n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
-    stores = Counter(n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
-    # Every other way a name can be bound (def, class, import, argument, global ...) or reached as an
-    # attribute.
-    bound, attributes = set(), set()
-    for n in nodes:
-        for field, value in ast.iter_fields(n):
-            texts = [t for t in (value if isinstance(value, list) else [value]) if isinstance(t, str)]
-            if field in ("name", "asname", "arg", "names"):
-                bound.update(part for t in texts for part in t.split("."))
-            elif field == "attr":
-                attributes.update(texts)
-    once = lambda name: stores[name] == 1 and name not in bound and name not in attributes
-
-    paths = set()
-    for node in body:
-        name = _assigned(node)
-        if name and once(name) and _is_text(node.value, paths):
-            paths.add(name)
-
-    lists = set()
-    # SETS itself is harness; it only names the entry lists.
-    sets = [node for node in body if _assigned(node) == "SETS"]
-    if len(sets) == 1 and stores["SETS"] == 1 and "SETS" not in bound and isinstance(sets[0].value, ast.Dict):
-        for key, value in zip(sets[0].value.keys, sets[0].value.values):
-            if (isinstance(key, ast.Constant) and isinstance(value, ast.Tuple) and len(value.elts) == 2
-                    and isinstance(value.elts[1], ast.Name)):
-                lists.add(value.elts[1].id)
-    entry_list = lambda node: (
-        _assigned(node) in lists and once(_assigned(node)) and loads[_assigned(node)] == 1
-        and isinstance(node.value, ast.List)
-        and all(isinstance(item, ast.Tuple) and len(item.elts) == 5 and all(_is_text(e, paths) for e in item.elts)
-                for item in node.value.elts))
-    data = {k for k, node in enumerate(body) if entry_list(node)}
-
-    constants = {k for k, node in enumerate(body) if _assigned(node) in paths}
-    # A constant read anywhere but inside data is harness, and so then is every constant it reads.
-    while True:
-        inside = Counter(n.id for k in data | constants for n in ast.walk(body[k].value) if isinstance(n, ast.Name))
-        read = {k for k in constants if loads[_assigned(body[k])] != inside[_assigned(body[k])]}
-        if not read:
-            break
-        constants -= read
-    return data | constants
-
-
-def harness(source):
-    """The code of this script without the statements _data_statements leaves out, as text to compare
-    (comments do not count). Those reach a run only through the entries, which the selection
-    compares one by one; any other change selects every mutation."""
-    body = ast.parse(source).body
-    data = _data_statements(body)
-    return "\n".join(ast.dump(node) for k, node in enumerate(body) if k not in data)
-
-
-def harness_changed(base_source, source):
-    """Whether the harness differs; a base that does not parse counts as a change."""
-    try:
-        return harness(base_source) != harness(source)
-    except (SyntaxError, ValueError):
-        return True
-
-
-def git(*args):
-    """git in this repository, as (succeeded, stdout bytes). No git counts as a failure."""
-    try:
-        done = subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except OSError:
-        return False, b""
-    return done.returncode == 0, done.stdout
-
-
-def load_entries(source, name):
-    """The entries of set name in another version of this script (bytes), or None when that version
-    cannot be loaded. It runs in a Python of its own, so a base that exits, hangs or changes state
-    cannot touch this run, and this script reads no module dynamically."""
-    load = ("import json, runpy, sys; found = runpy.run_path(sys.argv[1]); "
-            "print(json.dumps([list(m) for m in found['SETS'][sys.argv[2]][1]]))")
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "mutation_check_base.py"
-            path.write_bytes(source)
-            done = subprocess.run([sys.executable, "-I", "-B", "-c", load, str(path), name],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
-        entries = json.loads(done.stdout) if done.returncode == 0 else None
-        if not (isinstance(entries, list) and all(isinstance(m, list) and len(m) == 5
-                                                  and all(isinstance(x, str) for x in m) for m in entries)):
-            return None
-        return [tuple(m) for m in entries]
-    except KeyboardInterrupt:
-        raise
-    except BaseException:  # whatever goes wrong, SystemExit too, a base that cannot be read means a full run
-        return None
-
-
-def changed_since(ref, name, entries, aliases):
-    """select_changed for the change from git commit ref to HEAD. This is the only place that asks
-    git; whatever git cannot answer selects every mutation."""
-    script = "ci/mutation_check.py"
-    everything = runnable(entries, aliases)
-    # A ref that starts with "-" would read as an option.
-    ok, out = (False, b"") if ref.startswith("-") else git("rev-parse", "--verify", "--quiet", ref + "^{commit}")
-    if not ok:
-        return everything, [f"full run: base {ref} cannot be resolved"]
-    commit = out.decode().strip()
-    # -z: paths come unquoted, whatever characters they hold; --no-renames lists both sides of a move.
-    ok, out = git("diff", "--no-renames", "--name-only", "-z", commit, "HEAD")
-    if not ok:
-        return everything, [f"full run: git diff from base {ref} to HEAD failed"]
-    changed = [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
-    ok, base_source = git("show", f"{commit}:{script}")
-    base = load_entries(base_source, name) if ok else None
-    moved = ok and harness_changed(base_source.decode("utf-8", "replace"),
-                                   (ROOT / script).read_text(encoding="utf-8"))
-    kit_modules = {p.name for p in (ROOT / KIT / "Sources").iterdir() if p.is_dir()}
-    return select_changed(changed, base, entries, aliases, kit_modules, moved)
-
-
 def _shard_arg(text):
     try:
         return parse_shard(text)
@@ -5237,31 +5094,14 @@ def main(argv=None):
                         help="only check the targets and the shard partition; needs no Swift")
     parser.add_argument("--shard", type=_shard_arg, metavar="i/n",
                         help="run only shard i of n (1-based)")
-    parser.add_argument("--changed-since", metavar="git-ref",
-                        help="run only the mutations the change from this commit to HEAD could affect (kit only)")
-    parser.add_argument("--plan", action="store_true",
-                        help="with --check: end with the shard plan for the selection, as JSON")
-    parser.add_argument("--expect-digest", metavar="sha256",
-                        help="with --shard: refuse to run unless the selection has this digest and n is the "
-                             "plan's shard count")
     args = parser.parse_args(argv)
-    if args.plan and not args.check:
-        parser.error("--plan needs --check")
-    if args.changed_since and args.name != "kit":
-        parser.error("--changed-since works only with --set kit")
-    if args.expect_digest is not None and not args.shard:
-        parser.error("--expect-digest needs --shard")
     name = args.name
     package, entries = SETS[name]
     aliases = ALIASES[name]
     swift = lambda *args: run(["swift", *args, "--package-path", package])
+    originals = read_originals(entries)
 
     # The whole set is checked whatever --shard says.
-    problems = path_problems(entries)
-    if problems:
-        print("\n".join(problems))
-        return 2
-    originals = read_originals(entries)
     bad = [(m[0], originals[m[2]].count(m[3])) for m in entries if originals[m[2]].count(m[3]) != 1]
     if bad:
         for mid, n in bad:
@@ -5280,54 +5120,30 @@ def main(argv=None):
         print(f"{name}: {alias} is covered by {target} (same edit), so {alias} does not run")
     everything = runnable(entries, aliases)
     print(f"{name}: {len(everything)} mutations run, no two make the same edit")
-    if args.changed_since:
-        # Selection comes before sharding and depends only on the commits, so every shard selects
-        # the same list; --expect-digest makes sure of it. The note keeps a partial run from ever
-        # reading like a full one.
-        chosen, reasons = changed_since(args.changed_since, name, entries, aliases)
-        title, which = f"{name} (changed since {args.changed_since})", "every selected mutation"
-        note = f" (changed since {args.changed_since}: {len(chosen)} of {len(everything)} selected)"
-        print(f"{name}: {len(chosen)} of {len(everything)} selected since {args.changed_since}")
-        for reason in reasons:
-            print(f"  {reason}")
-    else:
-        chosen, title, which, note = everything, name, "every mutation", ""
-    print(f"{name}: selection digest {digest(chosen)}")
     if args.check:
-        counts = sorted({*range(1, 9), *([args.shard[1]] if args.shard else []),
-                         *([plan(len(chosen))["shards"]] if args.plan else [])})
-        problems = [p for n in counts for p in partition_problems(chosen, n)]
+        counts = sorted({*range(1, 9), *([args.shard[1]] if args.shard else [])})
+        problems = [p for n in counts for p in partition_problems(everything, n)]
         if problems:
             print("\n".join(problems))
             return 2
-        print(f"{title}: for n = {', '.join(map(str, counts))}, the n shards run {which} exactly once")
+        print(f"{name}: for n = {', '.join(map(str, counts))}, the n shards run every mutation exactly once")
 
     if args.shard:
         i, n = args.shard
-        if args.expect_digest is not None:
-            expected = plan(len(chosen))["shards"]
-            if args.expect_digest != digest(chosen) or n != expected:
-                print(f"{name} shard {i}/{n}: REFUSED, nothing ran. This shard selected {len(chosen)} mutations "
-                      f"with digest {digest(chosen)}, for {expected} shards; the plan has digest "
-                      f"{args.expect_digest} and the matrix {n} shards.")
-                return 2
-        MUTATIONS = shard(chosen, i, n)
+        MUTATIONS = shard(everything, i, n)
         label = f"{name} shard {i}/{n}"
         print(f"{label}: {len(MUTATIONS)} mutations, {MUTATIONS[0][0] if MUTATIONS else '-'} "
-              f"to {MUTATIONS[-1][0] if MUTATIONS else '-'}{note}")
+              f"to {MUTATIONS[-1][0] if MUTATIONS else '-'}")
     else:
-        MUTATIONS, label = chosen, name
+        MUTATIONS, label = everything, name
     if args.check:
-        if args.plan:
-            # The last line, so the workflow reads it with tail -n 1.
-            print(json.dumps({**plan(len(chosen)), "digest": digest(chosen)}, separators=(",", ":")))
         return 0
 
     base = swift("test")
     if base.returncode != 0:
         print(base.stdout[-3000:])
         print("baseline tests do not pass; mutation results would mean nothing")
-        print(f"summary: {label}: 0 of {len(MUTATIONS)} run, baseline tests do not pass{note}")
+        print(f"summary: {label}: 0 of {len(MUTATIONS)} run, baseline tests do not pass")
         return 2
     print("baseline: tests pass\n")
 
@@ -5362,7 +5178,8 @@ def main(argv=None):
 
     final = swift("test")
     print("\nsource restored; tests pass again" if final.returncode == 0 else "\nWARNING: tests fail after restore")
-    print(summary(label, len(MUTATIONS), len(survived), len(broken), note))
+    print(f"summary: {label}: {len(MUTATIONS) - len(survived) - len(broken)} of {len(MUTATIONS)} caught, "
+          f"{len(survived)} survived, {len(broken)} did not compile")
     return 1 if (survived or broken or final.returncode != 0) else 0
 
 

@@ -143,6 +143,17 @@ final class CoachAccessTests: XCTestCase {
     // MARK: T3
 
     /// Turned off from another thread, between the reservation and the start. It waits until the call has begun.
+    /// F5-04b: a provider without limits of its own keeps the engine's, with 60 seconds for a conversation. Claude's
+    /// are in `ClaudeProviderTests`.
+    func testAConversationKeepsTheEnginesLimits() throws {
+        let phone = try CoachPhone()
+        let desk = phone.desk(PaidProvider(inner: ScriptedProvider([])))
+        XCTAssertEqual(desk.limits, CoachLimits())
+        let conversation = desk.open("How was my week?", on: phone.athlete.phone)
+        XCTAssertEqual(conversation.engine?.limits, CoachLimits())
+        XCTAssertEqual(conversation.engine?.limits.time, .seconds(60))
+    }
+
     func testNoMessageBeginsAfterTurningOffHasReturned() async throws {
         let phone = try CoachPhone()
         let access = phone.access()

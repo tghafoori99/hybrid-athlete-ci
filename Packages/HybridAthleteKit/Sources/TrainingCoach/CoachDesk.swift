@@ -12,6 +12,13 @@ public protocol CoachPaidProvider: Sendable {
     /// Begins the call and returns at once. It waits for nothing and does not go to `CoachAccess`, which holds its lock
     /// meanwhile. The key is only for signing in.
     func start(_ message: CoachOutgoing, key: CoachKey) -> any CoachPaidCall
+    /// For each of its conversations. A slower provider may need more time than the engine's 60 seconds.
+    var limits: CoachLimits { get }
+}
+
+public extension CoachPaidProvider {
+    /// The engine's own.
+    var limits: CoachLimits { CoachLimits() }
 }
 
 /// A call that has begun.
@@ -88,6 +95,8 @@ public final class CoachDesk: Sendable {
     public let access: CoachAccess
     /// Read once, so that what the owner sees, allows and enters a key for is also what the messages go to.
     public let info: CoachProviderInfo
+    /// The provider's, read once like `info`.
+    let limits: CoachLimits
     private let provider: any CoachPaidProvider
     private let clock: Clock
     /// For every conversation: a provider that does not stop gets nothing more before it has ended.
@@ -100,6 +109,7 @@ public final class CoachDesk: Sendable {
     init(provider: any CoachPaidProvider, access: CoachAccess, clock: Clock) {
         self.provider = provider
         info = provider.info
+        limits = provider.limits
         self.access = access
         self.clock = clock
     }
@@ -111,7 +121,7 @@ public final class CoachDesk: Sendable {
         let meter = CoachMeter(provider: provider, info: info, access: access, turn: access.turn)
         let engine = store.map { store -> CoachEngine in
             CoachEngine(
-                store: store, provider: meter, policy: Self.policy, limits: CoachLimits(), timeZone: clock.timeZone,
+                store: store, provider: meter, policy: Self.policy, limits: limits, timeZone: clock.timeZone,
                 nowMs: clock.nowMs, pace: clock.pace, line: line)
         }
         return CoachConversation(question: question, engine: engine)
