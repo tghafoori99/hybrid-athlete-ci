@@ -6,7 +6,7 @@ import XCTest
 @testable import TrainingStore
 
 /// C3, C4 and C7: what an answer can say, and what a provider can do to the app. And F5-04a's T1, which took the place of
-/// C9: who links the coach, and that there is neither a provider nor a network.
+/// C9: who links the coach. Since F5-04b the provider is Claude, and its module is the only one with a network (CC-T1).
 final class CoachEngineTests: XCTestCase {
     // MARK: C3
 
@@ -596,6 +596,22 @@ final class CoachEngineTests: XCTestCase {
         XCTAssertEqual(outcome.result, .failed(.storeNotRead))
     }
 
+    /// F5-04b, CC-T5: every error of a provider is a failure the engine knows, with nothing to show or approve.
+    func testEveryProviderErrorIsAFailure() async throws {
+        let athlete = try CoachAthlete()
+        let expected: [(error: CoachProviderError, failure: CoachFailure)] = [
+            (.refusedKey, .refusedKey), (.rateLimited, .rateLimited), (.unavailable, .unavailable),
+            (.declined, .declined), (.tooLong, .messageTooLarge), (.noAnswer, .noAnswer),
+        ]
+        for item in expected {
+            let provider = ScriptedProvider([.fail(item.error)])
+            let outcome = await athlete.engine(provider).ask("How was my week?")
+            XCTAssertEqual(outcome.result, .failed(item.failure), "\(item.error)")
+            let messages = await provider.messages
+            XCTAssertEqual(messages.count, 1, "asked once, never again")
+        }
+    }
+
     func testAnotherDayMakesAnAnswerStale() async throws {
         let athlete = try CoachAthlete()
         let clock = SteppingClock([athlete.nowMs, athlete.nowMs + 86_400_000])
@@ -671,6 +687,8 @@ final class CoachEngineTests: XCTestCase {
         let manifest = try self.manifest()
         XCTAssertTrue(manifest.contains(".library(name: \"TrainingCoach\", targets: [\"TrainingCoach\"])"))
         XCTAssertEqual(manifest.components(separatedBy: "targets: [\"TrainingCoach\"").count, 2, "in no other product")
+        XCTAssertTrue(manifest.contains(".library(name: \"CoachClaude\", targets: [\"CoachClaude\"])"))
+        XCTAssertEqual(manifest.components(separatedBy: "targets: [\"CoachClaude\"").count, 2, "in no other product")
 
         let project = try String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8)
         let halves = project.components(separatedBy: "\n  HybridWatch:\n")
@@ -678,9 +696,11 @@ final class CoachEngineTests: XCTestCase {
         let phone = try XCTUnwrap(halves[0].components(separatedBy: "\n  Hybrid:\n").last)
         XCTAssertTrue(phone.contains("platform: iOS"))
         XCTAssertTrue(phone.contains("product: TrainingCoach\n"))
+        XCTAssertTrue(phone.contains("product: CoachClaude\n"))
         XCTAssertTrue(halves[1].contains("platform: watchOS"))
         XCTAssertTrue(halves[1].contains("product: TrainingSession"))
         XCTAssertFalse(halves[1].contains("TrainingCoach"))
+        XCTAssertFalse(halves[1].contains("CoachClaude"))
 
         // A product can have more than one target, and each of them brings others.
         var members: [String: [String]] = [:]
@@ -696,7 +716,9 @@ final class CoachEngineTests: XCTestCase {
         for product in products {
             let targets = try XCTUnwrap(members[product], product)
             XCTAssertTrue(targets.contains(product))
-            XCTAssertFalse(try reached(from: Set(targets)).contains("TrainingCoach"), product)
+            let reached = try self.reached(from: Set(targets))
+            XCTAssertFalse(reached.contains("TrainingCoach"), product)
+            XCTAssertFalse(reached.contains("CoachClaude"), product)
         }
 
         let apps = try ["Shared", "watchOS"].flatMap { name -> [URL] in
@@ -707,25 +729,29 @@ final class CoachEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(apps.count, 5)
         for file in apps + rest {
-            let found = try imports(file).filter { line -> Bool in line.contains("TrainingCoach") }
+            let found = try imports(file).filter { line -> Bool in
+                line.contains("TrainingCoach") || line.contains("CoachClaude")
+            }
             XCTAssertEqual(found, [], file.lastPathComponent)
         }
     }
 
-    /// F5-04b puts one there, once the owner has approved it.
-    func testTheAppHasNoProvider() throws {
+    /// F5-04b: the app's provider is Claude, and it is named in this one place (CC-T1).
+    func testTheAppAsksClaude() throws {
         let source = withoutComments(
             try String(contentsOf: root.appendingPathComponent("Apps/iOS/CoachSource.swift"), encoding: .utf8))
         let lines = source.split(separator: "\n").map { line -> String in line.trimmingCharacters(in: .whitespaces) }
             .filter { line -> Bool in !line.isEmpty }
         XCTAssertEqual(lines, [
-            "import TrainingCoach", "enum CoachSource {",
-            "static func provider() -> (any CoachPaidProvider)? { nil }", "}",
+            "import CoachClaude", "import TrainingCoach", "enum CoachSource {",
+            "static func provider() -> (any CoachPaidProvider)? { ClaudeProvider() }", "}",
         ])
-        // No other file of the app names one, and nothing in the package is one.
+        // No other file of the app names one, and nothing in the coach's own module is one.
         for file in try phoneFiles() where file.lastPathComponent != "CoachSource.swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
-            for name in ["CoachPaidProvider", "CoachPaidCall", "CoachProvider ", "CoachProviderInfo("] {
+            for name in [
+                "CoachPaidProvider", "CoachPaidCall", "CoachProvider ", "CoachProviderInfo(", "CoachClaude", "Claude",
+            ] {
                 XCTAssertFalse(text.contains(name), "\(name) in \(file.lastPathComponent)")
             }
         }
@@ -741,10 +767,11 @@ final class CoachEngineTests: XCTestCase {
     }
 
     func testTheiPhoneAppHasNoNetwork() throws {
+        // F5-04b: the app reaches the network only through CoachClaude, whose own test reads its sources.
         let allowed: Set<String> = [
-            "Charts", "Foundation", "HealthKit", "Security", "SwiftUI", "TrainingCoach", "TrainingSession",
-            "TrainingStore", "TrainingSync", "UIKit", "UniformTypeIdentifiers", "WatchConnectivity", "WatchKit",
-            "WorkoutKit",
+            "Charts", "CoachClaude", "Foundation", "HealthKit", "Security", "SwiftUI", "TrainingCoach",
+            "TrainingSession", "TrainingStore", "TrainingSync", "UIKit", "UniformTypeIdentifiers", "WatchConnectivity",
+            "WatchKit", "WorkoutKit",
         ]
         let names = [
             "URLSession", "URLRequest", "URLConnection", "URL(string", "NWConnection", "CFSocket", "CFStream", "CFHTTP",
@@ -841,11 +868,15 @@ final class CoachEngineTests: XCTestCase {
     /// Also not through another target.
     func testNoOtherTargetReachesTheCoach() throws {
         let links = try self.links()
-        XCTAssertEqual(Set(links.keys), ["TrainingStore", "TrainingSync", "TrainingSession", "TrainingCoach"])
+        XCTAssertEqual(
+            Set(links.keys), ["TrainingStore", "TrainingSync", "TrainingSession", "TrainingCoach", "CoachClaude"])
         XCTAssertEqual(links["TrainingCoach"], ["TrainingSession", "TrainingStore"])
+        XCTAssertEqual(links["CoachClaude"], ["TrainingCoach"])
         let reached = try self.reached(from: ["TrainingStore", "TrainingSync", "TrainingSession"])
         XCTAssertTrue(reached.contains("GRDB"), "the links are followed")
         XCTAssertFalse(reached.contains("TrainingCoach"))
+        XCTAssertFalse(reached.contains("CoachClaude"))
+        XCTAssertFalse(try self.reached(from: ["TrainingCoach"]).contains("CoachClaude"))
     }
 
     func testTheCoachHasNoNetwork() throws {

@@ -86,6 +86,8 @@ public enum CoachText {
         case .storeNotRead: return "Your records could not be read. Try again."
         case .limitReached: return "Your monthly limit stops this question. Raise it, or wait for next month."
         case .costNotKept: return "The set-up could not be read or saved. Try again."
+        case .declined: return "The coach declined this question. Ask it another way."
+        case .noAnswer: return "The coach could not answer. Try again later."
         }
     }
 }
