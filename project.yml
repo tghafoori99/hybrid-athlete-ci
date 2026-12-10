@@ -69,9 +69,6 @@ targets:
       # F5-04a: the Coach tab. Only here: the watch app never links it.
       - package: HybridAthleteKit
         product: TrainingCoach
-      # F5-04b: the coach's provider, Claude, and the only networking. Only here: the watch app never links it.
-      - package: HybridAthleteKit
-        product: CoachClaude
       # The watch app travels inside the iPhone app, so one TestFlight build carries both.
       - target: HybridWatch
         embed: true

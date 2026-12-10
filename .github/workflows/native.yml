@@ -7,7 +7,10 @@
 # CI cost (owner, 3 Dec; docs/engineering-workflow.md "CI cost change"):
 # - A push (any branch, main included) runs only `kit-linux`: toolchain, the shard tests, `swift test`
 #   and the GRDB pin check.
-# - workflow_dispatch also runs the mutations, as 60 parallel Linux shards (`kit-mutations`).
+# - workflow_dispatch also runs the mutations, as up to 90 parallel Linux shards (`kit-mutations`),
+#   sized by `mutation-plan`. With the input mutations_base (a mirror commit) only the mutations that
+#   the change since that commit could affect run, for landing; without it every mutation runs, which
+#   a release needs.
 # - `apps-macos` (macOS minutes bill 10x) runs only on workflow_dispatch, and only when `changes`
 #   finds that the branch, against its merge base with origin/main, touches Apps/**, project.yml,
 #   Packages/**/Sources/**, Packages/**/Package.swift or Package.resolved, or this workflow. A run on
@@ -39,6 +42,10 @@ on:
         description: Skip the kit mutations (a toolchain or runner probe only; never for landing)
         type: boolean
         default: false
+      mutations_base:
+        description: Mirror commit to compare with; empty runs every mutation (required before a release)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -54,7 +61,7 @@ jobs:
     # swift test and the pin check only; the mutations run in kit-mutations.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Toolchain
         run: |
@@ -78,14 +85,47 @@ jobs:
 
       - name: Keep the logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-linux
           path: "*-linux.txt"
           if-no-files-found: ignore
 
-  kit-mutations:
+  # Sizes the kit-mutations matrix (no Swift needed): every mutation without mutations_base, else
+  # only those the change since that commit could affect. The shards select the list again, and
+  # refuse to run unless it has the plan's digest and shard count.
+  mutation-plan:
     if: github.event_name == 'workflow_dispatch' && !inputs.skip_mutations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      selected: ${{ steps.plan.outputs.selected }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Which mutations run
+        id: plan
+        env:
+          BASE: ${{ inputs.mutations_base }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$BASE" ]; then args=(--changed-since "$BASE"); fi
+          python3 -I -B ci/mutation_check.py --set kit --check --plan "${args[@]}" | tee mutation-plan.txt
+          plan=$(tail -n 1 mutation-plan.txt)
+          selected=$(jq -r .selected <<< "$plan")
+          echo "matrix=$(jq -c .matrix <<< "$plan")" | tee -a "$GITHUB_OUTPUT"
+          echo "selected=$selected" | tee -a "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r .digest <<< "$plan")" | tee -a "$GITHUB_OUTPUT"
+          if [ "$selected" = 0 ]; then echo "no kit mutation selected, so kit-mutations is skipped"; fi
+
+  kit-mutations:
+    needs: mutation-plan
+    if: github.event_name == 'workflow_dispatch' && !inputs.skip_mutations && needs.mutation-plan.outputs.selected != '0'
     runs-on: ubuntu-latest
     container: swift:6.2
     # 305 mutations took over 100 minutes in one job on 3 Dec; on 7 Dec 2 of 4 shards of 107 1 of 10 of 55 and 3 of 16 of 46 ran past 60. 25 per shard took 64 to 106 minutes with 857 tests. On 8 Dec 24 per shard took up to 175 minutes with 1169 tests (about 7 a mutation) and 3 of 60 shards ran past 180 during the final test, so 90 shards and 240.
@@ -93,26 +133,46 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # n is the number of shards in this list (strategy.job-total); keep it 1..n.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90]
+        # 1..n from mutation-plan; n (strategy.job-total) is the shard count for the selection.
+        shard: ${{ fromJSON(needs.mutation-plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
+      # A package mirror mid-sync failed 5 shards on 9 Dec with "File has unexpected size": retry.
       - name: Toolchain
         run: |
-          apt-get update -qq
-          apt-get install -y -qq libsqlite3-dev sqlite3 python3 > /dev/null
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=5 update -qq && apt-get install -y -qq libsqlite3-dev sqlite3 python3 > /dev/null; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then echo "::error::apt-get failed 3 times"; exit 1; fi
+            echo "apt-get failed (attempt $attempt of 3), retrying in 20 s"
+            sleep 20
+          done
           { swift --version; uname -srm; echo "sqlite3 $(sqlite3 --version)"; } 2>&1
 
       - name: Tests must fail when a rule of the store or the link is broken (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           LOG: kit-mutation-linux-shard-${{ matrix.shard }}.txt
-        run: set -o pipefail; python3 -u ci/mutation_check.py --set kit --shard "$SHARD" 2>&1 | tee "$LOG"
+          BASE: ${{ inputs.mutations_base }}
+          DIGEST: ${{ needs.mutation-plan.outputs.digest }}
+        run: |
+          set -o pipefail
+          # The container runs as root on a checkout it does not own. Without this git refuses the
+          # repository, and the shard would select every mutation while the plan selected fewer.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # --expect-digest: a shard whose list or shard count differs from the plan's fails before
+          # any Swift runs, so no shard takes its share of another list.
+          args=(--expect-digest "$DIGEST")
+          if [ -n "$BASE" ]; then args+=(--changed-since "$BASE"); fi
+          python3 -u ci/mutation_check.py --set kit --shard "$SHARD" "${args[@]}" 2>&1 | tee "$LOG"
 
       - name: Keep the log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kit-mutation-linux-shard-${{ matrix.shard }}
           path: kit-mutation-linux-shard-${{ matrix.shard }}.txt
@@ -125,7 +185,7 @@ jobs:
     outputs:
       apps: ${{ steps.diff.outputs.apps }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -155,7 +215,7 @@ jobs:
     runs-on: ${{ inputs.mac_runner || 'macos-26' }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Same Xcode as the release: the newest released Xcode 26 or later on the runner (never a
       # beta or preview). Lists every installed Xcode, so a dispatch shows what a runner image offers.
@@ -229,7 +289,7 @@ jobs:
 
       - name: Keep the logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-macos
           path: "*-macos.txt"
