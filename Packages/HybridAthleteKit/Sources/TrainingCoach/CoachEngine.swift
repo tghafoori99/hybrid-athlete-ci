@@ -16,12 +16,6 @@ public enum CoachProviderError: Error, Equatable, Sendable {
     case refusedKey
     case rateLimited
     case unavailable
-    /// F5-04b: the AI declined the question, also after its fallback.
-    case declined
-    /// F5-04b: the reply did not end within its most tokens.
-    case tooLong
-    /// F5-04b: any other error of the service, or a reply that is none.
-    case noAnswer
 }
 
 /// A number outside its range becomes the nearest one inside.
@@ -68,10 +62,6 @@ public enum CoachFailure: String, Error, CaseIterable, Sendable {
     /// F5-04a: consent, key and spending could not be read, or what the next message can cost could not be kept. It was
     /// not sent.
     case costNotKept
-    /// F5-04b: the AI declined the question.
-    case declined
-    /// F5-04b: the service gave no answer.
-    case noAnswer
 }
 
 /// F5-04a: `CoachMeter` did not let a message through. Nothing outside this package can throw it.
@@ -185,7 +175,7 @@ public struct CoachEngine: Sendable {
     private let store: AppDatabase
     private let provider: (any CoachProvider)?
     private let policy: CoachPolicy
-    let limits: CoachLimits
+    private let limits: CoachLimits
     private let timeZone: @Sendable () -> TimeZone
     private let nowMs: @Sendable () -> Int64
     private let pace: CoachPace
@@ -438,9 +428,6 @@ public struct CoachEngine: Sendable {
         switch error {
         case CoachProviderError.refusedKey: return .refusedKey
         case CoachProviderError.rateLimited: return .rateLimited
-        case CoachProviderError.declined: return .declined
-        case CoachProviderError.tooLong: return .messageTooLarge
-        case CoachProviderError.noAnswer: return .noAnswer
         default: return .unavailable
         }
     }

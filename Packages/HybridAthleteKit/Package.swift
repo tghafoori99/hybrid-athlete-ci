@@ -4,8 +4,8 @@ import PackageDescription
 // Shared native code for the iPhone and Apple Watch apps. One package with logical targets:
 // TrainingStore (durable storage), TrainingSession (screen state and decisions) and TrainingSync
 // (delivery between the paired devices, independent of WatchConnectivity so it can be tested on
-// a host), TrainingCoach (F5-03, F5-04a) and CoachClaude (F5-04b), which only the iPhone app links. The F0 reference
-// at the repository root stays separate and keeps its own direct-SQLite adapter as a contract baseline.
+// a host), and TrainingCoach (F5-03, F5-04a), which only the iPhone app links. The F0 reference at the
+// repository root stays separate and keeps its own direct-SQLite adapter as a contract baseline.
 let package = Package(
     name: "HybridAthleteKit",
     platforms: [.iOS(.v18), .watchOS(.v11), .macOS(.v14)],
@@ -14,7 +14,6 @@ let package = Package(
         .library(name: "TrainingSync", targets: ["TrainingSync"]),
         .library(name: "TrainingSession", targets: ["TrainingSession"]),
         .library(name: "TrainingCoach", targets: ["TrainingCoach"]),
-        .library(name: "CoachClaude", targets: ["CoachClaude"]),
     ],
     dependencies: [
         // Qualified 1 Dec 2026: MIT, iOS 13+ / watchOS 7+, Swift 6.1+, tag v7.12.1 at commit
@@ -38,11 +37,6 @@ let package = Package(
         .target(
             name: "TrainingCoach",
             dependencies: ["TrainingSession", "TrainingStore"]),
-        // F5-04b: the coach's provider, Claude, over HTTPS. The only networking in the package. Only the iPhone app
-        // links it, and no other target may depend on it.
-        .target(
-            name: "CoachClaude",
-            dependencies: ["TrainingCoach"]),
         .testTarget(
             name: "TrainingStoreTests",
             dependencies: ["TrainingStore", "TrainingSync", .product(name: "GRDB", package: "GRDB.swift")]),
@@ -59,8 +53,5 @@ let package = Package(
             dependencies: [
                 "TrainingCoach", "TrainingSession", "TrainingStore", .product(name: "GRDB", package: "GRDB.swift"),
             ]),
-        .testTarget(
-            name: "CoachClaudeTests",
-            dependencies: ["CoachClaude", "TrainingCoach", "TrainingStore"]),
     ]
 )
