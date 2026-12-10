@@ -369,10 +369,19 @@ final class Signal: @unchecked Sendable {
 }
 
 /// A clock that stands still until it is told to go on.
+///
+/// A wait longer than `longest` fails the running test and ends after `longest` instead. The tests move this clock on
+/// by the limit they expect, so a longer wait would never end: a test that hangs names no failed test, and the
+/// mutation check could not count it as caught (CC51 and CC52 held two shards for four hours on 10 Dec 2026).
 final class StillClock: @unchecked Sendable {
     private let lock = NSLock()
     private var time = ContinuousClock.now
     private var waiting: [(end: ContinuousClock.Instant, continuation: AsyncStream<Void>.Continuation)] = []
+    private let longest: Duration
+
+    init(longest: Duration = CoachLimits().time) {
+        self.longest = longest
+    }
 
     var now: ContinuousClock.Instant {
         lock.lock()
@@ -397,11 +406,16 @@ final class StillClock: @unchecked Sendable {
     private func stream(until end: ContinuousClock.Instant) -> AsyncStream<Void> {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
         lock.lock()
-        defer { lock.unlock() }
+        let latest = time.advanced(by: longest)
+        let wanted = time.duration(to: end)
         if end <= time {
             continuation.finish()
         } else {
-            waiting.append((end: end, continuation: continuation))
+            waiting.append((end: min(end, latest), continuation: continuation))
+        }
+        lock.unlock()
+        if end > latest {
+            XCTFail("a wait of \(wanted) is longer than the \(longest) this test expects")
         }
         return stream
     }
