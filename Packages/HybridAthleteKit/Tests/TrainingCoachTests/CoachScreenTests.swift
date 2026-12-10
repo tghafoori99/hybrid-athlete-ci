@@ -502,6 +502,10 @@ final class CoachScreenTests: XCTestCase {
         let before = try shown(athlete)
         try CoachPhone.turnOn(desk.access, desk.info)
         let conversation = desk.open(Self.question, on: athlete.phone)
+        // The clock below moves on by the usual limit; under a longer one the conversation would never end.
+        guard conversation.engine?.limits == CoachLimits() else {
+            return XCTFail("the conversation has \(String(describing: conversation.engine?.limits))")
+        }
         let asking = Task { () -> CoachOutcome in
             let outcome = await conversation.run()
             hangs.give()

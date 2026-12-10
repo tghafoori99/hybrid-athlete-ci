@@ -451,7 +451,12 @@ final class CoachAccessTests: XCTestCase {
         let inner = ScriptedProvider([.hang], onHang: { clock.pass(CoachLimits().time) })
         let desk = phone.desk(PaidProvider(inner: inner), pace: pace)
         try CoachPhone.turnOn(desk.access, desk.info)
-        let result = await ask(desk, phone)
+        let conversation = desk.open(Self.question, on: phone.athlete.phone)
+        // The clock moves on by the usual limit; under a longer one the conversation would never end.
+        guard conversation.engine?.limits == CoachLimits() else {
+            return XCTFail("the conversation has \(String(describing: conversation.engine?.limits))")
+        }
+        let result = await conversation.run().result
         guard result == .failed(.timeout) else { return XCTFail("\(result)") }
         XCTAssertEqual(phone.access().state(for: desk.info).spent, money(100))
         // There is one line for all questions of the app.
