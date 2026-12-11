@@ -2,14 +2,18 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P3 History. Every workout the phone has received, every run from Health (F4-01) and every BJJ
-/// session logged (F4-03), newest first, by week and then by month, with the filters All, Strength,
-/// Runs and BJJ. A row opens the workout (P2), the run or the session.
+/// P3 History, design v2 S04 (`docs/design/screens-v2.md` section 6). Every workout the phone has received, every run
+/// from Health (F4-01) and every BJJ session logged (F4-03), newest first, with the filters All, Strength, Runs and BJJ.
+/// UI2-3: grouped by week, each week's header with its load, which is Progress's (`PhoneHistoryWeeks`). Each row has
+/// its sport's node, its key figure and its load, or a Caution note. A row opens the workout (P2), the run or the
+/// session.
 struct HistoryView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
     @ObservedObject var runs: RunsModel
     @ObservedObject var bjj: BJJModel
+    // UI2-3: a week's load is Progress's, from the same reads.
+    @ObservedObject private var efforts = EffortModel.shared
     @State private var filter = PhoneHistoryFilter.all
 
     var body: some View {
@@ -20,8 +24,9 @@ struct HistoryView: View {
                         .padding(Theme.sideMargin)
                 }
             } else if let read = model.read {
-                list(PhoneHistoryItems.make(
-                    read, runs: runs.runs, bjj: bjj.sessions, filter: filter, nowMs: model.nowMs, clock: model.clock))
+                list(PhoneHistoryWeeks.make(
+                    read, runs: runs.runs, bjj: bjj.sessions, efforts: efforts.efforts, filter: filter,
+                    nowMs: model.nowMs, clock: model.clock))
             }
         }
         .background(Theme.ground)
@@ -29,6 +34,7 @@ struct HistoryView: View {
         .onAppear {
             model.refreshTime()
             bjj.refresh()
+            efforts.refresh()
         }
     }
 
@@ -43,7 +49,7 @@ struct HistoryView: View {
         }
     }
 
-    private func list(_ history: PhoneHistoryItems) -> some View {
+    private func list(_ history: PhoneHistoryWeeks) -> some View {
         List {
             Section {
                 Picker("Show", selection: $filter) {
@@ -65,20 +71,26 @@ struct HistoryView: View {
                     .foregroundStyle(Theme.failed)
                     .listRowBackground(Theme.surface)
             }
-            if history.isEmpty && !runsFailed && !bjjFailed {
-                empty(history)
-            }
-            ForEach(Array(history.sections.enumerated()), id: \.offset) { _, section in
+            if history.couldNotReadEfforts {
+                // Without the efforts the week totals are left out: say so, and offer the read again.
                 Section {
-                    ForEach(section.items, id: \.id) { item in
-                        row(item)
+                    Text(EffortText.couldNotRead)
+                        .foregroundStyle(Theme.failed)
+                    Button("Try again") { efforts.refresh() }
+                }
+                .listRowBackground(Theme.surface)
+            }
+            if history.isEmpty && !runsFailed && !bjjFailed {
+                empty(history.items)
+            }
+            ForEach(history.weeks, id: \.weekStartMs) { week in
+                Section {
+                    ForEach(week.entries) { entry in
+                        row(entry)
                             .listRowBackground(Theme.surface)
                     }
                 } header: {
-                    Text(section.title)
-                        .font(Theme.sectionHeader)
-                        .textCase(.uppercase)
-                        .foregroundStyle(Theme.quiet)
+                    WeekHeader(week: week)
                 }
             }
         }
@@ -100,25 +112,127 @@ struct HistoryView: View {
         .listRowSeparator(.hidden)
     }
 
-    @ViewBuilder private func row(_ item: PhoneHistoryItem) -> some View {
-        switch item {
+    @ViewBuilder private func row(_ entry: PhoneHistoryEntry) -> some View {
+        switch entry.item {
         case .workout(let row):
             NavigationLink {
                 WorkoutDetailView(model: model, probe: probe, workoutID: row.workoutID)
             } label: {
-                HistoryRowLabel(row: row)
+                HistoryEntryRow(entry: entry)
             }
         case .run(let row):
             NavigationLink {
                 RunDetailView(model: runs, runID: row.runID, clock: model.clock)
             } label: {
-                RunRowLabel(row: row)
+                HistoryEntryRow(entry: entry)
             }
         case .bjj(let row):
             NavigationLink {
                 BJJDetailView(model: bjj, sessionID: row.sessionID, clock: model.clock)
             } label: {
-                BJJRowLabel(row: row)
+                HistoryEntryRow(entry: entry)
+            }
+        }
+    }
+}
+
+/// A week's header: its title in capitals and its load, read as one.
+private struct WeekHeader: View {
+    let week: PhoneHistoryWeek
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space8) {
+            Text(week.title)
+                .textCase(.uppercase)
+            Spacer(minLength: Theme.space8)
+            if let load = week.load {
+                Text(load)
+                    .monospacedDigit()
+                    .textCase(nil)
+            }
+        }
+        .font(Theme.sectionHeader)
+        .foregroundStyle(Theme.quiet)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(week.accessibilityText)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// One row of History: the sport's 36 pt node, the title and its second line, and on the right the key figure with
+/// its load (a BJJ session's effort beside it), or its note. VoiceOver reads what the row shows, from the kit. A workout's state keeps its built glyph: the hourglass while it runs or while updates are
+/// missing, the octagon when the phone refused some. The title wraps at large text sizes, never the figure.
+struct HistoryEntryRow: View {
+    let entry: PhoneHistoryEntry
+
+    var body: some View {
+        HStack(spacing: Theme.space12) {
+            DayNodeView(sport: entry.sport, state: entry.node, isToday: false, width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.space8) {
+                    Text(entry.title)
+                        .font(Theme.row.weight(.semibold))
+                        .foregroundStyle(Theme.yours)
+                        .layoutPriority(1)
+                    if let source = entry.source {
+                        Text(source)
+                            .font(Theme.footnote)
+                            .foregroundStyle(Theme.quiet)
+                            .lineLimit(1)
+                    }
+                }
+                Text(entry.line)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
+            }
+            Spacer(minLength: Theme.space8)
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(spacing: Theme.space4) {
+                    mark
+                    if let figure = entry.figure {
+                        Text(figure)
+                            .font(Theme.figureSized(.callout))
+                            .foregroundStyle(figure == PhoneText.dash ? Theme.quiet : Theme.yours)
+                    }
+                }
+                if let caution = entry.caution {
+                    Text(caution)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.caution)
+                }
+                if let note = entry.quietNote {
+                    Text(note)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.quiet)
+                }
+                // A BJJ session's effort beside its load, as F4-03's row said it.
+                if let effortAndLoad = entry.effortAndLoad {
+                    Text(effortAndLoad)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.quiet)
+                }
+            }
+            .lineLimit(1)
+            .fixedSize()
+        }
+        .frame(minHeight: Theme.rowHeightWithSecondLine - 16, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(entry.accessibilityText)
+    }
+
+    /// The built glyph of a workout that is not final, or refused.
+    @ViewBuilder private var mark: some View {
+        if case .workout(let row) = entry.item {
+            switch row.trailing {
+            case .chevron, .incomplete:
+                EmptyView()
+            case .inProgress, .notCompleteYet:
+                Image(systemName: "hourglass")
+                    .foregroundStyle(Theme.caution)
+            case .refused:
+                Image(systemName: "xmark.octagon.fill")
+                    .foregroundStyle(Theme.failed)
             }
         }
     }
