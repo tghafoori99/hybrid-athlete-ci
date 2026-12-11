@@ -43,21 +43,17 @@ struct RunRowLabel: View {
     }
 }
 
-/// One run, design v2 S06 (`docs/design/screens-v2.md` section 6): the banner as built, the hero in the running colour
-/// (distance, kind, date and times), Time, Avg pace, Avg heart rate and Energy as tiles, the effort, Recorded by and In
-/// totals, and the Later tile for splits and zones. For a possible duplicate, the other recording with `Same run` and
-/// `Two runs`, as built.
+/// One run: distance, time, pace, heart rate and energy; and, for a possible duplicate, the other
+/// recording with `Same run` and `Two runs`.
 struct RunDetailView: View {
     @ObservedObject var model: RunsModel
     let runID: UUID
     let clock: PhoneClock
-    /// The hero's figure: 64 pt at the default text size.
-    @ScaledMetric(relativeTo: .largeTitle) private var heroSize: CGFloat = 64
 
     var body: some View {
         Group {
-            if let runs = model.runs, let screen = PhoneRunScreen.make(runID, runs: runs, clock: clock) {
-                list(screen, runs)
+            if let runs = model.runs, let detail = PhoneRunDetail.make(runID, runs: runs, clock: clock) {
+                list(detail, runs)
             } else {
                 ContentUnavailableView(
                     "Not on this phone", systemImage: "questionmark.circle",
@@ -68,9 +64,8 @@ struct RunDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func list(_ screen: PhoneRunScreen, _ runs: PhoneRuns) -> some View {
-        let detail = screen.detail
-        return List {
+    private func list(_ detail: PhoneRunDetail, _ runs: PhoneRuns) -> some View {
+        List {
             Section {
                 if let banner = detail.banner {
                     BannerView(
@@ -79,25 +74,23 @@ struct RunDetailView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
-                hero(screen)
+                Chip(text: detail.chip, systemImage: "figure.run", tint: Theme.quiet)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                tiles(screen.tiles)
+                metrics(detail.main)
+                metrics(detail.more)
             }
             .listRowSeparator(.hidden)
             EffortSection(
                 model: EffortModel.shared, subject: .run(runID, runs),
                 minutes: EffortText.minutes(.run(runID, runs), workouts: []))
             Section {
-                LabeledContent(PhoneRunScreen.recordedBy, value: detail.source)
-                LabeledContent(PhoneRunScreen.inTotals, value: screen.totals)
+                LabeledContent("Source", value: detail.source)
+                if !detail.isCounted {
+                    LabeledContent("Totals", value: PhoneRunDetail.notCounted)
+                }
             }
             .listRowBackground(Theme.surface)
-            Section {
-                LaterTile(title: screen.later.title, item: screen.later.item)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            }
             ForEach(detail.matches, id: \.pair) { match in
                 matchSection(match)
             }
@@ -113,53 +106,10 @@ struct RunDetailView: View {
         .navigationTitle(detail.title)
     }
 
-    /// The run's kind in the running colour, its distance as the screen's figure, and its date and times.
-    private func hero(_ screen: PhoneRunScreen) -> some View {
-        VStack(alignment: .leading, spacing: Theme.space8) {
-            Label {
-                Text(screen.kind).textCase(.uppercase)
-            } icon: {
-                Image(systemName: Sport.running.symbol)
-            }
-            .font(Theme.footnote.weight(.bold))
-            .foregroundStyle(Theme.running)
-            HStack(alignment: .firstTextBaseline, spacing: Theme.space8) {
-                Text(screen.distance)
-                    .font(.system(size: heroSize, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(screen.unit == nil ? Theme.quiet : Theme.yours)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                if let unit = screen.unit {
-                    Text(unit)
-                        .font(.system(.title2, design: .rounded).bold())
-                        .foregroundStyle(Theme.running)
-                }
-            }
-            Text(screen.times)
-                .font(Theme.supporting)
-                .foregroundStyle(Theme.quiet)
-        }
-        .padding(Theme.space16 + 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.runHero, in: RoundedRectangle(cornerRadius: Theme.cardRadius + 2, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(screen.heroAccessibilityText)
-    }
-
-    /// Two by two.
-    private func tiles(_ metrics: [PhoneMetric]) -> some View {
-        let rows = stride(from: 0, to: metrics.count, by: 2).map { start -> [PhoneMetric] in
-            Array(metrics[start..<min(start + 2, metrics.count)])
-        }
-        return VStack(spacing: Theme.space8) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: Theme.space8) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, metric in
-                        MetricTile(
-                            label: metric.label, value: metric.value, received: metric.isReceived,
-                            isHeartRate: metric.label.localizedCaseInsensitiveContains("heart"))
-                    }
-                }
+    private func metrics(_ metrics: [PhoneMetric]) -> some View {
+        HStack(alignment: .top, spacing: Theme.space8) {
+            ForEach(Array(metrics.enumerated()), id: \.offset) { _, metric in
+                MetricView(label: metric.label, value: metric.value, received: metric.isReceived)
             }
         }
         .listRowInsets(EdgeInsets(top: Theme.space8, leading: 0, bottom: Theme.space8, trailing: 0))

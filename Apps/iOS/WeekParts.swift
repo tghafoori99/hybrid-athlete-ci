@@ -419,8 +419,7 @@ struct LaterTile: View {
             Text(title)
                 .font(Theme.supporting)
                 .foregroundStyle(Theme.quiet)
-            // UI2-3 fix round 1: the kit's text, the one the tests check.
-            Text(PhoneLater(title: title, item: item).line)
+            Text("Later (\(item))")
                 .font(Theme.footnote)
                 .foregroundStyle(Theme.quiet)
         }

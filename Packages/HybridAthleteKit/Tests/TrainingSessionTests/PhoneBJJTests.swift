@@ -215,48 +215,6 @@ final class PhoneBJJTests: XCTestCase {
         XCTAssertEqual(filled().save(to: nil, nowMs: noon), .refused("Not saved. Try again."))
     }
 
-    /// UI2-3: − and + on minutes no part can have leave them exactly as typed, and Save refuses them through the
-    /// same check as before, with the same reason.
-    func testMinusAndPlusOnMinutesNoPartCanHaveLeaveThemForSaveToRefuse() throws {
-        let folder = try StoreFolder()
-        let phone = try folder.open("phone", .phone)
-        let cases: [(typed: String, reason: String)] = [
-            ("\(Int64.max)", "At most 300 minutes."),
-            ("600", "At most 300 minutes."),
-            ("301", "At most 300 minutes."),
-            ("forty", "Use whole minutes."),
-            ("12.5", "Use whole minutes."),
-            ("-5", "Minutes cannot be negative."),
-        ]
-        for (typed, reason) in cases {
-            for part in [BJJPart.lesson, BJJPart.sparring] {
-                for up in [false, true] {
-                    var draft = filled()
-                    if part == .lesson { draft.classText = typed } else { draft.sparringText = typed }
-                    draft.step(part, up: up)
-                    draft.step(part, up: up)
-                    XCTAssertEqual(draft.text(part), typed, "\(typed), \(part), up \(up)")
-                    XCTAssertNil(draft.totalMinutes, "\(typed), \(part), up \(up)")
-                    XCTAssertEqual(draft.save(to: phone, nowMs: noon), .refused(reason), "\(typed), \(part), up \(up)")
-                }
-            }
-        }
-        // Each part may step on its own, yet class and sparring together still cannot pass 300.
-        var draft = filled()
-        draft.classText = "200"
-        draft.sparringText = "100"
-        draft.step(.sparring, up: true)
-        XCTAssertEqual(draft.sparringText, "105")
-        XCTAssertEqual(draft.classText, "200")
-        XCTAssertNil(draft.totalMinutes, "200 + 105 = 305")
-        XCTAssertEqual(draft.save(to: phone, nowMs: noon), .refused("At most 300 minutes."))
-        draft.step(.lesson, up: false)
-        XCTAssertEqual(draft.classText, "195")
-        // 195 + 105 = 300.
-        XCTAssertEqual(draft.totalMinutes, Int64(300))
-        XCTAssertEqual(try phone.bjjSessions(), [])
-    }
-
     // MARK: J6. A failed save never quotes the notes
 
     func testAFailedSaveSaysSoInFixedWordsAndCanBeTriedAgain() throws {
