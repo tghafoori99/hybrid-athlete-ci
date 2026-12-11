@@ -5,6 +5,8 @@ import TrainingStore
 // F5-03: the read tools. Pure over one `CoachRead`: no query, no write, small typed inputs and a bounded number of
 // facts. No figure is worked out here: they come from `TrainingWeek`, `LiftHistory`, `BlockResults`, `BlockReview` and
 // `GymEstimate`, as on the app's own screens (C8). There is no running in any of them, and so no total over all sports.
+// F5-04c: apart from `get_runs` and `get_workout_figures`, which only the owner's second consent offers. They give rows
+// of what is stored, and no total either.
 
 public enum CoachTool: String, Codable, CaseIterable, Sendable {
     case getTrainingBlock = "get_training_block"
@@ -13,6 +15,9 @@ public enum CoachTool: String, Codable, CaseIterable, Sendable {
     case getBlockReview = "get_block_review"
     case getEquipmentOptions = "get_equipment_options"
     case checkSessionFits = "check_session_fits"
+    /// F5-04c: offered only while the owner's second consent is on (`CoachGate.tools`).
+    case getRuns = "get_runs"
+    case getWorkoutFigures = "get_workout_figures"
 
     /// Every class a fact of this tool can have. What a message says is withheld follows from this, never from what was
     /// found.
@@ -21,8 +26,13 @@ public enum CoachTool: String, Codable, CaseIterable, Sendable {
         case .getTrainingBlock, .getBlockReview: return [.plan, .logged, .words]
         case .getTrainingSummary, .getExerciseHistory: return [.logged, .words]
         case .getEquipmentOptions, .checkSessionFits: return [.plan, .words]
+        case .getRuns: return [.summaries]
+        case .getWorkoutFigures: return [.plan, .logged, .words, .summaries]
         }
     }
+
+    /// F5-04c: a tool of the summaries of runs and workouts.
+    public var isSummary: Bool { classes.contains(.summaries) }
 }
 
 /// An exercise or a workout is named by the ID of a fact that was given before.
@@ -34,6 +44,9 @@ public enum CoachCall: Equatable, Sendable {
     case getBlockReview
     case getEquipmentOptions(exercise: String)
     case checkSessionFits(workout: String, minutes: Int64)
+    /// F5-04c: 1 to 12, this week included.
+    case getRuns(weeks: Int)
+    case getWorkoutFigures(weeks: Int)
 
     public var tool: CoachTool {
         switch self {
@@ -43,6 +56,8 @@ public enum CoachCall: Equatable, Sendable {
         case .getBlockReview: return .getBlockReview
         case .getEquipmentOptions: return .getEquipmentOptions
         case .checkSessionFits: return .checkSessionFits
+        case .getRuns: return .getRuns
+        case .getWorkoutFigures: return .getWorkoutFigures
         }
     }
 }
@@ -62,6 +77,9 @@ public enum CoachTools {
     static let mostTrained = 10
     static let mostHistory = 12
     static let mostAlternatives = 10
+    /// F5-04c: rows of `get_runs` and of `get_workout_figures`, the newest ones.
+    static let mostRuns = 60
+    static let mostWorkoutFigures = 60
     /// Runs are Health's.
     static let sports: [Sport] = [.gym, .bjj]
     /// For an exercise without a name: its key can be a record's ID.
@@ -95,6 +113,15 @@ public enum CoachTools {
             let named = given[id].flatMap { fact -> LibraryWorkout? in workout(fact, read) }
             isValid = named != nil && minuteRange.contains(minutes)
             if let named, isValid { fits(&sheet, named, minutes: minutes) }
+        case .getRuns(weeks: let weeks):
+            // Nothing of them was read without the second consent.
+            isValid = weekRange.contains(weeks) && read.summaries != nil
+            if isValid, let summaries = read.summaries { runs(&sheet, read, summaries.runs, weeks: weeks) }
+        case .getWorkoutFigures(weeks: let weeks):
+            isValid = weekRange.contains(weeks) && read.summaries != nil
+            if isValid, let summaries = read.summaries {
+                workoutFigures(&sheet, read, summaries.workouts, weeks: weeks)
+            }
         }
         return CoachToolResult(call: call, facts: sheet.facts, isValid: isValid)
     }
@@ -424,5 +451,105 @@ public enum CoachTools {
         let isShort = GymEstimate.seconds(workout.details.lines) <= minutes * 60
         sheet.add(
             .fits, .fits(isShort, minutes: minutes), [.plan], sport: .gym, about: name, sources: [workout.id.uuidString])
+    }
+
+    // MARK: get_runs and get_workout_figures (F5-04c)
+
+    /// The last `weeks` weeks, this week included, in the owner's time zone: from their first Monday to the Monday after
+    /// them, which is not in it. The rows are of these days, and the period says so.
+    private static func window(_ read: CoachRead, weeks: Int) -> (first: TrainingDay, end: TrainingDay) {
+        (first: read.today.monday.adding(-7 * (weeks - 1)), end: read.today.monday.adding(7))
+    }
+
+    private static func isIn(_ ms: Int64, _ read: CoachRead, _ window: (first: TrainingDay, end: TrainingDay)) -> Bool {
+        let day = TrainingDay(ms, timeZone: read.timeZone)
+        return day >= window.first && day < window.end
+    }
+
+    /// To the nearest second. Less than half a second is no measure (R5 of F4-01/02).
+    private static func wholeSeconds(_ ms: Int64) -> Int64? {
+        let seconds = (ms + 500) / 1_000
+        return seconds > 0 ? seconds : nil
+    }
+
+    /// The rows of a result of `get_runs` or `get_workout_figures`.
+    static func rows(_ result: CoachToolResult) -> Int {
+        result.facts.filter { fact -> Bool in fact.kind == .run || fact.kind == .finishedWorkout }.count
+    }
+
+    /// Its first `rows` rows, which are the newest, each with all its facts.
+    static func newest(_ result: CoachToolResult, rows: Int) -> CoachToolResult {
+        var seen = 0
+        let facts = result.facts.filter { fact -> Bool in
+            if fact.kind == .run || fact.kind == .finishedWorkout { seen += 1 }
+            return seen <= rows
+        }
+        return CoachToolResult(call: result.call, facts: facts, isValid: result.isValid)
+    }
+
+    /// The runs that count, as in every total of the app (`RunLedger`): of a possible duplicate, and of runs that the
+    /// owner said are the same one, only the one that counts. Newest first. Each run is a row: its day, then its
+    /// distance, duration, pace and average heart rate. Nothing else of Health: no source, device, time of day,
+    /// energy, place, other heart rate, and no count. A measure that Health did not give is not known, never 0. Runs
+    /// that cannot be read are not known; none in the weeks are no rows.
+    private static func runs(_ sheet: inout CoachSheet, _ read: CoachRead, _ stored: HealthRunsRead?, weeks: Int) {
+        let span = window(read, weeks: weeks)
+        guard let stored else {
+            sheet.add(
+                .runCount, .notKnown, [.summaries], sport: .running,
+                period: CoachPeriod(span.first, span.end.adding(-1)))
+            return
+        }
+        let counted = RunLedger(runs: stored.runs, decisions: stored.decisions).countedRuns.filter { run -> Bool in
+            isIn(run.startedAtMs, read, span)
+        }
+        for run in counted.prefix(mostRuns) {
+            let sources = [run.healthUUID.uuidString]
+            let row = sheet.add(
+                .run, .day(TrainingDay(run.startedAtMs, timeZone: read.timeZone)), [.summaries], sport: .running,
+                sources: sources)
+            func add(_ kind: CoachFactKind, _ value: CoachValue?) {
+                sheet.add(kind, value ?? .notKnown, [.summaries], sport: .running, about: row, sources: sources)
+            }
+            let metres = run.distanceMeters.flatMap { value -> Int64? in value > 0 ? value : nil }
+            add(.distance, metres.map { value -> CoachValue in .metres(value) })
+            let seconds = run.durationMs.flatMap { ms -> Int64? in wholeSeconds(ms) }
+            add(.duration, seconds.map { value -> CoachValue in .seconds(value) })
+            // Only with a duration that is told and a distance, and never one that rounds to 0.
+            let pace = seconds != nil && metres != nil ? run.paceSecondsPerKm : nil
+            add(.pace, pace.flatMap { value -> CoachValue? in value > 0 ? .pace(secondsPerKm: value) : nil })
+            add(.averageHeartRate, run.averageHeartRateBpm.map { bpm -> CoachValue in .heartRate(bpm: bpm) })
+        }
+    }
+
+    /// Every finished gym workout, newest first, also one without a set. Each is a row: its day, then its name as
+    /// `get_training_block` gives it, and the duration and average heart rate that the watch sent (`SessionFigures`).
+    /// Not the energy, and no count. A figure that the watch did not send is not known, never 0.
+    private static func workoutFigures(
+        _ sheet: inout CoachSheet, _ read: CoachRead, _ workouts: [CoachWorkoutFigures], weeks: Int
+    ) {
+        let span = window(read, weeks: weeks)
+        let found = workouts.filter { workout -> Bool in isIn(workout.startedAtMs, read, span) }
+        for workout in found.prefix(mostWorkoutFigures) {
+            let sources = [workout.workoutID.uuidString]
+            let row = sheet.add(
+                .finishedWorkout, .day(TrainingDay(workout.startedAtMs, timeZone: read.timeZone)), [.logged, .summaries],
+                sport: .gym, sources: sources)
+            let library = workout.libraryWorkoutID.flatMap { id -> LibraryWorkout? in
+                read.library.workouts.first { item -> Bool in item.id == id }
+            }
+            // That this workout was done is logged.
+            sheet.add(
+                .workoutName, library.map { item -> CoachValue in .text(item.details.name) } ?? .notKnown,
+                [.plan, .logged, .words, .summaries], sport: .gym, about: row, sources: sources)
+            let seconds = workout.figures?.durationSeconds.flatMap { value -> Int64? in value > 0 ? value : nil }
+            sheet.add(
+                .duration, seconds.map { value -> CoachValue in .seconds(value) } ?? .notKnown, [.logged, .summaries],
+                sport: .gym, about: row, sources: sources)
+            let bpm = workout.figures?.averageHeartRate.map { value -> Int64 in Int64(value.rounded()) }
+            sheet.add(
+                .averageHeartRate, bpm.map { value -> CoachValue in .heartRate(bpm: value) } ?? .notKnown,
+                [.logged, .summaries], sport: .gym, about: row, sources: sources)
+        }
     }
 }

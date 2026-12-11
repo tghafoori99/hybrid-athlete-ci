@@ -6,7 +6,8 @@ import TrainingStore
 
 /// Which data classes may go to a provider. By default none.
 public struct CoachPolicy: Equatable, Sendable {
-    /// What can be allowed at all. Apple Health has no value here, so no policy can allow it.
+    /// What the first consent can allow. Apple Health has no value here, so no policy can allow it. The summaries of
+    /// runs and workouts have a consent of their own: `summaries`.
     public enum Allowed: String, CaseIterable, Hashable, Sendable {
         case plan, logged, words
 
@@ -20,14 +21,23 @@ public struct CoachPolicy: Equatable, Sendable {
     }
 
     public let allowed: Set<Allowed>
+    /// F5-04c: the class `summaries`, which only the owner's second consent allows.
+    public let summaries: Bool
 
     public init(allowing allowed: Set<Allowed> = []) {
+        self.init(allowing: allowed, summaries: false)
+    }
+
+    /// F5-04c: only inside this module, on the way through the owner's second consent (`CoachDesk`, `CoachAccess`).
+    init(allowing allowed: Set<Allowed>, summaries: Bool) {
         self.allowed = allowed
+        self.summaries = summaries
     }
 
     /// Every class has to be allowed, whatever else a value was made from.
     public func allows(_ classes: Set<CoachClass>) -> Bool {
-        let open = Set(allowed.map { item -> CoachClass in item.dataClass })
+        var open = Set(allowed.map { item -> CoachClass in item.dataClass })
+        if summaries { open.insert(.summaries) }
         return classes.isSubset(of: open)
     }
 }
@@ -36,13 +46,31 @@ public struct CoachPolicy: Equatable, Sendable {
 public struct CoachOutgoing: Equatable, Sendable {
     /// JSON with sorted keys.
     public let data: Data
+    /// F5-04c: the tools a provider is offered with it, in the order of `CoachTool`. The tools of the summaries only
+    /// while the policy allows them.
+    public let tools: [CoachTool]
+    /// F5-04c: it offers a tool of the summaries or carries a fact of them. Then it goes only while the owner's second
+    /// consent still holds as it did when the conversation began.
+    public let hasSummaries: Bool
 
-    fileprivate init(_ data: Data) {
+    fileprivate init(_ data: Data, tools: [CoachTool], hasSummaries: Bool) {
         self.data = data
+        self.tools = tools
+        self.hasSummaries = hasSummaries
     }
 }
 
 enum CoachGate {
+    /// F5-04c: what a provider may call under this policy. A tool with the class `summaries` only while it is allowed.
+    static func tools(_ policy: CoachPolicy) -> [CoachTool] {
+        CoachTool.allCases.filter { tool -> Bool in offers(tool, policy) }
+    }
+
+    /// A call of another tool is refused, and nothing is worked out for it.
+    static func offers(_ tool: CoachTool, _ policy: CoachPolicy) -> Bool {
+        !tool.classes.contains(.summaries) || policy.allows([.summaries])
+    }
+
     /// The facts a provider may have. Nothing is left of the others.
     static func open(_ facts: [CoachFact], _ policy: CoachPolicy) -> [CoachFact] {
         facts.filter { fact -> Bool in policy.allows(fact.classes) }
@@ -74,7 +102,13 @@ enum CoachGate {
             question: policy.allows([.words]) ? question : "withheld", turns: sent, refused: refusal?.rawValue)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return CoachOutgoing(try encoder.encode(message))
+        let offered = tools(policy)
+        let carries = turns.contains { turn -> Bool in
+            open(turn.facts, policy).contains { fact -> Bool in fact.classes.contains(.summaries) }
+        }
+        return CoachOutgoing(
+            try encoder.encode(message), tools: offered,
+            hasSummaries: carries || offered.contains { tool -> Bool in tool.isSummary })
     }
 
     private struct Message: Encodable {

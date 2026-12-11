@@ -190,6 +190,10 @@ public struct CoachEngine: Sendable {
     private let nowMs: @Sendable () -> Int64
     private let pace: CoachPace
     private let line: CoachLine
+    /// F5-04c: the summaries are read only through this, while the owner's second consent still holds as it did when
+    /// the conversation began. Without it, or when it does not hold, a policy that allows the summaries reads nothing of
+    /// them, and the conversation ends.
+    private let summaryGuard: CoachSummaryGuard?
 
     public init(
         store: AppDatabase, provider: (any CoachProvider)?, policy: CoachPolicy = CoachPolicy(),
@@ -204,8 +208,9 @@ public struct CoachEngine: Sendable {
     init(
         store: AppDatabase, provider: (any CoachProvider)?, policy: CoachPolicy, limits: CoachLimits,
         timeZone: @escaping @Sendable () -> TimeZone, nowMs: @escaping @Sendable () -> Int64, pace: CoachPace,
-        line: CoachLine = CoachLine()
+        line: CoachLine = CoachLine(), summaryGuard: CoachSummaryGuard? = nil
     ) {
+        self.summaryGuard = summaryGuard
         self.store = store
         self.provider = provider
         self.policy = policy
@@ -248,12 +253,19 @@ public struct CoachEngine: Sendable {
         guard line.isFree else { throw CoachFailure.busy }
         let deadline = pace.now().advanced(by: limits.time)
         try pace.check(deadline)
-        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs())
+        // F5-04c: runs and the figures of workouts only with the second consent, and only while it still holds.
+        let summaries = policy.allows([.summaries])
+        if summaries, summaryGuard == nil { throw CoachFailure.cancelled }
+        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs(), summaries: summaries, guarded: summaryGuard)
+        if summaries, read.summaries == nil { throw CoachFailure.cancelled }
 
         var turns: [CoachToolResult] = []
         var given: [String: CoachFact] = [:]
         var refusal: CoachRefusal?
         for _ in 0..<limits.rounds {
+            // F5-04c: the summaries never take the room of the answer, in this message or a later one.
+            turns = try Self.fitted(
+                turns, question: question, refusal: refusal, policy: policy, limit: limits.messageBytes)
             let message = try CoachGate.message(question: question, turns: turns, refusal: refusal, policy: policy)
             guard message.data.count <= limits.messageBytes else { throw CoachFailure.messageTooLarge }
             for turn in turns {
@@ -267,6 +279,11 @@ public struct CoachEngine: Sendable {
                 guard turns.count + calls.count <= limits.calls else { throw CoachFailure.tooManyCalls }
                 for call in calls {
                     try pace.check(deadline)
+                    // F5-04c: a tool that was not offered is refused, and nothing is worked out for it.
+                    guard CoachGate.offers(call.tool, policy) else {
+                        turns.append(CoachToolResult(call: call, facts: [], isValid: false))
+                        continue
+                    }
                     turns.append(CoachTools.run(call, number: turns.count + 1, read: read, given: given))
                 }
             case .answer(let parts, let change):
@@ -283,6 +300,57 @@ public struct CoachEngine: Sendable {
             }
         }
         throw CoachFailure.tooManyRounds
+    }
+
+    // MARK: Room for the summaries (F5-04c)
+
+    /// Left free in a message after the summaries: for a refusal and the calls of a later round.
+    static let summaryMargin = 2_000
+
+    /// Before each message: every summary turn of the conversation keeps its newest whole rows, as many as let the
+    /// message stay `summaryMargin` bytes under `limit`. First one number of rows for all, then each, the latest turn
+    /// first, as many more as still fit, so that each keeps what fits. Older rows are left out, and nothing says so.
+    /// The facts that stay keep their IDs. Every other turn stays as it is. If even no row fits, none is kept, and the
+    /// message is as small as it can be.
+    static func fitted(
+        _ turns: [CoachToolResult], question: String, refusal: CoachRefusal?, policy: CoachPolicy, limit: Int
+    ) throws -> [CoachToolResult] {
+        let all = Dictionary(uniqueKeysWithValues: turns.indices.compactMap { index -> (Int, Int)? in
+            let rows = CoachTools.rows(turns[index])
+            return turns[index].call.tool.isSummary && rows > 0 ? (index, rows) : nil
+        })
+        func kept(_ rows: [Int: Int]) -> [CoachToolResult] {
+            turns.indices.map { index -> CoachToolResult in
+                rows[index].map { count -> CoachToolResult in CoachTools.newest(turns[index], rows: count) } ?? turns[index]
+            }
+        }
+        func fits(_ rows: [Int: Int]) throws -> Bool {
+            let message = try CoachGate.message(question: question, turns: kept(rows), refusal: refusal, policy: policy)
+            return message.data.count <= limit - summaryMargin
+        }
+        guard !all.isEmpty, try !fits(all) else { return turns }
+        func capped(_ most: Int) -> [Int: Int] { all.mapValues { rows -> Int in min(rows, most) } }
+        // One number for all: `low` fits, or is 0, and `high` does not.
+        var low = 0
+        var high = all.values.max() ?? 0
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if try fits(capped(middle)) { low = middle } else { high = middle }
+        }
+        var rows = capped(low)
+        // Then each, the latest first, as many more as still fit.
+        for index in all.keys.sorted(by: >) {
+            var fitting = rows[index] ?? 0
+            var over = (all[index] ?? 0) + 1
+            while over - fitting > 1 {
+                let middle = (fitting + over) / 2
+                var tried = rows
+                tried[index] = middle
+                if try fits(tried) { fitting = middle } else { over = middle }
+            }
+            rows[index] = fitting
+        }
+        return kept(rows)
     }
 
     // MARK: An answer

@@ -26,6 +26,7 @@ struct CoachTabView: View {
                         exchange: exchange, proposal: coach.screen.proposal, open: { proposal in review = proposal })
                 }
                 CoachLimitSection(coach: coach)
+                if coach.screen.access.summaries != .hidden { CoachSummariesSection(coach: coach) }
             case .notRead:
                 Section {
                     Button(CoachText.notRead) { coach.refresh() }.foregroundStyle(Theme.failed)
@@ -158,6 +159,46 @@ private struct CoachLimitSection: View {
             }
         } footer: {
             Text(CoachText.budget(coach.screen.access)).font(Theme.footnote).foregroundStyle(Theme.quiet)
+        }
+        .listRowBackground(Theme.surface)
+    }
+}
+
+/// F5-04c: the second consent, under the first. One switch, off by default, then what is sent and what never is.
+private struct CoachSummariesSection: View {
+    @ObservedObject var coach: CoachModel
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { coach.screen.access.summaries == .on },
+                set: { isOn in coach.setSummaries(isOn) })
+            ) {
+                Label(CoachText.summariesTitle, systemImage: "figure.run")
+            }
+            if coach.screen.access.summaries == .notStopped {
+                Button(CoachText.notTurnedOff) { coach.setSummaries(false) }.foregroundStyle(Theme.failed)
+            }
+        } footer: {
+            Text(CoachText.summariesNote).font(Theme.footnote).foregroundStyle(Theme.quiet)
+        }
+        .listRowBackground(Theme.surface)
+        items(CoachText.summariesSentTitle, CoachText.summariesSent, "arrow.up.circle", Theme.caution)
+        items(CoachText.summariesNeverTitle, CoachText.summariesNever, "lock", Theme.quiet)
+    }
+
+    /// Under a heading in words, not only icons.
+    private func items(_ title: String, _ items: [String], _ symbol: String, _ tint: Color) -> some View {
+        Section {
+            ForEach(items, id: \.self) { item in
+                Label {
+                    Text(item).foregroundStyle(Theme.yours)
+                } icon: {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                }
+            }
+        } header: {
+            PlanHeader(text: title)
         }
         .listRowBackground(Theme.surface)
     }

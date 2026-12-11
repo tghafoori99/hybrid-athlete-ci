@@ -66,6 +66,10 @@ struct FileCalls: Sendable {
     /// Hands what was written to the drive.
     var flush: @Sendable (Int32) -> Int32 = { descriptor in fsync(descriptor) }
     var removeCopy: @Sendable (URL) throws -> Void = { url in try FileManager.default.removeItem(at: url) }
+    /// F5-04c: makes the draft of a `DurableFile`.
+    var writeFile: @Sendable (Data, URL) throws -> Void = { data, url in try data.write(to: url) }
+    /// F5-04c: removes one name from its folder. 0, or the system's error.
+    var removeFile: @Sendable (URL) -> Int32 = { url in unlink(url.path) == 0 ? 0 : errno }
     var list: @Sendable (URL) throws -> [String] = { url in try FileManager.default.contentsOfDirectory(atPath: url.path) }
     /// Another switch is being made, and this one waits for it.
     var waits: @Sendable () -> Void = {}

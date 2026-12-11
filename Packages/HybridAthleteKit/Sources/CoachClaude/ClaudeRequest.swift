@@ -8,6 +8,9 @@ import FoundationNetworking
 // turn, which is the gate's message exactly as it was made. Shapes from the Claude API reference: curl/examples.md,
 // shared/api-version-migration.md (2026-10-21), shared/model-migration.md (Claude Opus 5.5, refusal fallbacks) and
 // shared/tool-use-concepts.md (structured outputs).
+//
+// F5-04c: while the owner allows summaries of runs and workouts, the gate offers two more tools with a message. Then
+// the body has a second system block and a schema that can call them, and is fixed apart from the user turn as well.
 
 enum ClaudeRequest {
     /// The only address this package sends anything to.
@@ -62,9 +65,31 @@ enum ClaudeRequest {
         If the facts cannot answer the question, say so in words. Keep every answer short.
         """
 
+    /// F5-04c: a second block of the system prompt, only while the owner allows summaries of runs and workouts. Stable
+    /// too. The first block stays as it is, with its cache mark.
+    static let summariesSystem = """
+        The athlete also allows summaries of runs and workouts. Two more tools give them:
+        - get_runs, with weeks from 1 to 12: the runs that count, newest first. Each run is a run fact with its day, \
+        and facts about it: distance, duration, pace and average heart rate.
+        - get_workout_figures, with weeks from 1 to 12: the finished gym workouts, newest first. Each is a finished \
+        workout fact with its day, and facts about it: workout name, duration and average heart rate.
+        The newest rows come first. When a message has no room for all of them, the oldest are left out: ask for \
+        fewer weeks to give older ones room. A measure that is not known stays not known: never guess it.
+        """
+
+    /// The tools of every message before F5-04c, and of every message without the summaries.
+    static let plainTools = CoachTool.allCases.filter { tool -> Bool in !tool.isSummary }
+
     /// Everything of a body that is not the gate's message, in bytes. A token is at least one byte, so this is no
     /// fewer than its tokens.
     static let fixedBytes: Int64 = Int64((try? body(text: "").count) ?? 1_000_000)
+    /// F5-04c: the same with the tools of the summaries.
+    static let summaryFixedBytes: Int64 = Int64((try? body(text: "", tools: CoachTool.allCases).count) ?? 1_000_000)
+
+    /// Of a body with this message's tools.
+    static func fixedSize(of message: CoachOutgoing) -> Int64 {
+        message.tools.contains { tool -> Bool in tool.isSummary } ? summaryFixedBytes : fixedBytes
+    }
 
     /// The key goes in its header and nowhere else. Only `ClaudeCall.begin` and tests make one, and none keeps it.
     static func make(_ message: CoachOutgoing, key: CoachKey) throws -> URLRequest {
@@ -79,24 +104,30 @@ enum ClaudeRequest {
     }
 
     /// The gate's message is the user turn, byte for byte: it is UTF-8 JSON, and a JSON string gives back its bytes.
+    /// F5-04c: the tools are the ones the gate offers with it.
     static func body(_ message: CoachOutgoing) throws -> Data {
         guard let text = String(data: message.data, encoding: .utf8) else { throw CoachProviderError.noAnswer }
-        return try body(text: text)
+        return try body(text: text, tools: message.tools)
     }
 
     /// No `temperature`, `top_p` or `top_k`, which version 2026-10-21 refuses, and no `thinking`, which is adaptive.
-    static func body(text: String) throws -> Data {
+    /// Without the tools of the summaries it is the body of F5-04b, byte for byte.
+    static func body(text: String, tools: [CoachTool] = ClaudeRequest.plainTools) throws -> Data {
         let system: ClaudeJSON = .object([
             "type": .string("text"),
             "text": .string(Self.system),
             "cache_control": .object(["type": .string("ephemeral")]),
         ])
+        var systems = [system]
+        if tools.contains(where: { tool -> Bool in tool.isSummary }) {
+            systems.append(.object(["type": .string("text"), "text": .string(summariesSystem)]))
+        }
         let user: ClaudeJSON = .object(["role": .string("user"), "content": .string(text)])
-        let format: ClaudeJSON = .object(["type": .string("json_schema"), "schema": ClaudeSchema.wrapped])
+        let format: ClaudeJSON = .object(["type": .string("json_schema"), "schema": ClaudeSchema.wrapped(tools)])
         let body: ClaudeJSON = .object([
             "model": .string(model),
             "max_tokens": .integer(maxTokens),
-            "system": .array([system]),
+            "system": .array(systems),
             "messages": .array([user]),
             "output_config": .object(["effort": .string(effort), "format": format]),
             "fallbacks": .array([.object(["model": .string(fallback)])]),
@@ -106,26 +137,30 @@ enum ClaudeRequest {
 }
 
 /// `CoachReply`'s wire form as a JSON schema of the supported subset: every object closed, every key required, no
-/// recursion. It holds no name, record or text of the owner: a schema is cached for up to 24 hours.
+/// recursion. It holds no name, record or text of the owner: a schema is cached for up to 24 hours. F5-04c: a call can
+/// name only the tools the gate offers with the message.
 enum ClaudeSchema {
     /// One object with the one key `reply`: the reference does not say that a schema's root can be an `anyOf`.
     /// `ClaudeAnswer.unwrap` takes the reply out again.
-    static let wrapped = object(["reply": reply])
+    static func wrapped(_ tools: [CoachTool]) -> ClaudeJSON { object(["reply": reply(tools)]) }
 
-    static let reply = anyOf([
-        object(["calls": array(call)]),
-        object(["answer": array(part)]),
-        object(["answer": array(part), "change": change]),
-    ])
+    static func reply(_ tools: [CoachTool]) -> ClaudeJSON {
+        anyOf([
+            object(["calls": array(anyOf(tools.map { tool -> ClaudeJSON in call(tool) }))]),
+            object(["answer": array(part)]),
+            object(["answer": array(part), "change": change]),
+        ])
+    }
 
-    static let call = anyOf([
-        object(["tool": constant(CoachTool.getTrainingBlock.rawValue)]),
-        object(["tool": constant(CoachTool.getTrainingSummary.rawValue), "weeks": integer]),
-        object(["tool": constant(CoachTool.getExerciseHistory.rawValue), "exercise": string]),
-        object(["tool": constant(CoachTool.getBlockReview.rawValue)]),
-        object(["tool": constant(CoachTool.getEquipmentOptions.rawValue), "exercise": string]),
-        object(["tool": constant(CoachTool.checkSessionFits.rawValue), "workout": string, "minutes": integer]),
-    ])
+    static func call(_ tool: CoachTool) -> ClaudeJSON {
+        let name = constant(tool.rawValue)
+        switch tool {
+        case .getTrainingBlock, .getBlockReview: return object(["tool": name])
+        case .getTrainingSummary, .getRuns, .getWorkoutFigures: return object(["tool": name, "weeks": integer])
+        case .getExerciseHistory, .getEquipmentOptions: return object(["tool": name, "exercise": string])
+        case .checkSessionFits: return object(["tool": name, "workout": string, "minutes": integer])
+        }
+    }
 
     static let part = anyOf([
         object(["words": string]),
