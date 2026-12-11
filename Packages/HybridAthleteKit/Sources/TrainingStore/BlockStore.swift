@@ -45,6 +45,9 @@ public struct BlockStoreRead: Equatable, Sendable {
     /// UI2-1: where approved suggestions put the active block's sessions, in the order of approval, as
     /// `BlockFacts.moves`. Read with the block, so that the two always belong together. Empty without an active block.
     public internal(set) var moves: [BlockMove] = []
+    /// UI2-5: the typical efforts the block's planned load is worked out with (`load.planned.v1`), as stored, or the
+    /// defaults. Read with the block, so that Today, Plan and Progress take a change on their next read.
+    public internal(set) var efforts: TypicalEffort = .defaults
 
     /// The active block, also when days went by since the read.
     public func active(on today: TrainingDay) -> TrainingBlock? {
@@ -153,18 +156,21 @@ extension AppDatabase {
         return try dbQueue.read { db -> BlockStoreRead in
             let lastEnded = try Int64.fetchOne(db, sql: "SELECT MAX(last_day) FROM training_block_end")
             let lastEndedDay = lastEnded.map { day -> TrainingDay in TrainingDay(number: day) }
+            let efforts = try AppDatabase.typicalEffort(db)
             guard let activeID = try BlockRecords.activeID(db, on: today),
                   let block = try BlockRecords.blocks(db, only: activeID).first
             else {
-                return BlockStoreRead(block: nil, lastEndedDay: lastEndedDay, records: [], startable: [:])
+                return BlockStoreRead(block: nil, lastEndedDay: lastEndedDay, records: [], startable: [:], efforts: efforts)
             }
             var startable: [UUID: UUID] = [:]
             if let plan = try PlanPublishing.current(db) {
                 for workout in plan.workouts { startable[workout.workoutID] = workout.plan.session.id }
             }
-            return BlockStoreRead(
+            var read = BlockStoreRead(
                 block: block, lastEndedDay: lastEndedDay, records: try BlockRecords.trained(db), startable: startable,
                 moves: try SuggestionRecords.approved(db, of: block.id).moves)
+            read.efforts = efforts
+            return read
         }
     }
 }

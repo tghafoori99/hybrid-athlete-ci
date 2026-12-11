@@ -177,11 +177,13 @@ public struct PhoneTodayWeek: Equatable, Sendable {
     public let note: String?
 
     /// `blocks` and `block` are the same read, nil when it failed; `library` is nil when it could not be read;
-    /// `sessions` are Progress's (`PhoneProgress.sessions`). `live`: the workout that runs on the watch now.
+    /// `sessions` are Progress's (`PhoneProgress.sessions`). `live`: the workout that runs on the watch now. The typical
+    /// efforts are the ones of the block read (UI2-5, D-V2-01): without a read there is no block, and so no plan.
     public static func make(
         _ blocks: BlockStoreRead?, block: PhoneBlock?, library: PlanLibrary?, sessions: [SportSession]?,
-        efforts: TypicalEffort = .defaults, live: PhoneLiveWorkout? = nil, nowMs: Int64, clock: PhoneClock
+        live: PhoneLiveWorkout? = nil, nowMs: Int64, clock: PhoneClock
     ) -> PhoneTodayWeek {
+        let efforts = blocks?.efforts ?? .defaults
         let calendar = clock.calendar
         let today = TrainingDay(nowMs, timeZone: calendar.timeZone)
         let active = blocks?.active(on: today)
