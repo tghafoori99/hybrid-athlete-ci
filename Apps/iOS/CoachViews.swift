@@ -26,6 +26,7 @@ struct CoachTabView: View {
                         exchange: exchange, proposal: coach.screen.proposal, open: { proposal in review = proposal })
                 }
                 CoachLimitSection(coach: coach)
+                if coach.screen.access.summaries != .hidden { CoachSummariesSection(coach: coach) }
             case .notRead:
                 Section {
                     Button(CoachText.notRead) { coach.refresh() }.foregroundStyle(Theme.failed)
@@ -158,6 +159,39 @@ private struct CoachLimitSection: View {
             }
         } footer: {
             Text(CoachText.budget(coach.screen.access)).font(Theme.footnote).foregroundStyle(Theme.quiet)
+        }
+        .listRowBackground(Theme.surface)
+    }
+}
+
+/// F5-04c: the second consent, under the first. What goes, what never goes, and one switch. Off by default.
+private struct CoachSummariesSection: View {
+    @ObservedObject var coach: CoachModel
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { coach.screen.access.summaries == .on },
+                set: { isOn in coach.setSummaries(isOn) })
+            ) {
+                Label(CoachText.summariesTitle, systemImage: "figure.run")
+            }
+            ForEach(CoachText.summariesSent, id: \.self) { item in
+                Label {
+                    Text(item).foregroundStyle(Theme.yours)
+                } icon: {
+                    Image(systemName: "arrow.up.circle").foregroundStyle(Theme.caution)
+                }
+            }
+            ForEach(CoachText.summariesNever, id: \.self) { item in
+                Label {
+                    Text(item).foregroundStyle(Theme.yours)
+                } icon: {
+                    Image(systemName: "lock").foregroundStyle(Theme.quiet)
+                }
+            }
+        } footer: {
+            Text(CoachText.summariesNote).font(Theme.footnote).foregroundStyle(Theme.quiet)
         }
         .listRowBackground(Theme.surface)
     }

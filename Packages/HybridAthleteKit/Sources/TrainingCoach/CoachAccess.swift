@@ -4,6 +4,10 @@ import TrainingStore
 // F5-04a: what has to be there before a message goes out: the owner's consent, a key and a monthly limit. All three are
 // this phone's: they are in a file of their own and in the Keychain, not in the training store. So no backup of Hybrid
 // has them and no restore changes them (T5).
+//
+// F5-04c: a second consent, for summaries of runs and workouts, sits under the first one. It counts only with the
+// first one for the same provider and a key; turning the coach off, another provider and a removed key end it, and
+// giving the first consent again leaves it off.
 
 /// Who answers.
 public struct CoachProviderInfo: Codable, Hashable, Sendable {
@@ -30,6 +34,18 @@ struct CoachConsent: Codable, Equatable, Sendable {
     }
 }
 
+/// F5-04c: the second consent, for summaries of runs and workouts: this text, for this provider.
+struct CoachSummariesConsent: Codable, Equatable, Sendable {
+    let text: Int
+    let provider: CoachProviderInfo
+
+    /// With the text as it is now, unless another is given.
+    init(_ provider: CoachProviderInfo, text: Int = CoachText.summariesVersion) {
+        self.text = text
+        self.provider = provider
+    }
+}
+
 /// What the tab asks for next.
 public enum CoachStep: String, Equatable, Sendable {
     case consent, key, limit
@@ -39,6 +55,14 @@ public enum CoachStep: String, Equatable, Sendable {
     case notRead
 }
 
+/// F5-04c: the switch of the second consent.
+public enum CoachSummariesState: String, Equatable, Sendable {
+    /// Not offered in this build, or the coach is not ready: no switch, and the summaries are off.
+    case hidden
+    case off
+    case on
+}
+
 public struct CoachAccessState: Equatable, Sendable {
     public let step: CoachStep
     /// This month, with everything that may still cost something.
@@ -46,6 +70,8 @@ public struct CoachAccessState: Equatable, Sendable {
     public let limit: CoachMoney?
     /// There is a consent or a key to take away, or it is not known.
     public let canTurnOff: Bool
+    /// F5-04c.
+    public var summaries: CoachSummariesState = .hidden
 }
 
 /// A message that was let through, and has begun.
@@ -74,6 +100,8 @@ public final class CoachAccess: @unchecked Sendable {
         /// In millionths of a dollar.
         var limit: Int64?
         var months: [Month] = []
+        /// F5-04c: the second consent. Only with the first one for the same provider, and a key, does it count.
+        var summaries: CoachSummariesConsent?
 
         /// From `month` on. Normally that is this month alone. After the clock was set back it is also what was spent
         /// in the months that are now to come: setting it back gives nothing back.
@@ -98,22 +126,32 @@ public final class CoachAccess: @unchecked Sendable {
     private let file: DurableFile
     private let vault: any CoachKeyVault
     private let nowMs: @Sendable () -> Int64
+    /// F5-04c: this build offers the second consent. Without it there is no switch, and the summaries are off whatever
+    /// the file says.
+    let offersSummaries: Bool
     /// One more each time the coach is turned off. A conversation keeps the one it began with.
     private var turns = 0
     /// Turned off, whatever is still in the file and the Keychain. Only an `Allow` that was kept ends it.
     private var isOff = false
+    /// F5-04c: the same for the second consent. Only turning it on again, and kept, ends it.
+    private var areSummariesOff = false
 
     /// `support`: the app's folder that has the store's folder in it.
     public convenience init(
-        support: URL, vault: any CoachKeyVault, nowMs: @escaping @Sendable () -> Int64 = { WallClock.nowMs() }
+        support: URL, vault: any CoachKeyVault, nowMs: @escaping @Sendable () -> Int64 = { WallClock.nowMs() },
+        offersSummaries: Bool = false
     ) {
-        self.init(file: DurableFile(Self.url(in: support)), vault: vault, nowMs: nowMs)
+        self.init(file: DurableFile(Self.url(in: support)), vault: vault, nowMs: nowMs, offersSummaries: offersSummaries)
     }
 
-    init(file: DurableFile, vault: any CoachKeyVault, nowMs: @escaping @Sendable () -> Int64) {
+    init(
+        file: DurableFile, vault: any CoachKeyVault, nowMs: @escaping @Sendable () -> Int64,
+        offersSummaries: Bool = false
+    ) {
         self.file = file
         self.vault = vault
         self.nowMs = nowMs
+        self.offersSummaries = offersSummaries
     }
 
     /// Beside the store's folder, never in it.
@@ -171,10 +209,15 @@ public final class CoachAccess: @unchecked Sendable {
                 } else {
                     step = record.limit == nil ? .limit : .ready
                 }
+                // F5-04c: the switch only where the coach is ready, in a build that offers it.
+                var summaries = CoachSummariesState.hidden
+                if offersSummaries, step == .ready {
+                    summaries = summariesAreOn(record, provider, hasKey: hasKey) ? .on : .off
+                }
                 return CoachAccessState(
                     step: step, spent: record.spent(from: Self.month(nowMs())),
                     limit: record.limit.map { amount -> CoachMoney in CoachMoney(millionths: amount) },
-                    canTurnOff: record.consent != nil || hasKey)
+                    canTurnOff: record.consent != nil || hasKey, summaries: summaries)
             } catch {
                 return CoachAccessState(step: isOff ? .consent : .notRead, spent: .zero, limit: nil, canTurnOff: true)
             }
@@ -189,6 +232,8 @@ public final class CoachAccess: @unchecked Sendable {
             // remove.
             if isOff || record.consent?.provider.id != provider.id { try vault.remove() }
             record.consent = CoachConsent(provider)
+            // F5-04c: the first consent given again, also for the same provider, leaves the second one off.
+            record.summaries = nil
             try write(record)
             isOff = false
         }
@@ -198,7 +243,55 @@ public final class CoachAccess: @unchecked Sendable {
     public func save(_ key: CoachKey, for provider: CoachProviderInfo) throws {
         try locked { () -> Void in
             guard !isOff, try read().consent == CoachConsent(provider) else { throw CoachStop(failure: .notAllowed) }
+            try forgetSummariesWithoutKey()
             try vault.save(key)
+        }
+    }
+
+    /// F5-04c: a key where there was none. The second consent ended with the key that was removed.
+    private func forgetSummariesWithoutKey() throws {
+        var record = try read()
+        guard record.summaries != nil, try vault.load() == nil else { return }
+        record.summaries = nil
+        try write(record)
+    }
+
+    /// F5-04c: the second consent counts while this build offers it, the coach is on with the first consent of this
+    /// text for this provider and a key, and the second one is of this text for this provider.
+    private func summariesAreOn(_ record: Record, _ provider: CoachProviderInfo, hasKey: Bool) -> Bool {
+        offersSummaries && !isOff && !areSummariesOff && hasKey && record.consent == CoachConsent(provider)
+            && record.summaries == CoachSummariesConsent(provider)
+    }
+
+    /// F5-04c: the switch on, for this provider and the text as it is now. Only once the coach is on for it, with a key.
+    public func allowSummaries(_ provider: CoachProviderInfo) throws {
+        try locked { () -> Void in
+            var record = try read()
+            guard offersSummaries, !isOff, record.consent == CoachConsent(provider), try vault.load() != nil else {
+                throw CoachStop(failure: .notAllowed)
+            }
+            record.summaries = CoachSummariesConsent(provider)
+            try write(record)
+            areSummariesOff = false
+        }
+    }
+
+    /// F5-04c: the switch off. No message with summaries begins after this has returned, also if it throws.
+    public func stopSummaries() throws {
+        try locked { () -> Void in
+            areSummariesOff = true
+            var record = try read()
+            guard record.summaries != nil else { return }
+            record.summaries = nil
+            try write(record)
+        }
+    }
+
+    /// F5-04c: whether a conversation that begins now may have the summaries. Not when anything cannot be read.
+    func summaries(for provider: CoachProviderInfo) -> Bool {
+        locked { () -> Bool in
+            guard let record = try? read(), (try? vault.load()) != nil else { return false }
+            return summariesAreOn(record, provider, hasKey: true)
         }
     }
 
@@ -221,8 +314,10 @@ public final class CoachAccess: @unchecked Sendable {
             // Each is tried, whatever becomes of the other.
             let key = Result { () throws -> Void in try vault.remove() }
             var record = try read()
-            if record.consent != nil {
+            // F5-04c: the second consent ends with the first.
+            if record.consent != nil || record.summaries != nil {
                 record.consent = nil
+                record.summaries = nil
                 try write(record)
             }
             try key.get()
@@ -236,9 +331,11 @@ public final class CoachAccess: @unchecked Sendable {
 
     /// Starts one message of a conversation, once the most it can cost is kept on permanent storage. Otherwise it throws
     /// a `CoachStop`, and nothing was started. All of it has the lock, so turning off comes before or after it, never in
-    /// between. `most` is asked last, because it looks at the message.
+    /// between. `most` is asked last, because it looks at the message. F5-04c: `summaries` says that the conversation
+    /// has them. It ends once they are off.
     func pass(
-        _ turn: Int, for provider: CoachProviderInfo, most: () -> CoachMoney, start: (CoachKey) -> any CoachPaidCall
+        _ turn: Int, for provider: CoachProviderInfo, summaries: Bool = false, most: () -> CoachMoney,
+        start: (CoachKey) -> any CoachPaidCall
     ) throws -> CoachPass {
         try locked { () -> CoachPass in
             guard turn == turns else { throw CoachStop(failure: .cancelled) }
@@ -248,6 +345,9 @@ public final class CoachAccess: @unchecked Sendable {
                 guard record.consent == CoachConsent(provider) else { throw CoachStop(failure: .notAllowed) }
                 guard let key = try vault.load() else { throw CoachStop(failure: .notAllowed) }
                 guard let limit = record.limit else { throw CoachStop(failure: .notAllowed) }
+                guard !summaries || summariesAreOn(record, provider, hasKey: true) else {
+                    throw CoachStop(failure: .cancelled)
+                }
                 let month = Self.month(nowMs())
                 let reserved = most()
                 guard record.spent(from: month) + reserved <= CoachMoney(millionths: limit) else {

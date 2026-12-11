@@ -22,6 +22,19 @@ public enum CoachText {
 
     public static func recipient(_ provider: CoachProviderInfo) -> String { "Goes to \(provider.name), an AI service" }
 
+    // MARK: Runs and workout summaries (F5-04c)
+
+    /// One more with every change to what this second consent says below. Then it is off until the owner turns it on
+    /// again.
+    public static let summariesVersion = 1
+    public static let summariesTitle = "Runs and workout summaries"
+    public static let summariesSent = [
+        "Runs: day, distance, duration, pace, average heart rate",
+        "Workouts: day, name, duration, average heart rate",
+    ]
+    public static let summariesNever = ["Routes", "Raw heart rate", "Sleep or HRV"]
+    public static let summariesNote = "What is sent can't be taken back. Turn this off at any time."
+
     // MARK: Set-up
 
     public static let key = "Key"

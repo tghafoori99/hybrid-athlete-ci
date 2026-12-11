@@ -13,10 +13,15 @@ public enum CoachClass: String, CaseIterable, Hashable, Sendable {
     case logged
     /// Records of Apple Health, running sessions, done or planned, and every figure about running: a draft plans its
     /// runs from the imported ones (R1 in `BlockRules`). No tool makes a fact of this class, and no policy can allow
-    /// one. The gym and BJJ plan that the owner approved is `plan`, also where a run had a part in a suggestion.
+    /// one. The gym and BJJ plan that the owner approved is `plan`, also where a run had a part in a suggestion. The
+    /// summaries that the owner allows apart are `summaries`, never this.
     case health
     /// Names, goals, and anything else the owner typed, also a question.
     case words
+    /// F5-04c: the summaries of runs and workouts that the owner's second consent allows: a run's day, distance,
+    /// duration, pace and average heart rate, and a workout's day, name, duration and average heart rate. Every fact
+    /// of `get_runs` and `get_workout_figures` has it.
+    case summaries
 }
 
 /// The raw value also says on the screen what a figure is.
@@ -53,6 +58,15 @@ public enum CoachFactKind: String, CaseIterable, Sendable {
     case alternative
     case checkedAtGym = "checked at the gym"
     case fits
+    // F5-04c: a run or a finished workout is a row. Its first fact is its day; the others are about it.
+    case runCount = "runs"
+    case run
+    case finishedWorkout = "finished workout"
+    case workoutName = "workout name"
+    case distance
+    case duration
+    case pace
+    case averageHeartRate = "average heart rate"
 
     /// Its value says by itself what it is.
     var isName: Bool {
@@ -64,7 +78,7 @@ public enum CoachFactKind: String, CaseIterable, Sendable {
 }
 
 public enum CoachUnit: String, Sendable {
-    case sessions, weeks, workouts, exercises
+    case sessions, weeks, workouts, exercises, runs
 }
 
 public enum CoachValue: Equatable, Sendable {
@@ -87,6 +101,11 @@ public enum CoachValue: Equatable, Sendable {
     case yesNo(Bool)
     /// Whether a workout fits in this many minutes.
     case fits(Bool, minutes: Int64)
+    /// F5-04c: whole units, each at least 1.
+    case metres(Int64)
+    case seconds(Int64)
+    case pace(secondsPerKm: Int64)
+    case heartRate(bpm: Int64)
     /// Missing. Never 0.
     case notKnown
 
@@ -124,6 +143,10 @@ public enum CoachValue: Equatable, Sendable {
         case .yesNo(let isSo): return isSo ? "yes" : "no"
         case .fits(let isSo, minutes: let minutes):
             return isSo ? "yes, in \(ProgressText.minutes(minutes))" : "no, not in \(ProgressText.minutes(minutes))"
+        case .metres(let metres): return "\(metres) m"
+        case .seconds(let seconds): return "\(seconds) s"
+        case .pace(secondsPerKm: let seconds): return "\(seconds) s/km"
+        case .heartRate(bpm: let bpm): return "\(bpm) bpm"
         case .notKnown: return "not known"
         }
     }

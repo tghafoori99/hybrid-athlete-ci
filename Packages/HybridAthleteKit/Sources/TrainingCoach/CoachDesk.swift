@@ -60,10 +60,12 @@ struct CoachMeter: CoachProvider {
     let access: CoachAccess
     /// `CoachAccess.turn` when the question was asked.
     let turn: Int
+    /// F5-04c: the conversation has the summaries of runs and workouts. No message goes once they are off.
+    var summaries = false
 
     func reply(to message: CoachOutgoing) async throws -> Data {
         let pass = try access.pass(
-            turn, for: info, most: { () -> CoachMoney in provider.mostCost(of: message) },
+            turn, for: info, summaries: summaries, most: { () -> CoachMoney in provider.mostCost(of: message) },
             start: { key -> any CoachPaidCall in provider.start(message, key: key) })
         // After a failure or without a cost the most it can cost stays counted, unless the call cost nothing.
         let reply: CoachPaidReply
@@ -108,6 +110,8 @@ public final class CoachDesk: Sendable {
 
     /// Consent is for all three at once.
     static let policy = CoachPolicy(allowing: Set(CoachPolicy.Allowed.allCases))
+    /// F5-04c: with the second consent too.
+    static let withSummaries = CoachPolicy(allowing: Set(CoachPolicy.Allowed.allCases), summaries: true)
 
     public let access: CoachAccess
     /// Read once, so that what the owner sees, allows and enters a key for is also what the messages go to.
@@ -135,10 +139,14 @@ public final class CoachDesk: Sendable {
 
     /// At the tap, so that turning off later also ends a conversation that has not run yet.
     public func open(_ question: String, on store: AppDatabase?) -> CoachConversation {
-        let meter = CoachMeter(provider: provider, info: info, access: access, turn: access.turn)
+        let turn = access.turn
+        // F5-04c: as the switch is at the tap. Turned off later, no message of this conversation goes.
+        let summaries = access.summaries(for: info)
+        let meter = CoachMeter(provider: provider, info: info, access: access, turn: turn, summaries: summaries)
+        let policy = summaries ? Self.withSummaries : Self.policy
         let engine = store.map { store -> CoachEngine in
             CoachEngine(
-                store: store, provider: meter, policy: Self.policy, limits: limits, timeZone: clock.timeZone,
+                store: store, provider: meter, policy: policy, limits: limits, timeZone: clock.timeZone,
                 nowMs: clock.nowMs, pace: clock.pace, line: line)
         }
         return CoachConversation(question: question, engine: engine)

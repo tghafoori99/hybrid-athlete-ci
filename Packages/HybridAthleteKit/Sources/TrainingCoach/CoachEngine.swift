@@ -248,7 +248,8 @@ public struct CoachEngine: Sendable {
         guard line.isFree else { throw CoachFailure.busy }
         let deadline = pace.now().advanced(by: limits.time)
         try pace.check(deadline)
-        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs())
+        // F5-04c: runs and the figures of workouts only with the second consent.
+        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs(), summaries: policy.allows([.summaries]))
 
         var turns: [CoachToolResult] = []
         var given: [String: CoachFact] = [:]
@@ -267,6 +268,11 @@ public struct CoachEngine: Sendable {
                 guard turns.count + calls.count <= limits.calls else { throw CoachFailure.tooManyCalls }
                 for call in calls {
                     try pace.check(deadline)
+                    // F5-04c: a tool that was not offered is refused, and nothing is worked out for it.
+                    guard CoachGate.offers(call.tool, policy) else {
+                        turns.append(CoachToolResult(call: call, facts: [], isValid: false))
+                        continue
+                    }
                     turns.append(CoachTools.run(call, number: turns.count + 1, read: read, given: given))
                 }
             case .answer(let parts, let change):

@@ -5,6 +5,9 @@ import GRDB
 // is read here, and planned runs are taken out of the block before anything else sees it. So a run, a planned one or a
 // broken row of Health changes nothing here by itself. A change to the block that the owner approved can: its gym and
 // BJJ, the day it began and a workout that came with it are the plan, also where a run had a part in them.
+//
+// F5-04c: only while the owner's second consent is on are the runs and the figures of workouts read, apart from the
+// rest, in `coachSummaries`.
 
 /// A block without its runs.
 public struct CoachBlock: Equatable, Sendable {
@@ -45,6 +48,28 @@ public struct CoachRead: Equatable, Sendable {
     /// Of gym workouts only.
     public let efforts: SessionEfforts
     public let bjj: [BJJSession]
+    /// F5-04c: nil unless the owner's second consent was on when this was read.
+    public var summaries: CoachSummaryRead? = nil
+}
+
+/// F5-04c: what the summaries of runs and workouts are made from. Read only while the owner allows them, in the same
+/// transaction as the rest.
+public struct CoachSummaryRead: Equatable, Sendable {
+    /// Every stored run and the owner's answers about them, as the run screens read them. Nil when they could not be
+    /// read.
+    public let runs: HealthRunsRead?
+    /// Finished gym workouts with a set, as the block counts them, newest first.
+    public let workouts: [CoachWorkoutFigures]
+}
+
+/// A finished gym workout and what the watch sent about it.
+public struct CoachWorkoutFigures: Equatable, Sendable {
+    public let workoutID: UUID
+    public let startedAtMs: Int64
+    /// The library workout it was started from, whichever version of it.
+    public let libraryWorkoutID: UUID?
+    /// Nil when the watch sent none.
+    public let figures: SessionFigures?
 }
 
 extension LiftID {
@@ -63,12 +88,17 @@ extension AppDatabase {
         try dbQueue.read { db -> Int in db.totalChangesCount }
     }
 
-    /// Read-only and one read transaction: all finished workouts and BJJ sessions, as Progress reads them.
-    public func coachRead(timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs()) throws -> CoachRead {
-        try dbQueue.read { db -> CoachRead in try Self.coachRead(db, timeZone: timeZone, nowMs: nowMs) }
+    /// Read-only and one read transaction: all finished workouts and BJJ sessions, as Progress reads them. F5-04c: with
+    /// `summaries` also the runs and the figures of workouts. Without it nothing of them is read.
+    public func coachRead(
+        timeZone: TimeZone = .current, nowMs: Int64 = WallClock.nowMs(), summaries: Bool = false
+    ) throws -> CoachRead {
+        try dbQueue.read { db -> CoachRead in
+            try Self.coachRead(db, timeZone: timeZone, nowMs: nowMs, summaries: summaries)
+        }
     }
 
-    static func coachRead(_ db: Database, timeZone: TimeZone, nowMs: Int64) throws -> CoachRead {
+    static func coachRead(_ db: Database, timeZone: TimeZone, nowMs: Int64, summaries: Bool = false) throws -> CoachRead {
         let today = TrainingDay(nowMs, timeZone: timeZone)
         let library = try SuggestionRecords.library(db)
         var alternatives: [String: [SwapOption]] = [:]
@@ -105,9 +135,26 @@ extension AppDatabase {
                     sports: whole.sports.filter { item -> Bool in item.sport != .running }, lifts: whole.lifts)
             }
         }
-        return CoachRead(
+        var read = CoachRead(
             nowMs: nowMs, today: today, timeZone: timeZone, token: db.totalChangesCount, library: library,
             alternatives: alternatives, block: active, review: review, workouts: workouts, efforts: efforts, bjj: bjj)
+        if summaries { read.summaries = try coachSummaries(db, records: records) }
+        return read
+    }
+
+    /// F5-04c: the runs, and the gym workouts that the block counts with what the watch sent about them. Runs that
+    /// cannot be read leave the workouts as they are.
+    static func coachSummaries(_ db: Database, records: [BlockRecord]) throws -> CoachSummaryRead {
+        let gym = records.filter { record -> Bool in record.sport == .gym }.sorted { one, other -> Bool in
+            if one.startedAtMs != other.startedAtMs { return one.startedAtMs > other.startedAtMs }
+            return one.id.uuidString < other.id.uuidString
+        }
+        let workouts = try gym.map { record -> CoachWorkoutFigures in
+            CoachWorkoutFigures(
+                workoutID: record.id, startedAtMs: record.startedAtMs, libraryWorkoutID: record.libraryWorkoutID,
+                figures: try sessionFigures(db, workoutID: record.id))
+        }
+        return CoachSummaryRead(runs: try? healthRunsRead(db), workouts: workouts)
     }
 }
 

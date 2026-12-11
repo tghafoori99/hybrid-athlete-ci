@@ -22,7 +22,9 @@ final class CoachModel: ObservableObject {
               let support = try? FileManager.default.url(
                   for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         else { return nil }
-        let access = CoachAccess(support: support, vault: KeychainCoachVault())
+        // F5-04c: the second consent only in a build that offers it.
+        let access = CoachAccess(
+            support: support, vault: KeychainCoachVault(), offersSummaries: CoachSummaries.isOffered)
         return CoachModel(CoachDesk(provider: provider, access: access))
     }
 
@@ -49,6 +51,17 @@ final class CoachModel: ObservableObject {
     func allow() { change { try desk.access.allow(desk.info) } }
 
     func setLimit(_ limit: CoachMoney) { change { try desk.access.setLimit(limit) } }
+
+    /// F5-04c: the switch of the summaries of runs and workouts.
+    func setSummaries(_ isOn: Bool) {
+        change {
+            if isOn {
+                try desk.access.allowSummaries(desk.info)
+            } else {
+                try desk.access.stopSummaries()
+            }
+        }
+    }
 
     /// Returns whether it was saved.
     func saveKey(_ typed: String) -> Bool {
