@@ -222,11 +222,6 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v16-block-review") { db in
             try AppDatabase.createBlockReviewSchema(db)
         }
-        // UI2-5. Additive and independent of every other migration: the owner's typical efforts (D-V2-01), on the
-        // phone (see `createTypicalEffortSchema`); no stored row changes.
-        migrator.registerMigration("v17-typical-effort") { db in
-            try AppDatabase.createTypicalEffortSchema(db)
-        }
         return migrator
     }
 

@@ -14,8 +14,6 @@ final class CoachModel: ObservableObject {
     @Published var screen: CoachScreen
     /// Why the last tap changed nothing.
     @Published var problem: String?
-    /// UI2-5 fix round 1: the summaries screen is on top and shows `problem` itself, so the tab under it does not.
-    @Published var showsSummaries = false
     private let desk: CoachDesk
     private var asking: Task<Void, Never>?
 

@@ -375,11 +375,11 @@ final class BlockSuggestionStoreTests: XCTestCase {
         for table in ["training_block_session", "planned_run_setting", "health_run_plan"] {
             XCTAssertNotEqual(before[table]?.count ?? 0, 0, table)
         }
-        for table in ownTables.reversed() + ["block_review_answer", "block_review_line", "typical_effort"] {
+        for table in ownTables.reversed() + ["block_review_answer", "block_review_line"] {
             try phone.rawWrite("DROP TABLE \(table)")
         }
         try phone.rawWrite(
-            "DELETE FROM grdb_migrations WHERE identifier IN ('v15-adapting-plan', 'v16-block-review', 'v17-typical-effort')")
+            "DELETE FROM grdb_migrations WHERE identifier IN ('v15-adapting-plan', 'v16-block-review')")
         // Back to v14, which the schema confirms.
         let v14 = try DatabaseQueue(path: folder.path("v14"))
         try AppDatabase.migrator.migrate(v14, upTo: "v14-planned-runs")
@@ -387,8 +387,7 @@ final class BlockSuggestionStoreTests: XCTestCase {
         phone.dbQueue.close()
 
         let upgraded = try folder.open("phone", .phone)
-        XCTAssertEqual(
-            try lastMigrations(upgraded.dbQueue, 3), ["v15-adapting-plan", "v16-block-review", "v17-typical-effort"])
+        XCTAssertEqual(try lastMigrations(upgraded.dbQueue, 2), ["v15-adapting-plan", "v16-block-review"])
         XCTAssertEqual(try rest(upgraded), before)
         for table in ownTables { XCTAssertEqual(try dumpAll(upgraded)[table], [], table) }
         XCTAssertEqual(try upgraded.rawCount("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0)

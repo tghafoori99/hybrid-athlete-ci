@@ -99,9 +99,6 @@ public struct CoachExchange: Equatable, Identifiable, Sendable {
     public let caution: String?
     /// Nil while it is being answered.
     public fileprivate(set) var reply: CoachShownReply?
-    /// UI2-5 fix round 1: asked or shown while the summaries were on, so its answer may hold a figure of one. The screen
-    /// does not know which answers used them, so it counts every such one.
-    public fileprivate(set) var mayHoldSummaries = false
 }
 
 public struct CoachScreen: Equatable, Sendable {
@@ -117,17 +114,7 @@ public struct CoachScreen: Equatable, Sendable {
         self.access = access
     }
 
-    /// UI2-5 fix round 1: when the summaries' grant ends, an answer that may hold a figure of one goes from the screen
-    /// (rule V5), also one still being answered: what arrives for it is then not shown. Every exchange there while they
-    /// are on is marked, so a change from on to anything else takes the last one away.
-    public mutating func update(_ access: CoachAccessState) {
-        if access.summaries == .on {
-            exchange?.mayHoldSummaries = true
-        } else if exchange?.mayHoldSummaries == true {
-            exchange = nil
-        }
-        self.access = access
-    }
+    public mutating func update(_ access: CoachAccessState) { self.access = access }
 
     private var isEmpty: Bool { question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -149,8 +136,7 @@ public struct CoachScreen: Equatable, Sendable {
         guard canAsk else { return nil }
         lastID += 1
         let asked = CoachExchange(
-            id: lastID, question: question, caution: CoachEngine.caution(for: question), reply: nil,
-            mayHoldSummaries: access.summaries == .on)
+            id: lastID, question: question, caution: CoachEngine.caution(for: question), reply: nil)
         exchange = asked
         return asked
     }

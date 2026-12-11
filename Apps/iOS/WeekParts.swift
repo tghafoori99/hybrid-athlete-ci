@@ -339,8 +339,6 @@ struct SuggestionStrip: View {
     static let review = "Review"
 
     let question: String
-    /// What VoiceOver calls it. UI2-5: the coach's answer says "Proposed change".
-    var title = SuggestionText.title
     let open: @MainActor () -> Void
 
     var body: some View {
@@ -366,7 +364,7 @@ struct SuggestionStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title): \(question)")
+        .accessibilityLabel("\(SuggestionText.title): \(question)")
         .accessibilityHint("Opens it to review")
     }
 }
