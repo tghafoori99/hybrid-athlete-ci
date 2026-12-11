@@ -77,13 +77,19 @@ extension AppDatabase {
 
     /// Approves a suggestion as it was shown, and returns whether this call did: a second tap stores nothing. Throws
     /// `BlockProblem.factsChanged` when the same suggestion would not be made now, by the clock and the store as
-    /// they are once this transaction has begun.
+    /// they are once this transaction has begun. UI2-W: `typicalEfforts` are the ones the shown planned load was worked
+    /// out with, nil when none was shown; it is refused the same way when the stored ones differ, as the approved
+    /// block would then have another planned load than the one shown.
     @discardableResult
     public func approveSuggestion(
-        _ shown: BlockSuggestion,
+        _ shown: BlockSuggestion, typicalEfforts: TypicalEffort? = nil,
         now: () -> (ms: Int64, timeZone: TimeZone) = { (ms: WallClock.nowMs(), timeZone: TimeZone.current) }
     ) throws -> Bool {
-        try approveDraft(shown.draft, as: shown, now: now)
+        try approveDraft(shown.draft, as: shown, now: now, check: { db, _ -> Void in
+            if let typicalEfforts, try AppDatabase.typicalEffort(db) != typicalEfforts {
+                throw BlockProblem.factsChanged
+            }
+        })
     }
 
     /// `Not now`: the same suggestion does not come back (A6). One that the owner asked for with a button is only

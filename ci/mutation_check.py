@@ -3549,8 +3549,8 @@ NATIVE_STORE = [
      "            if let shown { try SuggestionRecords.requireSame(db, shown, nowMs: time.ms, timeZone: time.timeZone) }\n",
      ""),
     ("AP5", "[F5-02] A2 the clock is read in the approval's transaction", KIT + "/Sources/TrainingStore/BlockSuggestionStore.swift",
-     "        try approveDraft(shown.draft, as: shown, now: now)",
-     "        let time = now()\n        return try approveDraft(shown.draft, as: shown, now: { time })"),
+     "        try approveDraft(shown.draft, as: shown, now: now, check: { db, _ -> Void in",
+     "        let time = now()\n        return try approveDraft(shown.draft, as: shown, now: { time }, check: { db, _ -> Void in"),
     ("AP6", "[F5-02] A3 a plan that breaks a hard limit is not offered", KIT + "/Sources/TrainingStore/BlockSuggestions.swift",
      "guard problems.isEmpty, !(facts",
      "guard problems.count >= 0, !(facts"),
@@ -6445,6 +6445,17 @@ NATIVE_STORE = [
      KIT + "/Sources/TrainingStore/BlockReviewStore.swift",
      "typicalEfforts: try AppDatabase.typicalEffort(db))",
      "typicalEfforts: .defaults)"),
+    # UI2-W fix round 1: a suggestion is approved only with the efforts its planned load was shown with.
+    ("UIW8", "[UI2-W] approval is refused when the stored efforts differ from the shown ones",
+     KIT + "/Sources/TrainingStore/BlockSuggestionStore.swift",
+     "            if let typicalEfforts, try AppDatabase.typicalEffort(db) != typicalEfforts {\n"
+     "                throw BlockProblem.factsChanged\n"
+     "            }\n",
+     "            _ = typicalEfforts\n"),
+    ("UIW9", "[UI2-W] the sheet approves with the efforts it was shown with",
+     KIT + "/Sources/TrainingSession/PhoneSuggestion.swift",
+     "approveSuggestion(suggestion, typicalEfforts: typicalEfforts, now: now)",
+     "approveSuggestion(suggestion, now: now)"),
 ]
 
 SETS = {

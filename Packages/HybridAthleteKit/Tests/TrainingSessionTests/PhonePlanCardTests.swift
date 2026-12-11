@@ -763,6 +763,37 @@ final class PhonePlanGymCardTests: XCTestCase {
         XCTAssertEqual(afterRing.planned, "of 360")
     }
 
+    /// UI2-W fix round 1: the sheet shows 472 → 360 at gym 8, and Settings puts gym back to 6 before the tap. The
+    /// approved week would plan 45 × 6 = 270, not the 360 shown, so the approval is refused and nothing is written.
+    /// Shown again from the new read, the same change is approved, with the figure Plan then has.
+    func testAnEffortChangedAfterThePreviewRefusesTheApproval() throws {
+        try phone.setTypicalEffort(.gym, 8, nowMs: noon(0))
+        XCTAssertNil(PhoneSuggestions.mark(monday, as: .gymTime(45), on: phone, timeZone: zone, nowMs: noon(0)))
+        let shown = try XCTUnwrap(try suggestions(0).next)
+        XCTAssertEqual(shown.plannedLoad?.text, "472 → 360")
+        XCTAssertEqual(shown.typicalEfforts.gym, Int64(8))
+
+        try phone.setTypicalEffort(.gym, 6, nowMs: noon(0))
+        let stored = try everything()
+        XCTAssertEqual(
+            shown.approve(to: phone, now: { (ms: noon(0), timeZone: zone) }), .refused(BlockText.problem(.factsChanged)))
+        XCTAssertEqual(try everything(), stored, "nothing is written")
+        XCTAssertEqual(try phone.trainingBlocks(timeZone: zone, nowMs: noon(0)).moves, [])
+
+        let again = try XCTUnwrap(try suggestions(0).next)
+        let load = try XCTUnwrap(again.plannedLoad)
+        let before: Int64 = 59 * 6
+        let after: Int64 = 45 * 6
+        XCTAssertEqual(load.before, before)
+        XCTAssertEqual(load.after, after)
+        XCTAssertEqual(again.approve(to: phone, now: { (ms: noon(0), timeZone: zone) }), .approved)
+        let read = try phone.trainingBlocks(timeZone: zone, nowMs: noon(0))
+        let card = try XCTUnwrap(PhoneBlockLoad.make(
+            read, library: try phone.planLibrary(), weeks: SessionWeeks([], calendar: clock.calendar), nowMs: noon(0),
+            clock: clock))
+        XCTAssertEqual(card.bars.first?.planned, after)
+    }
+
     /// UIP-T3 for gym: the count is Progress's gym sessions of the week against the block's.
     func testTheGymCountIsProgresssGymSessions() throws {
         let read = try phone.trainingBlocks(timeZone: zone, nowMs: noon(2))

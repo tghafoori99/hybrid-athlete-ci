@@ -72,6 +72,8 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
     public let laterCards: [PhoneSuggestionCard]
     /// UI2-2: the week's planned load before and after. Nil when it cannot be worked out.
     public let plannedLoad: PhoneSuggestionLoad?
+    /// UI2-W: the typical efforts `plannedLoad` was worked out with. Approval is refused once the stored ones differ.
+    public let typicalEfforts: TypicalEffort
 
     public var id: UUID { suggestion.draft.versionID }
 
@@ -88,6 +90,7 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
         laterLines = all.later.map { card -> PhoneSuggestionLine in card.line }
         // UI2-5: the stored typical efforts, as Plan has them once the suggestion is approved.
         plannedLoad = PhoneSuggestionLoad.make(suggestion, facts, efforts: facts.typicalEfforts)
+        typicalEfforts = facts.typicalEfforts
         newWorkouts = BlockEditor(new: suggestion.draft, library: facts.library).newWorkouts
         var dropped: [BlockSession] = []
         switch suggestion.change {
@@ -187,7 +190,7 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
     ) -> BlockApproveOutcome {
         guard let store else { return .refused(BlockText.notSaved) }
         do {
-            try store.approveSuggestion(suggestion, now: now)
+            try store.approveSuggestion(suggestion, typicalEfforts: typicalEfforts, now: now)
             return .approved
         } catch {
             return .refused(BlockText.reason(error))
