@@ -111,6 +111,17 @@ extension CoachAccess {
     func summaryGrant(for provider: CoachProviderInfo) -> CoachSummaryGrant? { opening(for: provider).grant }
 }
 
+/// Runs a conversation on its own task, and says when it is over. Outside the test class: the Swift 6.1 compiler on
+/// Linux crashed on this closure written inside the test ("pattern that the region based isolation checker does not
+/// understand", native 48699569275).
+private func runInBackground(_ conversation: CoachConversation, _ events: Events, over: DispatchSemaphore) {
+    Task.detached {
+        let result = await conversation.run().result
+        events.add("result \(result)")
+        over.signal()
+    }
+}
+
 /// F5-04c: the second consent, for summaries of runs and workouts. CS-T1 to CS-T6.
 final class CoachSummariesTests: XCTestCase {
     private static let question = "How was my week?"
@@ -1151,12 +1162,7 @@ final class CoachSummariesTests: XCTestCase {
             .say { _ -> String in Say.answer(Say.words("Done.")) },
         ]))
         let desk = phone.desk(PaidProvider(inner: log), access)
-        let store = phone.athlete.phone
-        Task.detached {
-            let result = await desk.open(Self.question, on: store).run().result
-            events.add("result \(result)")
-            over.signal()
-        }
+        runInBackground(desk.open(Self.question, on: phone.athlete.phone), events, over: over)
         guard inRead.wait(timeout: .now() + 10) == .success else { return XCTFail("the read did not begin") }
         Thread.detachNewThread {
             do {
