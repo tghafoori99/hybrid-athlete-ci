@@ -2,7 +2,9 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P4 Plan: the training block (F5-01), the workouts and the library.
+/// P4 Plan: the training block (F5-01), the workouts and the library. UI2-2, design v2 S01: the block card, then So
+/// far and Past blocks, then WORKOUTS as lettered tiles with their last day, LIBRARY and the watch footer. Without a
+/// block, `Plan a block` stands in the card's place.
 struct PlanView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -33,12 +35,15 @@ struct PlanView: View {
     private func content(_ library: PlanLibrary) -> some View {
         List {
             BlockSection(blocks: BlockModel.shared, model: model)
+            PlanReviewSection(model: model)
             Section {
                 ForEach(library.workouts.filter { !$0.isArchived }) { workout in
                     NavigationLink {
                         WorkoutEditorView(plan: plan, workoutID: workout.id)
                     } label: {
-                        TwoLineRow(title: workout.details.name, detail: PlanWords.summary(workout.details))
+                        WorkoutTileRow(
+                            tile: PhoneWorkoutTile.make(
+                                workout, lastTrainedMs: plan.lastTrained[workout.id], clock: model.clock))
                     }
                 }
                 Menu {
@@ -54,6 +59,7 @@ struct PlanView: View {
                 } label: {
                     Label("New workout", systemImage: "plus")
                         .foregroundStyle(Theme.suggested)
+                        .frame(minHeight: Theme.rowHeight)
                 }
             } header: {
                 PlanHeader(text: "Workouts")
@@ -81,6 +87,47 @@ struct PlanView: View {
             .listRowBackground(Theme.surface)
         }
         .planList()
+    }
+}
+
+/// A library workout as a lettered tile: the letter on a gym-tinted square, the name and its size, and the day it was
+/// last trained on the right. Read as one sentence.
+struct WorkoutTileRow: View {
+    let tile: PhoneWorkoutTile
+
+    var body: some View {
+        HStack(spacing: Theme.space12) {
+            Text(tile.letter)
+                .font(Theme.figureSized(.subheadline))
+                .foregroundStyle(Theme.gym)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 32, height: 32)
+                .background(Theme.gym.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            TwoLineRow(title: tile.name, detail: tile.detail)
+            Spacer(minLength: Theme.space8)
+            if let last = tile.last {
+                Text(last)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tile.accessibilityText)
+    }
+}
+
+/// So far, then the review rows as built (Review, Past blocks), as one group under the block card.
+struct PlanReviewSection: View {
+    @ObservedObject var model: PhoneModel
+
+    var body: some View {
+        Section {
+            SoFarRow(model: model)
+            ReviewRows(model: model)
+        }
+        .listRowBackground(Theme.surface)
     }
 }
 

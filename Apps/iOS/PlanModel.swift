@@ -10,6 +10,9 @@ final class PlanModel: ObservableObject {
 
     /// Nil when the store could not be read.
     @Published private(set) var library: PlanLibrary?
+    /// UI2-2: per library workout, when it was last trained, for its tile. Empty when it could not be read: the tiles
+    /// then show no day rather than a wrong one.
+    @Published private(set) var lastTrained: [UUID: Int64] = [:]
 
     private init() {
         ProbeModel.shared.addListener { [weak self] in self?.reload() }
@@ -19,6 +22,8 @@ final class PlanModel: ObservableObject {
     private func reload() {
         let next = try? ProbeModel.shared.store?.planLibrary()
         if next != library { library = next }
+        let trained = (try? ProbeModel.shared.store?.lastTrainedWorkouts()) ?? [:]
+        if trained != lastTrained { lastTrained = trained }
     }
 
     /// Runs one edit. Nil once it committed, and the plan is then offered to the watch; otherwise

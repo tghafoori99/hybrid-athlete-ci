@@ -42,9 +42,7 @@ struct LogBJJButton: View {
     }
 }
 
-/// A BJJ session, new or edited, design v2 S07 (`docs/design/screens-v2.md` section 6). Nothing is stored until Save;
-/// Cancel leaves everything as it was. Started and the style on one line; class and sparring as two cards with − and +;
-/// effort as two rows of five; soreness as four toggles; notes; and the minutes, effort and load above Save.
+/// A BJJ session, new or edited. Nothing is stored until Save; Cancel leaves everything as it was.
 struct BJJSheet: View {
     private enum Field: Hashable {
         case classMinutes, sparringMinutes, notes
@@ -90,119 +88,67 @@ struct BJJSheet: View {
         .interactiveDismissDisabled(draft != opened)
         .onChange(of: draft) { refusal = nil }
         .sensoryFeedback(.selection, trigger: draft.effort)
-        .sensoryFeedback(.selection, trigger: draft.soreness)
         .sensoryFeedback(.error, trigger: refusals)
     }
 
-    /// Started and the style on one line when both fit; one under the other when not.
     private var whenSection: some View {
         Section {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.space12) {
-                    startedPicker
-                    stylePicker
-                        .frame(width: 140)
-                }
-                VStack(alignment: .leading, spacing: Theme.space8) {
-                    startedPicker
-                    stylePicker
+            DatePicker("Started", selection: $draft.startDate)
+            Picker("Style", selection: $draft.style) {
+                ForEach(BJJStyle.allCases, id: \.self) { style in
+                    Text(BJJText.style(style)).tag(style)
                 }
             }
+            .pickerStyle(.segmented)
         }
         .listRowBackground(Theme.surface)
     }
 
-    private var startedPicker: some View {
-        DatePicker("Started", selection: $draft.startDate)
-            .fixedSize()
-    }
-
-    private var stylePicker: some View {
-        Picker("Style", selection: $draft.style) {
-            ForEach(BJJStyle.allCases, id: \.self) { style in
-                Text(BJJText.style(style)).tag(style)
-            }
-        }
-        .pickerStyle(.segmented)
-    }
-
     private var minutesSection: some View {
         Section {
-            let layout = textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: Theme.space8))
-                : AnyLayout(HStackLayout(alignment: .top, spacing: Theme.space8))
-            layout {
-                minutesCard(.lesson, "Class", BJJText.classMeaning, text: $draft.classText, focus: .classMinutes)
-                minutesCard(.sparring, "Sparring", BJJText.sparringMeaning, text: $draft.sparringText, focus: .sparringMinutes)
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+            minutesRow("Class", BJJText.classMeaning, text: $draft.classText, focus: .classMinutes)
+            minutesRow("Sparring", BJJText.sparringMeaning, text: $draft.sparringText, focus: .sparringMinutes)
             LabeledContent("Total", value: draft.totalText)
-                .listRowBackground(Theme.surface)
         } header: {
             PlanHeader(text: "Minutes")
         }
+        .listRowBackground(Theme.surface)
     }
 
-    /// A part's minutes: its name, − the minutes as typed +, and what it means. The minutes can still be typed.
-    private func minutesCard(
-        _ part: BJJPart, _ title: String, _ meaning: String, text: Binding<String>, focus: Field
-    ) -> some View {
-        VStack(spacing: Theme.space8) {
-            Text(title)
-                .font(Theme.sectionHeader)
-                .textCase(.uppercase)
-                .foregroundStyle(Theme.quiet)
-                .accessibilityHidden(true)
-                .onTapGesture { field = focus }
-            HStack(spacing: Theme.space4) {
-                stepButton("minus", "Fewer \(title.lowercased()) minutes") {
-                    field = nil
-                    draft.step(part, up: false)
-                }
-                TextField("0", text: text)
-                    .keyboardType(.numberPad)
-                    .font(Theme.figureSized(.title))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget)
-                    .focused($field, equals: focus)
-                    .accessibilityLabel("\(title) minutes, \(meaning)")
-                stepButton("plus", "More \(title.lowercased()) minutes") {
-                    field = nil
-                    draft.step(part, up: true)
-                }
+    /// Beside each other; below each other at the accessibility text sizes.
+    private func minutesRow(_ title: String, _ meaning: String, text: Binding<String>, focus: Field) -> some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.space8))
+            : AnyLayout(HStackLayout(spacing: Theme.space12))
+        return layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.row)
+                    .foregroundStyle(Theme.yours)
+                Text(meaning)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
             }
-            Text(meaning)
-                .font(.caption)
-                .foregroundStyle(Theme.quiet)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityHidden(true)
-                .onTapGesture { field = focus }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
+            TextField("0", text: text)
+                .keyboardType(.numberPad)
+                .font(Theme.metric)
+                .multilineTextAlignment(textSize.isAccessibilitySize ? .leading : .trailing)
+                .frame(maxWidth: textSize.isAccessibilitySize ? .infinity : 88, minHeight: Theme.minimumTarget)
+                .focused($field, equals: focus)
+                .accessibilityLabel("\(title) minutes, \(meaning)")
         }
-        .padding(Theme.space12)
-        .frame(maxWidth: .infinity)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cardRadius - 4, style: .continuous))
-    }
-
-    /// − or +: a 44 pt round target.
-    private func stepButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Theme.yours)
-                .frame(width: Theme.minimumTarget, height: Theme.minimumTarget)
-                .background(Theme.raised, in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .contentShape(Rectangle())
+        .onTapGesture { field = focus }
     }
 
     private var effortSection: some View {
         Section {
-            // The load is said above Save, with the minutes and the effort it comes from.
-            EffortTargets(effort: draft.effort, selection: Theme.bjj, selectionInk: Theme.bjjInk) { value in
+            EffortTargets(
+                effort: draft.effort, selection: Theme.bjj, selectionInk: Theme.bjjInk,
+                loadLine: EffortText.loadLine(effort: draft.effort, minutes: draft.totalMinutes)
+            ) { value in
                 field = nil
                 draft.tapEffort(value)
             }
@@ -218,21 +164,12 @@ struct BJJSheet: View {
 
     private var optionalSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: Theme.space8) {
-                Text("Soreness")
-                    .font(Theme.row)
-                    .foregroundStyle(Theme.yours)
-                    .accessibilityHidden(true)
-                let layout = textSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: Theme.space8))
-                    : AnyLayout(HStackLayout(spacing: Theme.space8))
-                layout {
-                    ForEach(BJJSoreness.allCases, id: \.self) { soreness in
-                        sorenessToggle(soreness)
-                    }
+            Picker("Soreness", selection: $draft.soreness) {
+                Text(PhoneText.dash).tag(Optional<BJJSoreness>.none)
+                ForEach(BJJSoreness.allCases, id: \.self) { soreness in
+                    Text(BJJText.soreness(soreness)).tag(Optional(soreness))
                 }
             }
-            .padding(.vertical, Theme.space4)
             TextField("Notes", text: $draft.notes, axis: .vertical)
                 .lineLimit(2...6)
                 .focused($field, equals: .notes)
@@ -242,47 +179,9 @@ struct BJJSheet: View {
         .listRowBackground(Theme.surface)
     }
 
-    /// One of four: white with black text when chosen; a tap on the chosen one clears it.
-    private func sorenessToggle(_ soreness: BJJSoreness) -> some View {
-        let chosen = draft.soreness == soreness
-        let hint: String = chosen ? "Tap again to clear" : ""
-        return Button {
-            field = nil
-            draft.tapSoreness(soreness)
-        } label: {
-            Text(BJJText.soreness(soreness))
-                .font(Theme.supporting.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .foregroundStyle(chosen ? Theme.ground : Theme.yours)
-                .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget)
-                .background(chosen ? Theme.yours : Theme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Soreness, \(BJJText.soreness(soreness))")
-        .accessibilityHint(hint)
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
-
-    /// Always in reach: the minutes, effort and load; why the last Save was refused; and Save in green, the colour of
-    /// a write.
+    /// Always in reach: why the last Save was refused, and Save in green, the colour of a write.
     private var saveBar: some View {
-        let line = PhoneBJJSaveLine.make(draft)
-        return VStack(spacing: Theme.space8) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.space8) {
-                Text(line.facts)
-                    .foregroundStyle(Theme.quiet)
-                Spacer(minLength: Theme.space8)
-                if let load = line.load {
-                    Text(load)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(draft.effort == nil ? Theme.quiet : Theme.yours)
-                }
-            }
-            .font(Theme.supporting.monospacedDigit())
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(line.accessibilityText)
+        VStack(spacing: Theme.space8) {
             if let refusal {
                 Text(refusal)
                     .font(Theme.supporting)
@@ -313,8 +212,20 @@ struct BJJSheet: View {
     }
 }
 
-/// One BJJ session, design v2 from the shared parts: the sport label, the name, the chip; total, effort and load, then
-/// class and sparring as tiles; what was noted; earlier versions; Edit and Delete, as built.
+/// A BJJ session in History. 60 pt high.
+struct BJJRowLabel: View {
+    let row: PhoneBJJRow
+
+    var body: some View {
+        TwoLineRow(title: row.title, detail: row.subtitle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.accessibilityText)
+    }
+}
+
+/// One BJJ session: its minutes, effort and load, what was noted, earlier versions, Edit and Delete.
 struct BJJDetailView: View {
     @ObservedObject var model: BJJModel
     let sessionID: UUID
@@ -354,11 +265,11 @@ struct BJJDetailView: View {
     private func list(_ detail: PhoneBJJDetail, _ session: BJJSession) -> some View {
         List {
             Section {
-                header(detail)
-                    .listRowInsets(EdgeInsets(top: Theme.space4, leading: 0, bottom: Theme.space4, trailing: 0))
+                Chip(text: detail.chip, systemImage: LogBJJButton.symbol, tint: Theme.quiet)
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                tiles(detail.main)
-                tiles(detail.parts)
+                metrics(detail.main)
+                metrics(detail.parts)
             } footer: {
                 Text(PhoneBJJDetail.loadMeaning)
                     .font(Theme.footnote)
@@ -402,34 +313,10 @@ struct BJJDetailView: View {
         .navigationTitle(detail.title)
     }
 
-    /// The sport in its colour with its glyph, the name as the screen's figure, and the chip as built.
-    private func header(_ detail: PhoneBJJDetail) -> some View {
-        let sport = ProgressText.sport(.bjj)
-        return VStack(alignment: .leading, spacing: Theme.space8) {
-            VStack(alignment: .leading, spacing: Theme.space4) {
-                Label {
-                    Text(sport).textCase(.uppercase)
-                } icon: {
-                    Image(systemName: Sport.bjj.symbol)
-                }
-                .font(Theme.footnote.weight(.bold))
-                .foregroundStyle(Theme.bjj)
-                .accessibilityHidden(true)
-                Text(detail.title)
-                    .font(Theme.figureSized(.largeTitle))
-                    .foregroundStyle(Theme.yours)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            Chip(text: detail.chip, systemImage: LogBJJButton.symbol, tint: Theme.quiet)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func tiles(_ metrics: [PhoneMetric]) -> some View {
+    private func metrics(_ metrics: [PhoneMetric]) -> some View {
         HStack(alignment: .top, spacing: Theme.space8) {
             ForEach(Array(metrics.enumerated()), id: \.offset) { _, metric in
-                MetricTile(label: metric.label, value: metric.value, received: metric.isReceived, missing: "not given")
+                MetricView(label: metric.label, value: metric.value, received: metric.isReceived, missing: "not given")
             }
         }
         .listRowInsets(EdgeInsets(top: Theme.space8, leading: 0, bottom: Theme.space8, trailing: 0))

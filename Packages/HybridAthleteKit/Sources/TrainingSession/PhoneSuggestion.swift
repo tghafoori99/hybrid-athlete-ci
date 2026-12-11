@@ -30,6 +30,21 @@ public struct PhoneSuggestionLine: Equatable, Sendable {
     public var accessibilityText: String { "\(title), was \(before), will be \(after)" }
 }
 
+/// UI2-2: one session's words in a card of the suggestion sheet, with the sport whose colour it takes. Nil sport: no
+/// session, such as "Free".
+public struct PhoneChangeText: Equatable, Sendable {
+    public let text: String
+    public let sport: Sport?
+}
+
+/// UI2-2: a line of the suggestion sheet as a card: WAS and WILL BE, one text per session. Its line has the same words,
+/// joined (`PhoneSuggestionLine`).
+public struct PhoneSuggestionCard: Equatable, Sendable {
+    public let line: PhoneSuggestionLine
+    public let was: [PhoneChangeText]
+    public let willBe: [PhoneChangeText]
+}
+
 /// One suggestion, for the card and for the review.
 public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
     public let suggestion: BlockSuggestion
@@ -41,18 +56,26 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
     public let laterLines: [PhoneSuggestionLine]
     /// A shorter workout that the library does not have yet.
     public let newWorkouts: [BlockNewWorkoutLines]
+    /// UI2-2: `lines` and `laterLines` as the sheet's cards, each session with its sport.
+    public let cards: [PhoneSuggestionCard]
+    public let laterCards: [PhoneSuggestionCard]
+    /// UI2-2: the week's planned load before and after. Nil when it cannot be worked out.
+    public let plannedLoad: PhoneSuggestionLoad?
 
     public var id: UUID { suggestion.draft.versionID }
 
-    init(_ suggestion: BlockSuggestion, _ facts: BlockFacts) {
+    init(_ suggestion: BlockSuggestion, _ facts: BlockFacts, efforts: TypicalEffort = .defaults) {
         let workouts = BlockWorkouts(facts.library, new: suggestion.draft.newWorkouts)
         self.suggestion = suggestion
         question = Self.question(suggestion.change, workouts, today: facts.today)
         var weeks: [BlockWeekMinutes] = []
         if case .holdRunning(let held) = suggestion.change { weeks = held }
-        let all = Self.lines(suggestion.before, suggestion.draft.plan, holding: weeks, workouts, today: facts.today)
-        lines = all.first
-        laterLines = all.later
+        let all = Self.cards(suggestion.before, suggestion.draft.plan, holding: weeks, workouts, today: facts.today)
+        cards = all.first
+        laterCards = all.later
+        lines = all.first.map { card -> PhoneSuggestionLine in card.line }
+        laterLines = all.later.map { card -> PhoneSuggestionLine in card.line }
+        plannedLoad = PhoneSuggestionLoad.make(suggestion, facts, efforts: efforts)
         newWorkouts = BlockEditor(new: suggestion.draft, library: facts.library).newWorkouts
         var dropped: [BlockSession] = []
         switch suggestion.change {
@@ -87,40 +110,62 @@ public struct PhoneSuggestion: Equatable, Identifiable, Sendable {
         _ before: BlockPlan, _ after: BlockPlan, holding weeks: [BlockWeekMinutes], _ workouts: BlockWorkouts,
         today: TrainingDay
     ) -> (first: [PhoneSuggestionLine], later: [PhoneSuggestionLine]) {
-        func text(_ sessions: [BlockSession], naming optional: String = "") -> String {
-            if sessions.isEmpty { return "Free" }
-            return sessions.map { session -> String in
+        let all = cards(before, after, holding: weeks, workouts, today: today)
+        return (
+            first: all.first.map { card -> PhoneSuggestionLine in card.line },
+            later: all.later.map { card -> PhoneSuggestionLine in card.line })
+    }
+
+    /// `lines`, with each session's words and sport apart. UI2-2: the lines are made from these, so the two always
+    /// say the same.
+    static func cards(
+        _ before: BlockPlan, _ after: BlockPlan, holding weeks: [BlockWeekMinutes], _ workouts: BlockWorkouts,
+        today: TrainingDay
+    ) -> (first: [PhoneSuggestionCard], later: [PhoneSuggestionCard]) {
+        func parts(_ sessions: [BlockSession], naming optional: String = "") -> [PhoneChangeText] {
+            if sessions.isEmpty { return [PhoneChangeText(text: "Free", sport: nil)] }
+            return sessions.map { session -> PhoneChangeText in
                 let text = "\(workouts.title(session.activity)) · \(workouts.detail(session.activity))"
-                return session.isCore ? text : text + optional
-            }.joined(separator: ", ")
+                return PhoneChangeText(text: session.isCore ? text : text + optional, sport: session.activity.sport)
+            }
         }
-        var lines = weeks.map { item -> PhoneSuggestionLine in
-            PhoneSuggestionLine(title: "Week \(item.week), runs", before: "\(item.before) min", after: "\(item.after) min")
+        func joined(_ parts: [PhoneChangeText]) -> String {
+            parts.map { part -> String in part.text }.joined(separator: ", ")
         }
-        var later: [PhoneSuggestionLine] = []
+        func card(_ title: String, _ was: [PhoneChangeText], _ willBe: [PhoneChangeText]) -> PhoneSuggestionCard {
+            PhoneSuggestionCard(
+                line: PhoneSuggestionLine(title: title, before: joined(was), after: joined(willBe)), was: was,
+                willBe: willBe)
+        }
+        var cards = weeks.map { item -> PhoneSuggestionCard in
+            card(
+                "Week \(item.week), runs", [PhoneChangeText(text: "\(item.before) min", sport: .running)],
+                [PhoneChangeText(text: "\(item.after) min", sport: .running)])
+        }
+        var later: [PhoneSuggestionCard] = []
         for index in before.days.indices where before.days[index] != after.days[index] {
             let day = before.startDay.adding(index)
-            var line = PhoneSuggestionLine(
-                title: BlockText.day(day), before: text(before.days[index]), after: text(after.days[index]))
+            var found = card(BlockText.day(day), parts(before.days[index]), parts(after.days[index]))
+            let line = found.line
             if line.before == line.after {
                 // The same training, and only what counts as a commitment differs (F5-04a).
                 let optional = " · \(PhoneBlockRow.optional)"
-                line = PhoneSuggestionLine(
-                    title: line.title, before: text(before.days[index], naming: optional),
-                    after: text(after.days[index], naming: optional))
+                found = card(
+                    line.title, parts(before.days[index], naming: optional),
+                    parts(after.days[index], naming: optional))
             }
             if weeks.isEmpty || day.monday == today.monday || after.days[index].count < before.days[index].count {
-                lines.append(line)
+                cards.append(found)
             } else {
-                later.append(line)
+                later.append(found)
             }
         }
         for week in before.efforts.indices where before.efforts[week] != after.efforts[week] {
-            lines.append(PhoneSuggestionLine(
-                title: "Week \(week + 1), gym", before: BlockText.effort(before.efforts[week]),
-                after: BlockText.effort(after.efforts[week])))
+            cards.append(card(
+                "Week \(week + 1), gym", [PhoneChangeText(text: BlockText.effort(before.efforts[week]), sport: .gym)],
+                [PhoneChangeText(text: BlockText.effort(after.efforts[week]), sport: .gym)]))
         }
-        return (first: lines, later: later)
+        return (first: cards, later: later)
     }
 
     /// As it is shown. The clock is read by the store.
@@ -157,10 +202,15 @@ public struct PhoneSuggestions: Equatable, Sendable {
     /// What `Take it easier` opens. Nil: there is nothing to make easier.
     public let easier: PhoneSuggestion?
 
-    public init(_ facts: BlockFacts) {
+    /// `efforts`: the typical efforts the sheet's planned load is worked out with (UI2-2).
+    public init(_ facts: BlockFacts, efforts: TypicalEffort = .defaults) {
         self.facts = facts
-        next = BlockSuggestions.next(facts).map { found -> PhoneSuggestion in PhoneSuggestion(found, facts) }
-        easier = BlockSuggestions.easier(facts).map { found -> PhoneSuggestion in PhoneSuggestion(found, facts) }
+        next = BlockSuggestions.next(facts).map { found -> PhoneSuggestion in
+            PhoneSuggestion(found, facts, efforts: efforts)
+        }
+        easier = BlockSuggestions.easier(facts).map { found -> PhoneSuggestion in
+            PhoneSuggestion(found, facts, efforts: efforts)
+        }
     }
 
     /// Made for the day it is now. Otherwise nothing is shown until the next read.
