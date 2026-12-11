@@ -24,6 +24,12 @@ public struct PhoneSlot: Equatable, Sendable {
     /// A correction applied to the live set changed its weight or reps. A correction of the
     /// effort (RIR) alone does not count.
     public let valuesCorrected: Bool
+    /// UI2-3: when the live set was confirmed, on the watch's clock. A correction keeps it; a set logged again after
+    /// one was removed has its own. Nil without a live set.
+    public internal(set) var confirmedAtMs: Int64? = nil
+    /// UI2-3 fix round 2: the sequence of the writer's operation that confirmed the live set, which only increases,
+    /// whatever the watch's clock does. Nil without a live set, or when this store holds no applied operation for it.
+    public internal(set) var confirmedSequence: Int64? = nil
 }
 
 /// One performed exercise of a received workout, with every slot the phone knows of.
@@ -206,6 +212,28 @@ extension AppDatabase {
         return changed
     }
 
+    /// UI2-3 fix round 2: for each set of the workout, the sequence of the applied operation that confirmed it. One
+    /// writer per workout, so the order of these is the order the sets were confirmed in.
+    static func confirmationSequences(_ db: Database, workoutID: UUID) throws -> [UUID: Int64] {
+        let rows = try Row.fetchAll(
+            db, sql: """
+                SELECT sequence, body FROM operation_inbox
+                WHERE workout_id = ? AND kind = 'confirmSet' AND disposition = 'applied'
+                """,
+            arguments: [workoutID.uuidString])
+        var sequences: [UUID: Int64] = [:]
+        let decoder = JSONDecoder()
+        for row in rows {
+            let sequence: Int64 = row["sequence"]
+            let body: Data = row["body"]
+            guard let set = try? decoder.decode(ConfirmSetBody.self, from: body) else {
+                throw StoreError.corruptRecord("operation_inbox.body")
+            }
+            sequences[set.attemptID] = sequence
+        }
+        return sequences
+    }
+
     static func phoneExercises(_ db: Database, workoutID: UUID) throws -> [PhoneExerciseRead] {
         let rows = try Row.fetchAll(
             db, sql: """
@@ -214,6 +242,7 @@ extension AppDatabase {
                 """,
             arguments: [workoutID.uuidString])
         let changed = try valuesChanged(db, workoutID: workoutID)
+        let sequences = try confirmationSequences(db, workoutID: workoutID)
         // F3-03: in today's order, without the slots that were not to be done.
         let layout = try workoutLayout(db, workoutID: workoutID)
         let closed = layout?.closedSlots ?? []
@@ -227,7 +256,8 @@ extension AppDatabase {
             let slots = try Row.fetchAll(
                 db, sql: """
                     SELECT o.id, o.ordinal, o.kind, \(Self.slotNumberColumn), \(Self.slotAddedColumn),
-                           a.id AS attempt_id, a.revision, a.weight_grams, a.reps, a.rir, a.prior_attempt_id
+                           a.id AS attempt_id, a.revision, a.weight_grams, a.reps, a.rir, a.prior_attempt_id,
+                           a.confirmed_at_ms
                     FROM set_occurrence o
                     LEFT JOIN set_attempt a ON a.occurrence_id = o.id AND a.status = 'live'
                     WHERE o.performed_exercise_id = ?
@@ -243,6 +273,8 @@ extension AppDatabase {
                 let added: Bool = slotRow["slot_added"]
                 let attemptText: String? = slotRow["attempt_id"]
                 let priorText: String? = slotRow["prior_attempt_id"]
+                // Null without a live attempt (the left join).
+                let confirmedAtMs: Int64? = slotRow["confirmed_at_ms"]
                 var live: SummarySet?
                 if let attemptText {
                     guard let attemptID = UUID(uuidString: attemptText) else {
@@ -259,7 +291,9 @@ extension AppDatabase {
                 return PhoneSlot(
                     occurrenceID: occurrenceID, ordinal: ordinal, kind: kind, number: number, isExtra: added, live: live,
                     followsRemovedSet: live != nil && priorText != nil,
-                    valuesCorrected: live.map { set -> Bool in changed.contains(set.attemptID) } ?? false)
+                    valuesCorrected: live.map { set -> Bool in changed.contains(set.attemptID) } ?? false,
+                    confirmedAtMs: confirmedAtMs,
+                    confirmedSequence: live.flatMap { set -> Int64? in sequences[set.attemptID] })
             }.filter { slot -> Bool in !closed.contains(slot.occurrenceID) }
             let exerciseKey: String = row["exercise_key"]
             let equipmentKey: String = row["equipment_key"]

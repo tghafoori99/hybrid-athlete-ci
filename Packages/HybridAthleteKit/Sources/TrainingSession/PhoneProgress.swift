@@ -90,8 +90,6 @@ public struct PhoneSportFigures: Equatable, Sendable {
     public let load: String
     /// "Gym, 3 sessions, 145 min, load 870 AU".
     public let accessibilityText: String
-    /// UI2-4: "2 of 3 sessions rated · 1 without time", as `ProgressText.coverage` of the sport's sessions.
-    public let coverage: String
 
     static func make(
         _ sport: Sport, _ totals: SessionTotals, isConnected: Bool, notConnected: String = "not connected"
@@ -107,7 +105,7 @@ public struct PhoneSportFigures: Equatable, Sendable {
         }
         return PhoneSportFigures(
             sport: sport, name: name, sessions: known ? "\(totals.sessions)" : PhoneText.dash, minutes: minutes,
-            load: load, accessibilityText: spoken.joined(separator: ", "), coverage: ProgressText.coverage(totals))
+            load: load, accessibilityText: spoken.joined(separator: ", "))
     }
 }
 
