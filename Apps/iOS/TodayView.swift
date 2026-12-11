@@ -61,7 +61,8 @@ struct TodayView: View {
         let week = PhoneTodayWeek.make(
             blocks.read, block: block, library: plan.library,
             sessions: PhoneProgress.sessions(model.read, runs: runs.runs, bjj: bjj.sessions, efforts: efforts.efforts),
-            isLive: isLive(today), nowMs: model.nowMs, clock: model.clock)
+            live: model.read.flatMap { read in PhoneLiveWorkout.make(today, read: read) }, nowMs: model.nowMs,
+            clock: model.clock)
         let next = today.nextUpCard(plans, block: sessions, asked: start.ask.openWorkoutID)
         if let line = today.linkLine {
             Label(line, systemImage: "applewatch")
@@ -150,11 +151,6 @@ struct TodayView: View {
     }
 
     // MARK: Today's card
-
-    private func isLive(_ today: PhoneToday) -> Bool {
-        if case .inProgress = today.main { return true }
-        return false
-    }
 
     /// Whether today's row opens into a card: something runs or finished today, or there is a session or a workout
     /// to start.

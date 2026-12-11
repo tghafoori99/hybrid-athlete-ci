@@ -88,22 +88,46 @@ public struct PhoneLineDay: Equatable, Identifiable, Sendable {
 
     /// Today's row while a workout runs on the watch, which is always gym: the node and its words are the live
     /// workout's, and never "Free". What is done or planned today stays beside it, with its own load; the live
-    /// workout's load stays out until Progress counts it, when it is finished. `namesGym`: the title already names
-    /// the gym session that runs, a block's gym session to do.
-    func live(namesGym: Bool) -> PhoneLineDay {
+    /// workout's load stays out until Progress counts it, when it is finished. `isPlanned`: the live workout is the
+    /// block's gym session of today that the row already names, so its title stays.
+    func live(_ workout: PhoneLiveWorkout, isPlanned: Bool) -> PhoneLineDay {
         let chip = PhoneLiveCard.chip
-        let gym = ProgressText.sport(.gym)
+        let name = workout.title
         // Only a free day has nothing on the right.
         if trailing.isEmpty {
             return PhoneLineDay(
                 day: day, sport: .gym, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
-                title: gym, trailing: chip, accessibilityText: "Today, \(gym), \(chip)")
+                title: name, trailing: chip, accessibilityText: "Today, \(name), \(chip)")
         }
         let liveSport = Sport.gym
         return PhoneLineDay(
             day: day, sport: liveSport, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday,
-            date: date, title: namesGym ? title : "\(title) + \(gym)", trailing: "\(trailing) · \(chip)",
-            accessibilityText: "\(accessibilityText), \(gym), \(chip)")
+            date: date, title: isPlanned ? title : "\(title) + \(name)", trailing: "\(trailing) · \(chip)",
+            accessibilityText: isPlanned ? "\(accessibilityText), \(chip)" : "\(accessibilityText), \(name), \(chip)")
+    }
+}
+
+/// UI2-1: the workout running on the watch, as far as Today's week line needs it: which plan it was started from, and
+/// its name.
+public struct PhoneLiveWorkout: Equatable, Sendable {
+    /// The plan the start carried. Nil when it carried none.
+    public let plannedSessionID: UUID?
+    /// The plan's name. Nil when the start carried none.
+    public let name: String?
+
+    public init(plannedSessionID: UUID?, name: String?) {
+        self.plannedSessionID = plannedSessionID
+        self.name = name
+    }
+
+    /// Its own name, or "Gym".
+    public var title: String { name ?? ProgressText.sport(.gym) }
+
+    /// The workout Today shows as in progress. Nil when none is.
+    public static func make(_ today: PhoneToday, read: PhoneStoreRead) -> PhoneLiveWorkout? {
+        guard case .inProgress(let card) = today.main else { return nil }
+        let workout = read.workouts.first { item -> Bool in item.workoutID == card.workoutID }
+        return PhoneLiveWorkout(plannedSessionID: workout?.plannedSessionID, name: workout?.planName)
     }
 }
 
@@ -153,10 +177,10 @@ public struct PhoneTodayWeek: Equatable, Sendable {
     public let note: String?
 
     /// `blocks` and `block` are the same read, nil when it failed; `library` is nil when it could not be read;
-    /// `sessions` are Progress's (`PhoneProgress.sessions`). `isLive`: a workout runs on the watch now.
+    /// `sessions` are Progress's (`PhoneProgress.sessions`). `live`: the workout that runs on the watch now.
     public static func make(
         _ blocks: BlockStoreRead?, block: PhoneBlock?, library: PlanLibrary?, sessions: [SportSession]?,
-        efforts: TypicalEffort = .defaults, isLive: Bool = false, nowMs: Int64, clock: PhoneClock
+        efforts: TypicalEffort = .defaults, live: PhoneLiveWorkout? = nil, nowMs: Int64, clock: PhoneClock
     ) -> PhoneTodayWeek {
         let calendar = clock.calendar
         let today = TrainingDay(nowMs, timeZone: calendar.timeZone)
@@ -184,9 +208,11 @@ public struct PhoneTodayWeek: Equatable, Sendable {
         }
         var days: [PhoneLineDay] = []
         let week = block?.weeks.first { item -> Bool in item.days.contains { day -> Bool in day.isToday } }
-        // A gym session of the block still to do today is the one that runs.
+        // The row keeps its title only when the live workout is the block's session of today that it names.
         let todayRows = week?.days.first { day -> Bool in day.isToday }?.sessions ?? []
-        let namesGym = todayRows.contains { row -> Bool in row.sport == .gym && row.state == .toDo }
+        let isPlanned = todayRows.contains { row -> Bool in
+            row.plannedSessionID != nil && row.plannedSessionID == live?.plannedSessionID
+        }
         if let week {
             days = week.days.map { day -> PhoneLineDay in PhoneLineDay.make(day, today: today) }
         } else if blocks != nil, let sessions {
@@ -195,8 +221,8 @@ public struct PhoneTodayWeek: Equatable, Sendable {
                 PhoneLineDay.make(today.adding(offset - 6), sessions: sessions, today: today, timeZone: calendar.timeZone)
             }
         }
-        if isLive {
-            days = days.map { day -> PhoneLineDay in day.isToday ? day.live(namesGym: namesGym) : day }
+        if let live {
+            days = days.map { day -> PhoneLineDay in day.isToday ? day.live(live, isPlanned: isPlanned) : day }
         }
         return PhoneTodayWeek(ring: ring, days: days, todayLoads: todayLoads, blockLine: block?.line, note: note)
     }

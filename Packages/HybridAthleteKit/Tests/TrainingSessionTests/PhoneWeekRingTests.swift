@@ -516,6 +516,9 @@ final class PhoneWeekRingTests: XCTestCase {
 
     // MARK: A live workout
 
+    /// The name of the plan the watch's synthetic workout starts with.
+    private let liveName = "Gym A (synthetic)"
+
     func testALiveWorkoutsRowSaysSoAndNeverFree() throws {
         let folder = try StoreFolder()
         let watch = try folder.open("watch", .watch)
@@ -527,47 +530,66 @@ final class PhoneWeekRingTests: XCTestCase {
             token: UUID(), occurrenceID: started.exercises[0].slots[1].occurrenceID,
             values: SetValues(weightGrams: 28_000, reps: 10, rir: nil), nowMs: noon - 29 * minute)
         try deliver(watch, to: phone)
-        guard case .inProgress = PhoneToday.make(try phone.phoneStoreRead(), link: .connected, nowMs: noon, clock: utc).main
-        else { return XCTFail("no workout in progress") }
+        let read = try phone.phoneStoreRead()
+        let live = try XCTUnwrap(
+            PhoneLiveWorkout.make(PhoneToday.make(read, link: .connected, nowMs: noon, clock: utc), read: read),
+            "no workout in progress")
+        XCTAssertEqual(live, PhoneLiveWorkout(plannedSessionID: plan.plannedSessionID, name: liveName))
 
         let today = PhoneTodayWeek.make(
-            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), isLive: true, nowMs: noon,
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), live: live, nowMs: noon,
             clock: utc)
         let todayRow = try XCTUnwrap(today.days.last)
         XCTAssertTrue(todayRow.isToday)
-        XCTAssertEqual(todayRow.title, "Gym")
+        XCTAssertEqual(todayRow.title, liveName, "its own name")
         XCTAssertEqual(todayRow.sport, .gym)
         XCTAssertEqual(todayRow.trailing, PhoneLiveCard.chip)
-        XCTAssertEqual(todayRow.accessibilityText, "Today, Gym, In progress on the watch")
+        XCTAssertEqual(todayRow.accessibilityText, "Today, \(liveName), In progress on the watch")
         XCTAssertNil(today.ring?.doneLoad, "its load stays out until it is finished, as on Progress")
         XCTAssertEqual(today.ring?.done, PhoneText.dash)
         let notLive = PhoneTodayWeek.make(
             try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc)
         XCTAssertEqual(notLive.days.last?.accessibilityText, "Today, free")
         XCTAssertEqual(Array(today.days.dropLast()), Array(notLive.days.dropLast()), "only today's row")
-
-        // With a block, today's row keeps its sessions and adds the live state.
-        let blockDay = PhoneLineDay.make(
-            PhoneBlockDay(
-                day: firstDay, isToday: true, sessions: [row(.gym, "Gym A", .toDo, "To do")], extras: []),
-            today: firstDay)
-        let live = blockDay.live(namesGym: true)
-        XCTAssertEqual(live.title, "Gym A", "the block's gym session is the one that runs")
-        XCTAssertEqual(live.sport, .gym)
-        XCTAssertEqual(live.trailing, "To do · \(PhoneLiveCard.chip)")
-        XCTAssertEqual(live.accessibilityText, "Today, Gym A, 30 min, To do, Gym, In progress on the watch")
-        let bjjDay = PhoneLineDay.make(
-            PhoneBlockDay(
-                day: firstDay, isToday: true, sessions: [row(.bjj, "BJJ", .toDo, "To do")], extras: []),
-            today: firstDay)
-        let gymBesideBJJ = bjjDay.live(namesGym: false)
-        XCTAssertEqual(gymBesideBJJ.title, "BJJ + Gym")
-        XCTAssertEqual(gymBesideBJJ.sport, .gym, "the node is the live workout's")
-        XCTAssertEqual(gymBesideBJJ.accessibilityText, "Today, BJJ, 30 min, To do, Gym, In progress on the watch")
     }
 
-    /// A run finished earlier today, then a gym workout on the watch, no block: the row names the live workout as
-    /// gym, and the run keeps its own load.
+    /// Through `make`, with the block's read: the row keeps the planned title only when the live workout is that
+    /// planned session. Another workout started on the watch is named apart, by its own name or as "Gym".
+    func testALiveWorkoutKeepsTheBlockRowsTitleOnlyWhenItIsThatSession() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        try approveWinter(phone)
+        let nowMs = monday + 12 * hour
+        let read = try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: nowMs)
+        let library = try phone.planLibrary()
+        let block = try XCTUnwrap(PhoneBlock.make(read, library: library, nowMs: nowMs, clock: utc))
+        let planned = try XCTUnwrap(block.today.first?.plannedSessionID, "Gym A can be started on the watch")
+        let gymSessions = try sessions(phone)
+        func todayRow(_ live: PhoneLiveWorkout) throws -> PhoneLineDay {
+            let week = PhoneTodayWeek.make(
+                read, block: block, library: library, sessions: gymSessions, live: live, nowMs: nowMs, clock: utc)
+            return try XCTUnwrap(week.days.first { day -> Bool in day.isToday })
+        }
+
+        let same = try todayRow(PhoneLiveWorkout(plannedSessionID: planned, name: "Gym A"))
+        XCTAssertEqual(same.title, "Gym A", "the planned session is the one that runs")
+        XCTAssertEqual(same.sport, .gym)
+        XCTAssertEqual(same.trailing, "To do · \(PhoneLiveCard.chip)")
+        XCTAssertEqual(same.accessibilityText, "Today, Gym A, About 59 min, To do, In progress on the watch")
+
+        let other = try todayRow(PhoneLiveWorkout(plannedSessionID: UUID(), name: "Upper B"))
+        XCTAssertEqual(other.title, "Gym A + Upper B", "another workout is named apart")
+        XCTAssertEqual(other.sport, .gym)
+        XCTAssertEqual(other.trailing, "To do · \(PhoneLiveCard.chip)")
+        XCTAssertEqual(other.accessibilityText, "Today, Gym A, About 59 min, To do, Upper B, In progress on the watch")
+
+        let unnamed = try todayRow(PhoneLiveWorkout(plannedSessionID: nil, name: nil))
+        XCTAssertEqual(unnamed.title, "Gym A + Gym", "without a plan, its name is Gym")
+        XCTAssertEqual(unnamed.accessibilityText, "Today, Gym A, About 59 min, To do, Gym, In progress on the watch")
+    }
+
+    /// A run finished earlier today, then a gym workout on the watch, no block: the row names the live workout by its
+    /// own name with the gym node, and the run keeps its own load.
     func testALiveGymWorkoutAfterARunIsNamedGymAndTheRunKeepsItsLoad() throws {
         let folder = try StoreFolder()
         let watch = try folder.open("watch", .watch)
@@ -584,19 +606,22 @@ final class PhoneWeekRingTests: XCTestCase {
             token: UUID(), occurrenceID: started.exercises[0].slots[1].occurrenceID,
             values: SetValues(weightGrams: 28_000, reps: 10, rir: nil), nowMs: noon - 29 * minute)
         try deliver(watch, to: phone)
-        guard case .inProgress = PhoneToday.make(try phone.phoneStoreRead(), link: .connected, nowMs: noon, clock: utc).main
-        else { return XCTFail("no workout in progress") }
+        let read = try phone.phoneStoreRead()
+        let live = try XCTUnwrap(
+            PhoneLiveWorkout.make(PhoneToday.make(read, link: .connected, nowMs: noon, clock: utc), read: read),
+            "no workout in progress")
+        XCTAssertEqual(live, PhoneLiveWorkout(plannedSessionID: plan.plannedSessionID, name: liveName))
 
         let today = PhoneTodayWeek.make(
-            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), isLive: true, nowMs: noon,
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), live: live, nowMs: noon,
             clock: utc)
         let todayRow = try XCTUnwrap(today.days.last)
         XCTAssertTrue(todayRow.isToday)
-        XCTAssertEqual(todayRow.title, "Running + Gym")
+        XCTAssertEqual(todayRow.title, "Running + \(liveName)")
         XCTAssertEqual(todayRow.sport, .gym, "the node is the live workout's")
         XCTAssertEqual(todayRow.state, .toDo)
         XCTAssertEqual(todayRow.trailing, "112 · \(PhoneLiveCard.chip)")
-        XCTAssertEqual(todayRow.accessibilityText, "Today, Running, load 112, Gym, In progress on the watch")
+        XCTAssertEqual(todayRow.accessibilityText, "Today, Running, load 112, \(liveName), In progress on the watch")
         let ring = try XCTUnwrap(today.ring)
         let runLoad: Int64 = 28 * 4
         let loads: [Int64?] = [nil, runLoad, nil]

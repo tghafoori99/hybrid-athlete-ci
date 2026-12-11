@@ -60,6 +60,8 @@ public struct PhoneWorkoutRead: Equatable, Sendable {
     public let refusedCount: Int64
     /// F3-07b: the duration, average heart rate and active energy the watch sent, or nil.
     public var figures: SessionFigures? = nil
+    /// UI2-1: the plan the start carried, if it carried one.
+    public internal(set) var plannedSessionID: UUID? = nil
 }
 
 /// One exercise of a plan the phone received with a start.
@@ -116,7 +118,7 @@ extension AppDatabase {
             let workoutRows = try Row.fetchAll(
                 db, sql: """
                     SELECT w.id, w.writer_installation_id, w.writer_epoch, w.started_at_ms, w.finished_at_ms,
-                           s.name AS plan_name
+                           s.name AS plan_name, w.planned_session_id
                     FROM workout w
                     LEFT JOIN planned_session s ON s.id = w.planned_session_id
                     ORDER BY w.started_at_ms DESC, w.rowid DESC
@@ -129,6 +131,7 @@ extension AppDatabase {
                 let startedAtMs: Int64 = row["started_at_ms"]
                 let finishedAtMs: Int64? = row["finished_at_ms"]
                 let planName: String? = row["plan_name"]
+                let planned: String? = row["planned_session_id"]
                 let lastUpdated = try Int64.fetchOne(
                     db, sql: """
                         SELECT MAX(decided_at_ms) FROM operation_inbox
@@ -157,7 +160,8 @@ extension AppDatabase {
                     summary: try Self.summary(db, workoutID: workoutID),
                     exercises: try Self.phoneExercises(db, workoutID: workoutID),
                     lastUpdatedAtMs: lastUpdated, missingCount: missing, deferredCount: deferred,
-                    refusedCount: refused, figures: try Self.sessionFigures(db, workoutID: workoutID)))
+                    refusedCount: refused, figures: try Self.sessionFigures(db, workoutID: workoutID),
+                    plannedSessionID: planned.flatMap { text -> UUID? in UUID(uuidString: text) }))
             }
             let lastApplied = try Int64.fetchOne(
                 db, sql: "SELECT MAX(decided_at_ms) FROM operation_inbox WHERE disposition = 'applied'")
