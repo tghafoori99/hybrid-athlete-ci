@@ -132,7 +132,8 @@ final class ProgressChartTests: XCTestCase {
         let chart = PhoneLoadChart.make(part, planned: plan.weeks)
         XCTAssertEqual(chart.columns.map(\.planned), expected)
         XCTAssertTrue(chart.hasPlan)
-        let total: Int64 = 52 * 5 + 40 * 5 + 60 * 3
+        let totalParts: [Int64] = [52 * 5, 40 * 5, 60 * 3]
+        let total: Int64 = totalParts.reduce(0, +)
         XCTAssertEqual(chart.top, max(total, first))
     }
 
@@ -237,7 +238,8 @@ final class ProgressChartTests: XCTestCase {
     // MARK: The bars' geometry
 
     func testABarsTopIsItsTotalOnTheScaleAndMeetsAPlanOfTheSameLoad() throws {
-        let total: Int64 = 52 * 5 + 40 * 5 + 60 * 3
+        let totalParts: [Int64] = [52 * 5, 40 * 5, 60 * 3]
+        let total: Int64 = totalParts.reduce(0, +)
         var planned = [Int64?](repeating: nil, count: 8)
         planned[7] = total
         let chart = PhoneLoadChart.make(part, planned: planned)

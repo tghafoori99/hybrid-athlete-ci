@@ -436,8 +436,10 @@ final class PhoneReviewTests: XCTestCase {
     /// one lower each in the lighter week 4. Week 1 has 90 min of BJJ at 6.
     func testEachWeeksRingIsItsLoadOverItsPlan() throws {
         let blockID = try addFirstBlock()
-        let planned: Int64 = 60 * 4 + 30 * 7 + 20 * 3
-        let lighter: Int64 = 60 * 3 + 30 * 6 + 20 * 2
+        let plannedParts: [Int64] = [60 * 4, 30 * 7, 20 * 3]
+        let planned: Int64 = plannedParts.reduce(0, +)
+        let lighterParts: [Int64] = [60 * 3, 30 * 6, 20 * 2]
+        let lighter: Int64 = lighterParts.reduce(0, +)
         let weekOne: Int64 = 90 * 6
         let library = try phone.planLibrary()
 
