@@ -91,6 +91,9 @@ public struct CoachConversation: Sendable {
     let question: String
     /// Nil when the store did not open.
     let engine: CoachEngine?
+    /// UI2-5 fix round 2: it began with the second consent's grant, so its answer may hold a figure of a summary. The
+    /// screen keeps this with the question (`CoachScreen.opened`), and nothing else decides it.
+    public internal(set) var hasSummaryGrant = false
 
     /// Never throws, and ends soon after its task is cancelled.
     public func run() async -> CoachOutcome {
@@ -153,6 +156,6 @@ public final class CoachDesk: Sendable {
                 nowMs: clock.nowMs, pace: clock.pace, line: line,
                 summaryGuard: { read -> CoachSummaryRead? in try held.whileHolding(grant, read) })
         }
-        return CoachConversation(question: question, engine: engine)
+        return CoachConversation(question: question, engine: engine, hasSummaryGrant: grant != nil)
     }
 }

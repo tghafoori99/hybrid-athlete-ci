@@ -36,6 +36,9 @@ final class BackupModel: ObservableObject {
     @Published private(set) var kept: [KeptStore] = []
     /// The stores were switched, or may have been. This process holds the closed old one.
     @Published private(set) var restored: RestoreResult?
+    /// UI2-5 fix round 1: when a backup file was last saved from this phone, from the app's own settings. Nil before
+    /// the first.
+    @Published private(set) var lastSavedAtMs: Int64? = PhoneLastBackup.read(.standard)
 
     private let vault = KeychainCodeVault()
     private let cipher = CryptoKitBackupCipher()
@@ -118,10 +121,16 @@ final class BackupModel: ObservableObject {
 
     func fileWasSaved(_ result: Result<URL, any Error>) {
         document = nil
+        // Only a saved file moves `Last backup`; a failure keeps the earlier date, as a cancel does.
+        var isSaved = false
         switch result {
-        case .success: notice = PhoneBackup.saved
+        case .success:
+            notice = PhoneBackup.saved
+            isSaved = true
         case .failure: failure = PhoneBackup.backupProblem(.failed)
         }
+        PhoneLastBackup.exportEnded(isSaved: isSaved, nowMs: WallClock.nowMs(), in: .standard)
+        lastSavedAtMs = PhoneLastBackup.read(.standard)
     }
 
     func savingWasCancelled() { document = nil }
