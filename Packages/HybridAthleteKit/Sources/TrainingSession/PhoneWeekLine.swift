@@ -86,20 +86,24 @@ public struct PhoneLineDay: Equatable, Identifiable, Sendable {
             trailing: trailing, accessibilityText: spoken)
     }
 
-    /// Today's row while a workout runs on the watch: it says so, and never "Free". The workout's load stays out until
-    /// Progress counts it, when it is finished.
-    func live() -> PhoneLineDay {
+    /// Today's row while a workout runs on the watch, which is always gym: the node and its words are the live
+    /// workout's, and never "Free". What is done or planned today stays beside it, with its own load; the live
+    /// workout's load stays out until Progress counts it, when it is finished. `namesGym`: the title already names
+    /// the gym session that runs, a block's gym session to do.
+    func live(namesGym: Bool) -> PhoneLineDay {
         let chip = PhoneLiveCard.chip
-        // Only a free day has nothing on the right.
-        guard trailing.isEmpty else {
-            return PhoneLineDay(
-                day: day, sport: sport, state: state, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
-                title: title, trailing: "\(trailing) · \(chip)", accessibilityText: "\(accessibilityText), \(chip)")
-        }
         let gym = ProgressText.sport(.gym)
+        // Only a free day has nothing on the right.
+        if trailing.isEmpty {
+            return PhoneLineDay(
+                day: day, sport: .gym, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
+                title: gym, trailing: chip, accessibilityText: "Today, \(gym), \(chip)")
+        }
+        let liveSport = Sport.gym
         return PhoneLineDay(
-            day: day, sport: .gym, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
-            title: gym, trailing: chip, accessibilityText: "Today, \(gym), \(chip)")
+            day: day, sport: liveSport, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday,
+            date: date, title: namesGym ? title : "\(title) + \(gym)", trailing: "\(trailing) · \(chip)",
+            accessibilityText: "\(accessibilityText), \(gym), \(chip)")
     }
 }
 
@@ -180,6 +184,9 @@ public struct PhoneTodayWeek: Equatable, Sendable {
         }
         var days: [PhoneLineDay] = []
         let week = block?.weeks.first { item -> Bool in item.days.contains { day -> Bool in day.isToday } }
+        // A gym session of the block still to do today is the one that runs.
+        let todayRows = week?.days.first { day -> Bool in day.isToday }?.sessions ?? []
+        let namesGym = todayRows.contains { row -> Bool in row.sport == .gym && row.state == .toDo }
         if let week {
             days = week.days.map { day -> PhoneLineDay in PhoneLineDay.make(day, today: today) }
         } else if blocks != nil, let sessions {
@@ -189,7 +196,7 @@ public struct PhoneTodayWeek: Equatable, Sendable {
             }
         }
         if isLive {
-            days = days.map { day -> PhoneLineDay in day.isToday ? day.live() : day }
+            days = days.map { day -> PhoneLineDay in day.isToday ? day.live(namesGym: namesGym) : day }
         }
         return PhoneTodayWeek(ring: ring, days: days, todayLoads: todayLoads, blockLine: block?.line, note: note)
     }

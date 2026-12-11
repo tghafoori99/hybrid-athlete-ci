@@ -431,6 +431,14 @@ final class PhoneWeekRingTests: XCTestCase {
         XCTAssertEqual(today.todayLoads, [], "no about +0")
         XCTAssertEqual(today.blockLine, "Week 1 of 6")
         XCTAssertEqual(today.days.count, 7, "the block's week is still shown")
+        // Its gym session's time is not known: a dash, never "About 0 min".
+        let read = try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: nowMs)
+        let rows = try XCTUnwrap(PhoneBlock.make(read, library: nil, nowMs: nowMs, clock: utc)).today
+        XCTAssertEqual(rows.map(\.sport), [.gym])
+        XCTAssertEqual(rows.map(\.detail), [PhoneText.dash])
+        XCTAssertEqual(rows.first?.accessibilityText, "Gym, time not known, To do")
+        XCTAssertEqual(today.days[0].accessibilityText, "Today, Gym, time not known, To do")
+        XCTAssertFalse(today.days[0].accessibilityText.contains("0 min"))
         let ring = try XCTUnwrap(today.ring)
         XCTAssertEqual(ring.done, PhoneText.dash)
         XCTAssertNil(ring.planned, "no of 0")
@@ -440,9 +448,9 @@ final class PhoneWeekRingTests: XCTestCase {
         XCTAssertFalse(ring.accessibilityLabel.contains("planned"))
         XCTAssertEqual(ring.geometry, PhoneRingGeometry(arcs: [], tick: nil))
 
-        let read = try todayWeek(phone, at: nowMs, library: try phone.planLibrary())
-        XCTAssertNil(read.note)
-        XCTAssertNotNil(read.ring?.planned)
+        let withPlan = try todayWeek(phone, at: nowMs, library: try phone.planLibrary())
+        XCTAssertNil(withPlan.note)
+        XCTAssertNotNil(withPlan.ring?.planned)
     }
 
     // MARK: The end and moves, through the reads Today uses
@@ -543,10 +551,63 @@ final class PhoneWeekRingTests: XCTestCase {
             PhoneBlockDay(
                 day: firstDay, isToday: true, sessions: [row(.gym, "Gym A", .toDo, "To do")], extras: []),
             today: firstDay)
-        let live = blockDay.live()
-        XCTAssertEqual(live.title, "Gym A")
+        let live = blockDay.live(namesGym: true)
+        XCTAssertEqual(live.title, "Gym A", "the block's gym session is the one that runs")
+        XCTAssertEqual(live.sport, .gym)
         XCTAssertEqual(live.trailing, "To do · \(PhoneLiveCard.chip)")
-        XCTAssertEqual(live.accessibilityText, "Today, Gym A, 30 min, To do, In progress on the watch")
+        XCTAssertEqual(live.accessibilityText, "Today, Gym A, 30 min, To do, Gym, In progress on the watch")
+        let bjjDay = PhoneLineDay.make(
+            PhoneBlockDay(
+                day: firstDay, isToday: true, sessions: [row(.bjj, "BJJ", .toDo, "To do")], extras: []),
+            today: firstDay)
+        let gymBesideBJJ = bjjDay.live(namesGym: false)
+        XCTAssertEqual(gymBesideBJJ.title, "BJJ + Gym")
+        XCTAssertEqual(gymBesideBJJ.sport, .gym, "the node is the live workout's")
+        XCTAssertEqual(gymBesideBJJ.accessibilityText, "Today, BJJ, 30 min, To do, Gym, In progress on the watch")
+    }
+
+    /// A run finished earlier today, then a gym workout on the watch, no block: the row names the live workout as
+    /// gym, and the run keeps its own load.
+    func testALiveGymWorkoutAfterARunIsNamedGymAndTheRunKeepsItsLoad() throws {
+        let folder = try StoreFolder()
+        let watch = try folder.open("watch", .watch)
+        let phone = try folder.open("phone", .phone)
+        try phone.recordHealthRunsConnected(nowMs: noon)
+        let runID = UUID()
+        try phone.commitHealthRuns(
+            HealthRunPage(added: [run(runID, at: noon - 4 * hour)], deleted: [], anchor: Data([1])), nowMs: noon)
+        try tap(4, .run(runID, PhoneRuns(try phone.healthRunsRead())), phone)
+        let plan = try watch.seedSyntheticPlan(token: UUID(), plan: .gymA)
+        let started = try watch.startWorkout(
+            token: UUID(), plannedSessionID: plan.plannedSessionID, nowMs: noon - 30 * minute)
+        _ = try watch.confirmSet(
+            token: UUID(), occurrenceID: started.exercises[0].slots[1].occurrenceID,
+            values: SetValues(weightGrams: 28_000, reps: 10, rir: nil), nowMs: noon - 29 * minute)
+        try deliver(watch, to: phone)
+        guard case .inProgress = PhoneToday.make(try phone.phoneStoreRead(), link: .connected, nowMs: noon, clock: utc).main
+        else { return XCTFail("no workout in progress") }
+
+        let today = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), isLive: true, nowMs: noon,
+            clock: utc)
+        let todayRow = try XCTUnwrap(today.days.last)
+        XCTAssertTrue(todayRow.isToday)
+        XCTAssertEqual(todayRow.title, "Running + Gym")
+        XCTAssertEqual(todayRow.sport, .gym, "the node is the live workout's")
+        XCTAssertEqual(todayRow.state, .toDo)
+        XCTAssertEqual(todayRow.trailing, "112 · \(PhoneLiveCard.chip)")
+        XCTAssertEqual(todayRow.accessibilityText, "Today, Running, load 112, Gym, In progress on the watch")
+        let ring = try XCTUnwrap(today.ring)
+        let runLoad: Int64 = 28 * 4
+        let loads: [Int64?] = [nil, runLoad, nil]
+        XCTAssertEqual(ring.sportLoads, loads, "the run's load, and none yet for the live workout")
+        XCTAssertEqual(ring.doneLoad, runLoad)
+
+        let notLive = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc)
+        XCTAssertEqual(notLive.days.last?.title, "Running")
+        XCTAssertEqual(notLive.days.last?.sport, .running)
+        XCTAssertEqual(notLive.days.last?.accessibilityText, "Today, Running, load 112")
     }
 
     // MARK: What a session adds, in words

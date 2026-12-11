@@ -44,7 +44,7 @@ public struct BlockStoreRead: Equatable, Sendable {
     public let startable: [UUID: UUID]
     /// UI2-1: where approved suggestions put the active block's sessions, in the order of approval, as
     /// `BlockFacts.moves`. Read with the block, so that the two always belong together. Empty without an active block.
-    public var moves: [BlockMove] = []
+    public internal(set) var moves: [BlockMove] = []
 
     /// The active block, also when days went by since the read.
     public func active(on today: TrainingDay) -> TrainingBlock? {

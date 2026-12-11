@@ -224,7 +224,7 @@ enum WeekLineMetrics {
 
 /// The days down the screen on a 2 pt Raised spine: node, weekday, title, and a figure or state on the right. Today's
 /// row opens into `card`, edged in its sport's colour. Rows after today have Quiet titles. At large text sizes the
-/// title wraps, never the figure, and at accessibility sizes the figure or state goes under the title.
+/// title wraps, never the figure, and when the figure or state does not fit beside the title it goes under it.
 struct WeekLineView<TodayCard: View>: View {
     let days: [PhoneLineDay]
     /// 38 on Today, 52 in the block week.
@@ -234,7 +234,6 @@ struct WeekLineView<TodayCard: View>: View {
     /// False leaves today a row like the others.
     var opensToday = true
     @ViewBuilder let card: () -> TodayCard
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -278,21 +277,23 @@ struct WeekLineView<TodayCard: View>: View {
                 .font(Theme.footnote.weight(day.isToday ? .bold : .regular))
                 .foregroundStyle(day.isToday ? Theme.yours : Theme.quiet)
                 .frame(minWidth: showsDate ? 72 : 34, alignment: .leading)
-            if textSize.isAccessibilitySize {
-                // No room beside the title: the state goes under it, and both wrap.
+            // Beside the title when both fit on the line, at any text size; otherwise the state goes under the title.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.space8) {
+                    title(day)
+                    Spacer(minLength: Theme.space8)
+                    trailing(day)
+                        .fixedSize()
+                }
                 VStack(alignment: .leading, spacing: Theme.space4) {
                     title(day)
                     if !day.trailing.isEmpty {
+                        // A figure is short and stays on one line; a long state wraps rather than leave the row.
                         trailing(day)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 0)
-            } else {
-                title(day)
-                Spacer(minLength: Theme.space8)
-                trailing(day)
-                    .fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.vertical, Theme.space8)

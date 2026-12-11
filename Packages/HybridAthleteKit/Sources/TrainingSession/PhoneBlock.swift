@@ -6,6 +6,8 @@ import TrainingStore
 
 public enum BlockText {
     public static let couldNotRead = "Could not read the block"
+    /// UI2-1: VoiceOver's words for a session's time shown as a dash.
+    public static let timeNotKnown = "time not known"
     public static let notSaved = "Not saved. Try again."
     public static let changed = "The block changed. Open it again."
     /// Once on the review screen, and behind the info button of the week view.
@@ -92,8 +94,11 @@ struct BlockWorkouts {
     private var names: [UUID: String] = [:]
     private var minutes: [UUID: Int64] = [:]
     private var archived: Set<UUID> = []
+    /// UI2-1: false when the library could not be read. A gym session's time is then not known, never 0.
+    private var isLibraryRead = true
 
     init(_ library: PlanLibrary?, new: [BlockNewWorkout] = []) {
+        isLibraryRead = library != nil
         for workout in library?.workouts ?? [] {
             names[workout.id] = workout.details.name
             minutes[workout.id] = GymEstimate.minutes(workout.details.lines)
@@ -113,10 +118,12 @@ struct BlockWorkouts {
         }
     }
 
-    /// "About 45 min", "25 min", "60 + 30 min". A workout that was archived since says so (B9).
+    /// "About 45 min", "25 min", "60 + 30 min". A workout that was archived since says so (B9). A dash when the
+    /// library could not be read, which VoiceOver reads as `BlockText.timeNotKnown`.
     func detail(_ activity: BlockActivity) -> String {
         switch activity {
         case .gym(workoutID: let id):
+            guard isLibraryRead || minutes[id] != nil else { return PhoneText.dash }
             let time = "About \(minutes[id] ?? 0) min"
             return archived.contains(id) ? "\(time) · Archived" : time
         case .run(isLong: _, minutes: let minutes): return "\(minutes) min"
@@ -158,7 +165,7 @@ public struct PhoneBlockRow: Equatable, Sendable {
     public internal(set) var isOnWatch = false
 
     public var accessibilityText: String {
-        var parts = [title, detail]
+        var parts = [title, detail == PhoneText.dash ? BlockText.timeNotKnown : detail]
         if isOptional, stateText != Self.optional { parts.append(Self.optional) }
         parts.append(stateText)
         if isOnWatch { parts.append("On the watch") }

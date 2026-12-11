@@ -5604,7 +5604,7 @@ NATIVE_STORE = [
      "note = RingText.planNotRead",
      "note = nil"),
     ("PLD40", "[UI2-1] a live workout's row says so", KIT + "/Sources/TrainingSession/PhoneWeekLine.swift",
-     "day.isToday ? day.live() : day",
+     "day.isToday ? day.live(namesGym: namesGym) : day",
      "day"),
     ("PLD41", "[UI2-1] a live workout's row never reads Free", KIT + "/Sources/TrainingSession/PhoneWeekLine.swift",
      "title: gym, trailing: chip, accessibilityText: \"Today, \\(gym), \\(chip)\")",
@@ -5624,6 +5624,24 @@ NATIVE_STORE = [
      KIT + "/Sources/TrainingSession/PhoneEffort.swift",
      "let workout = workouts.filter { read -> Bool in read.workoutID == workoutID }",
      "let workout = workouts"),
+    # UI2-1 fix round 2 (Codex re-review of 8152ecc).
+    ("PLD46", "[UI2-1] an unread library shows a gym session's time as not known, never About 0 min",
+     KIT + "/Sources/TrainingSession/PhoneBlock.swift",
+     "guard isLibraryRead || minutes[id] != nil else { return PhoneText.dash }",
+     "guard minutes[id] != nil || true else { return PhoneText.dash }"),
+    ("PLD47", "[UI2-1] VoiceOver says time not known for a dash", KIT + "/Sources/TrainingSession/PhoneBlock.swift",
+     "detail == PhoneText.dash ? BlockText.timeNotKnown : detail",
+     "detail"),
+    ("PLD48", "[UI2-1] the live row's node is the live gym workout's, not a finished run's",
+     KIT + "/Sources/TrainingSession/PhoneWeekLine.swift",
+     "let liveSport = Sport.gym",
+     "let liveSport = sport ?? Sport.gym"),
+    ("PLD49", "[UI2-1] the live row's title names the live gym workout", KIT + "/Sources/TrainingSession/PhoneWeekLine.swift",
+     "title: namesGym ? title : \"\\(title) + \\(gym)\",",
+     "title: title,"),
+    ("PLD50", "[UI2-1] VoiceOver hears the live workout as gym", KIT + "/Sources/TrainingSession/PhoneWeekLine.swift",
+     "accessibilityText: \"\\(accessibilityText), \\(gym), \\(chip)\")",
+     "accessibilityText: \"\\(accessibilityText), \\(chip)\")"),
 ]
 
 SETS = {
