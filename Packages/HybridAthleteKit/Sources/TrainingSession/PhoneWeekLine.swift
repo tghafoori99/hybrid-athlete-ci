@@ -85,6 +85,52 @@ public struct PhoneLineDay: Equatable, Identifiable, Sendable {
             isLater: day > today, weekday: BlockText.weekday(day.weekday), date: BlockText.date(day), title: title,
             trailing: trailing, accessibilityText: spoken)
     }
+
+    /// Today's row while a workout runs on the watch: it says so, and never "Free". The workout's load stays out until
+    /// Progress counts it, when it is finished.
+    func live() -> PhoneLineDay {
+        let chip = PhoneLiveCard.chip
+        // Only a free day has nothing on the right.
+        guard trailing.isEmpty else {
+            return PhoneLineDay(
+                day: day, sport: sport, state: state, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
+                title: title, trailing: "\(trailing) · \(chip)", accessibilityText: "\(accessibilityText), \(chip)")
+        }
+        let gym = ProgressText.sport(.gym)
+        return PhoneLineDay(
+            day: day, sport: .gym, state: .toDo, isToday: isToday, isLater: isLater, weekday: weekday, date: date,
+            title: gym, trailing: chip, accessibilityText: "Today, \(gym), \(chip)")
+    }
+}
+
+/// What one of today's block sessions adds to the week (V1): "about +315" on screen, and the sum it comes from for
+/// VoiceOver.
+public struct PhoneSessionLoad: Equatable, Sendable {
+    /// "about +315".
+    public let text: String
+    /// "about 315: 45 min at typical effort 7"; for BJJ both parts, class and sparring.
+    public let accessibilityText: String
+
+    static func make(_ parts: [PlannedPart]) -> PhoneSessionLoad {
+        let load = parts.reduce(Int64(0)) { sum, part -> Int64 in sum + part.load }
+        // A part without minutes adds nothing; it is said only when no part has any.
+        let timed = parts.filter { part -> Bool in part.minutes > 0 }
+        let said = timed.isEmpty ? Array(parts.prefix(1)) : timed
+        let sums = said.map { part -> String in
+            "\(part.minutes) min\(name(part.kind)) at typical effort \(part.effort)"
+        }
+        return PhoneSessionLoad(
+            text: RingText.about(load),
+            accessibilityText: "about \(RingText.number(load)): \(sums.joined(separator: ", "))")
+    }
+
+    private static func name(_ kind: PlannedPart.Kind) -> String {
+        switch kind {
+        case .bjjClass: return " class"
+        case .bjjSparring: return " sparring"
+        case .gym, .easyRun, .longRun: return ""
+        }
+    }
 }
 
 /// Today's week part: the ring, the week line and what each of today's sessions adds.
@@ -93,38 +139,58 @@ public struct PhoneTodayWeek: Equatable, Sendable {
     public let ring: PhoneWeekRing?
     /// Seven rows, oldest first: the block's week of today, or the last seven days. Empty when neither can be read.
     public let days: [PhoneLineDay]
-    /// "about +315" for each of today's block sessions, in the order of `PhoneBlock.today`. Empty without a block.
-    public let todayLoads: [String]
+    /// What each of today's block sessions adds, in the order of `PhoneBlock.today`. Empty without a block, and when
+    /// the plan could not be read: no "about +0".
+    public let todayLoads: [PhoneSessionLoad]
     /// "Week 2 of 6", "Starts Mon 14 Dec". Nil without a block.
     public let blockLine: String?
+    /// A Quiet note when a read failed: the block's ("Could not read the block"), which is not the same as no block,
+    /// or the plan's, which leaves the block without a planned load. The done load stays.
+    public let note: String?
 
-    /// `blocks` and `block` are the same read; `sessions` are Progress's (`PhoneProgress.sessions`).
+    /// `blocks` and `block` are the same read, nil when it failed; `library` is nil when it could not be read;
+    /// `sessions` are Progress's (`PhoneProgress.sessions`). `isLive`: a workout runs on the watch now.
     public static func make(
         _ blocks: BlockStoreRead?, block: PhoneBlock?, library: PlanLibrary?, sessions: [SportSession]?,
-        efforts: TypicalEffort = .defaults, nowMs: Int64, clock: PhoneClock
+        efforts: TypicalEffort = .defaults, isLive: Bool = false, nowMs: Int64, clock: PhoneClock
     ) -> PhoneTodayWeek {
         let calendar = clock.calendar
         let today = TrainingDay(nowMs, timeZone: calendar.timeZone)
         let active = blocks?.active(on: today)
         let gymMinutes = PlannedLoad.gymMinutes(library)
-        let plan = PlannedLoad.week(active, nowMs: nowMs, calendar: calendar, efforts: efforts, gymMinutes: gymMinutes)
+        var note: String?
+        if blocks == nil {
+            note = BlockText.couldNotRead
+        } else if active != nil, gymMinutes == nil {
+            note = RingText.planNotRead
+        }
+        let plan = gymMinutes.flatMap { minutes -> PlannedWeek? in
+            PlannedLoad.week(
+                active, moves: blocks?.moves ?? [], nowMs: nowMs, calendar: calendar, efforts: efforts,
+                gymMinutes: minutes)
+        }
         let ring = sessions.flatMap { list -> PhoneWeekRing? in
             TrainingWeek.weeks(list, count: 1, nowMs: nowMs, calendar: calendar).last
                 .map { week -> PhoneWeekRing in PhoneWeekRing.make(week, plan: plan) }
         }
-        let todayLoads = active.map { found -> [String] in
-            PlannedLoad.day(today, block: found, efforts: efforts, gymMinutes: gymMinutes)
-                .map { load -> String in RingText.about(load) }
-        } ?? []
+        var todayLoads: [PhoneSessionLoad] = []
+        if let active, let gymMinutes {
+            todayLoads = PlannedLoad.dayParts(today, block: active, efforts: efforts, gymMinutes: gymMinutes)
+                .map { parts -> PhoneSessionLoad in PhoneSessionLoad.make(parts) }
+        }
         var days: [PhoneLineDay] = []
         let week = block?.weeks.first { item -> Bool in item.days.contains { day -> Bool in day.isToday } }
         if let week {
             days = week.days.map { day -> PhoneLineDay in PhoneLineDay.make(day, today: today) }
-        } else if let sessions {
+        } else if blocks != nil, let sessions {
+            // Only a read that found no block shows the last seven days in its place.
             days = (0..<7).map { offset -> PhoneLineDay in
                 PhoneLineDay.make(today.adding(offset - 6), sessions: sessions, today: today, timeZone: calendar.timeZone)
             }
         }
-        return PhoneTodayWeek(ring: ring, days: days, todayLoads: todayLoads, blockLine: block?.line)
+        if isLive {
+            days = days.map { day -> PhoneLineDay in day.isToday ? day.live() : day }
+        }
+        return PhoneTodayWeek(ring: ring, days: days, todayLoads: todayLoads, blockLine: block?.line, note: note)
     }
 }

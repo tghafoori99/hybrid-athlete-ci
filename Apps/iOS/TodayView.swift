@@ -5,7 +5,8 @@ import TrainingStore
 /// P1 Today, design v2 direction E (`docs/design/screens-v2.md` section 6): the week ring and its legend, the week line
 /// with today's card, the suggestion strip and Log BJJ. From the phone's own store only. The link status and any
 /// banner come before the ring, so VoiceOver reads them first. Every text, state, rule and action of v1 stays: the live,
-/// finished and start states fill today's card in place, and waiting for the watch takes the week line's place.
+/// finished and start states fill today's card in place, and waiting for the watch takes the week line's place, with
+/// today's block sessions after it as before.
 struct TodayView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
@@ -60,7 +61,7 @@ struct TodayView: View {
         let week = PhoneTodayWeek.make(
             blocks.read, block: block, library: plan.library,
             sessions: PhoneProgress.sessions(model.read, runs: runs.runs, bjj: bjj.sessions, efforts: efforts.efforts),
-            nowMs: model.nowMs, clock: model.clock)
+            isLive: isLive(today), nowMs: model.nowMs, clock: model.clock)
         let next = today.nextUpCard(plans, block: sessions, asked: start.ask.openWorkoutID)
         if let line = today.linkLine {
             Label(line, systemImage: "applewatch")
@@ -73,9 +74,18 @@ struct TodayView: View {
                 accessibilityText: banner.accessibilityText)
         }
         ring(week.ring)
+        if let note = week.note {
+            Label(note, systemImage: "exclamationmark.triangle.fill")
+                .font(Theme.supporting)
+                .foregroundStyle(Theme.quiet)
+        }
         switch today.main {
         case .waitingForWatch(let waiting, let missing):
             self.waiting(PhoneWaiting.make(waiting: waiting, missing: missing))
+            if !sessions.isEmpty {
+                // As before the redesign: the block's sessions of today follow the hourglass.
+                Card { blockSessions(today, sessions: sessions, loads: week.todayLoads) }
+            }
         case .inProgress, .finishedToday, .idle:
             if week.days.isEmpty {
                 // Neither the block nor the last days could be read: today's card stands alone.
@@ -141,6 +151,11 @@ struct TodayView: View {
 
     // MARK: Today's card
 
+    private func isLive(_ today: PhoneToday) -> Bool {
+        if case .inProgress = today.main { return true }
+        return false
+    }
+
     /// Whether today's row opens into a card: something runs or finished today, or there is a session or a workout
     /// to start.
     private func hasCard(_ today: PhoneToday, sessions: [PhoneBlockRow], next: PhoneNextUpCard?) -> Bool {
@@ -151,7 +166,7 @@ struct TodayView: View {
     /// Live or finished in place, then today's sessions with what each adds, then the next workout with Start on watch
     /// and the start states.
     @ViewBuilder private func todayCard(
-        _ today: PhoneToday, sessions: [PhoneBlockRow], loads: [String], next: PhoneNextUpCard?
+        _ today: PhoneToday, sessions: [PhoneBlockRow], loads: [PhoneSessionLoad], next: PhoneNextUpCard?
     ) -> some View {
         switch today.main {
         case .inProgress(let card):
@@ -162,15 +177,7 @@ struct TodayView: View {
             EmptyView()
         }
         if !sessions.isEmpty {
-            let canStart = today.nextUp != nil && !startButton("").isAsking && model.link != .noWatchApp
-            VStack(alignment: .leading, spacing: Theme.space8) {
-                Caption(text: "In your block")
-                ForEach(Array(sessions.enumerated()), id: \.offset) { index, row in
-                    sessionRow(
-                        row, load: loads.indices.contains(index) ? loads[index] : nil, canStart: canStart,
-                        startsOnCard: row.plannedSessionID != nil && row.plannedSessionID == next?.plannedSessionID)
-                }
-            }
+            blockSessions(today, sessions: sessions, loads: loads)
         }
         if let next {
             if let banner = startButton(next.title).banner {
@@ -182,21 +189,38 @@ struct TodayView: View {
         }
     }
 
-    /// One of today's block sessions: name, time and what it adds, and its state. A gym session to do starts on the
-    /// watch by the same path as the next-up card; when that card's button already starts it, it has no second one.
-    private func sessionRow(_ row: PhoneBlockRow, load: String?, canStart: Bool, startsOnCard: Bool) -> some View {
+    /// "In your block": today's block sessions, each with what it adds.
+    private func blockSessions(_ today: PhoneToday, sessions: [PhoneBlockRow], loads: [PhoneSessionLoad]) -> some View {
+        let canStart = today.nextUp != nil && !startButton("").isAsking && model.link != .noWatchApp
+        return VStack(alignment: .leading, spacing: Theme.space8) {
+            Caption(text: "In your block")
+            ForEach(Array(sessions.enumerated()), id: \.offset) { index, row in
+                sessionRow(row, load: loads.indices.contains(index) ? loads[index] : nil, canStart: canStart)
+            }
+        }
+    }
+
+    /// One of today's block sessions: its sport, name, time and what it adds, its state, and for a gym session to do
+    /// its own Start on watch, by the same path as the next-up card, as before the redesign. The sport and state glyphs
+    /// tell the sessions of a day apart, which the day's one node cannot.
+    private func sessionRow(_ row: PhoneBlockRow, load: PhoneSessionLoad?, canStart: Bool) -> some View {
         HStack(spacing: Theme.space8) {
+            Image(systemName: row.sport.symbol)
+                .foregroundStyle(row.sport.color)
+                .frame(width: 24)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
                     .font(Theme.button)
                     .foregroundStyle(Theme.yours)
-                Text([row.detail, load].compactMap { part -> String? in part }.joined(separator: " · "))
+                Text([row.detail, load?.text].compactMap { part -> String? in part }.joined(separator: " · "))
                     .font(Theme.footnote)
                     .foregroundStyle(Theme.quiet)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
-                ([row.accessibilityText] + [load].compactMap { part -> String? in part }).joined(separator: ", "))
+                ([row.accessibilityText] + [load?.accessibilityText].compactMap { part -> String? in part })
+                    .joined(separator: ", "))
             Spacer(minLength: Theme.space8)
             if row.isOnWatch {
                 Image(systemName: "applewatch")
@@ -208,7 +232,10 @@ struct TodayView: View {
                 .font(Theme.footnote)
                 .foregroundStyle(row.state == .missed ? Theme.caution : Theme.quiet)
                 .accessibilityHidden(true)
-            if let planned = row.plannedSessionID, !startsOnCard {
+            Image(systemName: row.state.symbol)
+                .foregroundStyle(row.state == .done ? Theme.saved : (row.state == .missed ? Theme.caution : Theme.quiet))
+                .accessibilityHidden(true)
+            if let planned = row.plannedSessionID {
                 Button { start.start(planned) } label: {
                     Image(systemName: "applewatch")
                         .foregroundStyle(canStart ? Theme.ground : Theme.offLabel)

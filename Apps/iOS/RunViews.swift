@@ -81,7 +81,9 @@ struct RunDetailView: View {
                 metrics(detail.more)
             }
             .listRowSeparator(.hidden)
-            EffortSection(model: EffortModel.shared, subject: .run(runID, runs))
+            EffortSection(
+                model: EffortModel.shared, subject: .run(runID, runs),
+                minutes: EffortText.minutes(.run(runID, runs), workouts: []))
             Section {
                 LabeledContent("Source", value: detail.source)
                 if !detail.isCounted {

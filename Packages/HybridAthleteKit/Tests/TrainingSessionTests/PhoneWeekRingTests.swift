@@ -78,6 +78,33 @@ final class PhoneWeekRingTests: XCTestCase {
         return phone
     }
 
+    /// A read of the blocks that found none.
+    private func noBlock(_ phone: AppDatabase) throws -> BlockStoreRead {
+        try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: noon)
+    }
+
+    /// Winter, from Monday: gym Mon, Wed and Thu (Gym A on Monday, about 59 min), BJJ Tue, runs Wed and Sat.
+    private func approveWinter(_ phone: AppDatabase) throws {
+        let zone = utc.calendar.timeZone
+        let nowMs = monday + 12 * hour
+        var form = PhoneBlockSetup(try phone.trainingBlocks(timeZone: zone, nowMs: nowMs), runs: nil, nowMs: nowMs, timeZone: zone)
+        form.setup.name = "Winter"
+        form.setup.gymDays = [0, 2, 3]
+        form.setup.bjjDays = [1]
+        form.setup.runDays = [2, 5]
+        form.setup.weeklyRunMinutes = 60
+        guard case .review(let editor) = form.draft(try phone.planLibrary()) else { return XCTFail("no draft") }
+        XCTAssertEqual(editor.approve(to: phone, timeZone: zone, nowMs: nowMs), .approved)
+    }
+
+    /// Today's week part as Today makes it at `nowMs`, from the phone's reads.
+    private func todayWeek(_ phone: AppDatabase, at nowMs: Int64, library: PlanLibrary?) throws -> PhoneTodayWeek {
+        let read = try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: nowMs)
+        return PhoneTodayWeek.make(
+            read, block: PhoneBlock.make(read, library: library, nowMs: nowMs, clock: utc), library: library,
+            sessions: try sessions(phone), nowMs: nowMs, clock: utc)
+    }
+
     private func sportSession(_ sport: Sport, minutes: Int64, effort: Int64?) -> SportSession {
         SportSession(sport: sport, startedAtMs: monday + 10 * hour, minutes: minutes, effort: effort)
     }
@@ -119,9 +146,14 @@ final class PhoneWeekRingTests: XCTestCase {
         let folder = try StoreFolder()
         let phone = try trainedWeek(folder)
         let ring = try XCTUnwrap(PhoneTodayWeek.make(
-            nil, block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc).ring)
-        XCTAssertEqual(ring.sportLoads, [50 * 6, 28 * 4, 75 * 7])
-        XCTAssertEqual(ring.doneLoad, 50 * 6 + 28 * 4 + 75 * 7)
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc).ring)
+        let gym: Int64 = 50 * 6
+        let running: Int64 = 28 * 4
+        let bjj: Int64 = 75 * 7
+        let expected: [Int64?] = [gym, running, bjj]
+        let total: Int64 = gym + running + bjj
+        XCTAssertEqual(ring.sportLoads, expected)
+        XCTAssertEqual(ring.doneLoad, total)
         XCTAssertEqual(ring.done, "937")
         XCTAssertEqual(ring.sports.map(\.load), ["300", "112", "525"])
 
@@ -140,7 +172,7 @@ final class PhoneWeekRingTests: XCTestCase {
         let folder = try StoreFolder()
         let phone = try trainedWeek(folder)
         let ring = try XCTUnwrap(PhoneTodayWeek.make(
-            nil, block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc).ring)
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc).ring)
         XCTAssertEqual(ring.rated, "3 of 4 rated")
         let progress = try XCTUnwrap(PhoneProgress.make(
             try phone.phoneStoreRead(), runs: PhoneRuns(try phone.healthRunsRead()), bjj: try phone.bjjSessions(),
@@ -186,7 +218,8 @@ final class PhoneWeekRingTests: XCTestCase {
     }
 
     func testBehindByMoreThanATenthOfThePlanIsCaution() throws {
-        XCTAssertEqual(PhoneWeekRing.make(try week(example), plan: examplePlan).pace, .behind(1_000 - 640))
+        let behind: Int64 = 1_000 - 640
+        XCTAssertEqual(PhoneWeekRing.make(try week(example), plan: examplePlan).pace, PhoneRingPace.behind(behind))
         XCTAssertEqual(PhoneRingPace.behind(360).text, "Behind by 360")
         XCTAssertTrue(PhoneRingPace.behind(360).isCaution)
         XCTAssertEqual(PhoneRingPace.make(done: 1_000 - 160, byToday: 1_000, planned: 1_600), .onPlan)
@@ -307,18 +340,22 @@ final class PhoneWeekRingTests: XCTestCase {
     func testWithoutABlockTheLineIsTheLastSevenDaysWithTheirLoad() throws {
         let folder = try StoreFolder()
         let phone = try trainedWeek(folder)
-        let today = PhoneTodayWeek.make(nil, block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc)
+        let today = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc)
         XCTAssertNil(today.blockLine)
+        XCTAssertNil(today.note, "no block is no failure")
         XCTAssertEqual(today.todayLoads, [])
         XCTAssertEqual(today.days.map(\.weekday), ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"])
         XCTAssertEqual(today.days.map(\.isToday), [false, false, false, false, false, false, true])
         XCTAssertEqual(today.days[4].title, "Gym + BJJ")
         XCTAssertEqual(today.days[4].sport, .gym)
         XCTAssertEqual(today.days[4].state, .done)
-        XCTAssertEqual(today.days[4].trailing, "\(50 * 6 + 75 * 7)")
+        let mondayLoad: Int64 = 50 * 6 + 75 * 7
+        XCTAssertEqual(today.days[4].trailing, "\(mondayLoad)")
         XCTAssertEqual(today.days[4].accessibilityText, "Monday, Gym + BJJ, load 825")
         XCTAssertEqual(today.days[5].title, "Running")
-        XCTAssertEqual(today.days[5].trailing, "\(28 * 4)")
+        let tuesdayLoad: Int64 = 28 * 4
+        XCTAssertEqual(today.days[5].trailing, "\(tuesdayLoad)")
         XCTAssertEqual(today.days[6].state, .free)
         XCTAssertEqual(today.days[6].accessibilityText, "Today, free")
         XCTAssertEqual(today.days[0].state, .free, "last week's workout is not in the last seven days")
@@ -326,7 +363,8 @@ final class PhoneWeekRingTests: XCTestCase {
         XCTAssertNil(ring.planned, "no block, no plan")
 
         // A part that could not be read: no ring and no line, rather than one without a sport.
-        let unread = PhoneTodayWeek.make(nil, block: nil, library: nil, sessions: nil, nowMs: noon, clock: utc)
+        let unread = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: nil, nowMs: noon, clock: utc)
         XCTAssertNil(unread.ring)
         XCTAssertEqual(unread.days, [])
     }
@@ -334,25 +372,21 @@ final class PhoneWeekRingTests: XCTestCase {
     func testWithABlockTheLineIsItsWeekAndTodaysCardSaysWhatEachSessionAdds() throws {
         let folder = try StoreFolder()
         let phone = try folder.open("phone", .phone)
-        let zone = utc.calendar.timeZone
+        try approveWinter(phone)
         let nowMs = monday + 12 * hour
-        var form = PhoneBlockSetup(try phone.trainingBlocks(timeZone: zone, nowMs: nowMs), runs: nil, nowMs: nowMs, timeZone: zone)
-        form.setup.name = "Winter"
-        form.setup.gymDays = [0, 2, 3]
-        form.setup.bjjDays = [1]
-        form.setup.runDays = [2, 5]
-        form.setup.weeklyRunMinutes = 60
-        guard case .review(let editor) = form.draft(try phone.planLibrary()) else { return XCTFail("no draft") }
-        XCTAssertEqual(editor.approve(to: phone, timeZone: zone, nowMs: nowMs), .approved)
-
-        let read = try phone.trainingBlocks(timeZone: zone, nowMs: nowMs)
+        let read = try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: nowMs)
         let library = try phone.planLibrary()
         let block = try XCTUnwrap(PhoneBlock.make(read, library: library, nowMs: nowMs, clock: utc))
         let today = PhoneTodayWeek.make(
             read, block: block, library: library, sessions: try sessions(phone), nowMs: nowMs, clock: utc)
         XCTAssertEqual(today.blockLine, "Week 1 of 6")
+        XCTAssertNil(today.note)
         XCTAssertEqual(block.today.map(\.detail), ["About 59 min"])
-        XCTAssertEqual(today.todayLoads, ["about +\(59 * 6)"], "the minutes Today shows, at the typical gym effort")
+        let gymA: Int64 = 59 * 6
+        XCTAssertEqual(
+            today.todayLoads,
+            [PhoneSessionLoad(text: "about +\(gymA)", accessibilityText: "about \(gymA): 59 min at typical effort 6")],
+            "the minutes Today shows, at the typical gym effort")
         XCTAssertEqual(today.days.count, 7)
         XCTAssertEqual(today.days[0].title, "Gym A")
         XCTAssertTrue(today.days[0].isToday)
@@ -366,5 +400,195 @@ final class PhoneWeekRingTests: XCTestCase {
         XCTAssertTrue(ring.accessibilityLabel.contains(" planned: "))
         XCTAssertEqual(ring.geometry.arcs, [], "nothing done yet")
         XCTAssertNotNil(ring.geometry.tick)
+    }
+
+    // MARK: Reads that failed
+
+    func testAFailedReadOfTheBlockSaysSoAndKeepsTheDoneLoad() throws {
+        let folder = try StoreFolder()
+        let phone = try trainedWeek(folder)
+        let today = PhoneTodayWeek.make(
+            nil, block: nil, library: try phone.planLibrary(), sessions: try sessions(phone), nowMs: noon, clock: utc)
+        XCTAssertEqual(today.note, BlockText.couldNotRead)
+        XCTAssertEqual(today.days, [], "not the last seven days, as without a block")
+        XCTAssertNil(today.blockLine)
+        XCTAssertEqual(today.todayLoads, [])
+        let ring = try XCTUnwrap(today.ring)
+        let total: Int64 = 937
+        XCTAssertEqual(ring.doneLoad, total)
+        XCTAssertNil(ring.planned)
+        XCTAssertNil(ring.planByToday)
+        XCTAssertNil(ring.footer)
+    }
+
+    func testAFailedReadOfThePlanGivesNoPlannedLoadRatherThanOneWithoutTheGym() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        try approveWinter(phone)
+        let nowMs = monday + 12 * hour
+        let today = try todayWeek(phone, at: nowMs, library: nil)
+        XCTAssertEqual(today.note, RingText.planNotRead)
+        XCTAssertEqual(today.todayLoads, [], "no about +0")
+        XCTAssertEqual(today.blockLine, "Week 1 of 6")
+        XCTAssertEqual(today.days.count, 7, "the block's week is still shown")
+        let ring = try XCTUnwrap(today.ring)
+        XCTAssertEqual(ring.done, PhoneText.dash)
+        XCTAssertNil(ring.planned, "no of 0")
+        XCTAssertNil(ring.planByToday)
+        XCTAssertNil(ring.pace)
+        XCTAssertNil(ring.footer)
+        XCTAssertFalse(ring.accessibilityLabel.contains("planned"))
+        XCTAssertEqual(ring.geometry, PhoneRingGeometry(arcs: [], tick: nil))
+
+        let read = try todayWeek(phone, at: nowMs, library: try phone.planLibrary())
+        XCTAssertNil(read.note)
+        XCTAssertNotNil(read.ring?.planned)
+    }
+
+    // MARK: The end and moves, through the reads Today uses
+
+    func testOnceTheBlockIsEndedTodayHasNoPlanAtOnce() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        try approveWinter(phone)
+        let library = try phone.planLibrary()
+        let before = try todayWeek(phone, at: noon, library: library)
+        XCTAssertNotNil(before.ring?.planned)
+        XCTAssertEqual(before.blockLine, "Week 1 of 6")
+        let block = try XCTUnwrap(try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: noon).block)
+        XCTAssertTrue(try phone.endBlock(block.id, timeZone: utc.calendar.timeZone, nowMs: noon))
+
+        // Ended on Wednesday, so Wednesday is its last day: still no plan on it.
+        let after = try todayWeek(phone, at: noon + minute, library: library)
+        let ring = try XCTUnwrap(after.ring)
+        XCTAssertNil(ring.planned)
+        XCTAssertNil(ring.planByToday)
+        XCTAssertNil(ring.footer)
+        XCTAssertNil(after.blockLine)
+        XCTAssertNil(after.note)
+        XCTAssertEqual(after.todayLoads, [])
+        XCTAssertEqual(after.days.count, 7, "the last seven days")
+        XCTAssertTrue(after.days[6].isToday)
+    }
+
+    /// Approved on the phone as the suggestion sheet does: Monday's missed Gym A goes to Friday, and the ring has it
+    /// once, on Friday.
+    func testAnApprovedMoveOfAMissedSessionCountsOnceOnTheRing() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        try approveWinter(phone)
+        let zone = utc.calendar.timeZone
+        let library = try phone.planLibrary()
+        let tuesday = monday + day + 12 * hour
+        func shown() throws -> (ring: PhoneWeekRing, plan: PlannedWeek) {
+            let read = try phone.trainingBlocks(timeZone: zone, nowMs: tuesday)
+            let minutes = try XCTUnwrap(PlannedLoad.gymMinutes(library))
+            let plan = try XCTUnwrap(PlannedLoad.week(
+                read.active(on: TrainingDay(tuesday, timeZone: zone)), moves: read.moves, nowMs: tuesday,
+                calendar: utc.calendar, efforts: .defaults, gymMinutes: minutes))
+            return (ring: try XCTUnwrap(try todayWeek(phone, at: tuesday, library: library).ring), plan: plan)
+        }
+        let gymA: Int64 = 59 * 6
+
+        let before = try shown()
+        XCTAssertEqual(before.plan.byToday.gym, gymA, "missed on Monday, and still in the plan")
+        let facts = try XCTUnwrap(try phone.blockFacts(timeZone: zone, nowMs: tuesday))
+        let suggestion = try XCTUnwrap(PhoneSuggestions(facts).next)
+        XCTAssertEqual(suggestion.question, "Move Gym A to Fri?")
+        XCTAssertEqual(suggestion.approve(to: phone, now: { (ms: tuesday, timeZone: zone) }), .approved)
+
+        let after = try shown()
+        XCTAssertEqual(after.plan.planned, before.plan.planned, "the week has Gym A once")
+        XCTAssertEqual(after.plan.byToday.gym, 0, "not on Monday any more: on Friday")
+        XCTAssertEqual(after.plan.byToday.bjj, before.plan.byToday.bjj)
+        XCTAssertEqual(after.ring.planned, before.ring.planned)
+        XCTAssertEqual(after.ring.planByToday, RingText.number(before.plan.byToday.total - gymA))
+        XCTAssertEqual(after.ring.planned, "of \(RingText.number(after.plan.planned.total))")
+    }
+
+    // MARK: A live workout
+
+    func testALiveWorkoutsRowSaysSoAndNeverFree() throws {
+        let folder = try StoreFolder()
+        let watch = try folder.open("watch", .watch)
+        let phone = try folder.open("phone", .phone)
+        let plan = try watch.seedSyntheticPlan(token: UUID(), plan: .gymA)
+        let started = try watch.startWorkout(
+            token: UUID(), plannedSessionID: plan.plannedSessionID, nowMs: noon - 30 * minute)
+        _ = try watch.confirmSet(
+            token: UUID(), occurrenceID: started.exercises[0].slots[1].occurrenceID,
+            values: SetValues(weightGrams: 28_000, reps: 10, rir: nil), nowMs: noon - 29 * minute)
+        try deliver(watch, to: phone)
+        guard case .inProgress = PhoneToday.make(try phone.phoneStoreRead(), link: .connected, nowMs: noon, clock: utc).main
+        else { return XCTFail("no workout in progress") }
+
+        let today = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), isLive: true, nowMs: noon,
+            clock: utc)
+        let todayRow = try XCTUnwrap(today.days.last)
+        XCTAssertTrue(todayRow.isToday)
+        XCTAssertEqual(todayRow.title, "Gym")
+        XCTAssertEqual(todayRow.sport, .gym)
+        XCTAssertEqual(todayRow.trailing, PhoneLiveCard.chip)
+        XCTAssertEqual(todayRow.accessibilityText, "Today, Gym, In progress on the watch")
+        XCTAssertNil(today.ring?.doneLoad, "its load stays out until it is finished, as on Progress")
+        XCTAssertEqual(today.ring?.done, PhoneText.dash)
+        let notLive = PhoneTodayWeek.make(
+            try noBlock(phone), block: nil, library: nil, sessions: try sessions(phone), nowMs: noon, clock: utc)
+        XCTAssertEqual(notLive.days.last?.accessibilityText, "Today, free")
+        XCTAssertEqual(Array(today.days.dropLast()), Array(notLive.days.dropLast()), "only today's row")
+
+        // With a block, today's row keeps its sessions and adds the live state.
+        let blockDay = PhoneLineDay.make(
+            PhoneBlockDay(
+                day: firstDay, isToday: true, sessions: [row(.gym, "Gym A", .toDo, "To do")], extras: []),
+            today: firstDay)
+        let live = blockDay.live()
+        XCTAssertEqual(live.title, "Gym A")
+        XCTAssertEqual(live.trailing, "To do · \(PhoneLiveCard.chip)")
+        XCTAssertEqual(live.accessibilityText, "Today, Gym A, 30 min, To do, In progress on the watch")
+    }
+
+    // MARK: What a session adds, in words
+
+    func testWhatASessionAddsIsReadAsItsSum() {
+        let gym = PhoneSessionLoad.make([PlannedPart(kind: .gym, minutes: 45, effort: 7)])
+        XCTAssertEqual(gym.text, "about +315")
+        XCTAssertEqual(gym.accessibilityText, "about 315: 45 min at typical effort 7")
+        let bjj = PhoneSessionLoad.make([
+            PlannedPart(kind: .bjjClass, minutes: 60, effort: 4), PlannedPart(kind: .bjjSparring, minutes: 30, effort: 7),
+        ])
+        XCTAssertEqual(bjj.text, "about +450")
+        XCTAssertEqual(
+            bjj.accessibilityText, "about 450: 60 min class at typical effort 4, 30 min sparring at typical effort 7")
+        let sparring = PhoneSessionLoad.make([
+            PlannedPart(kind: .bjjClass, minutes: 0, effort: 4), PlannedPart(kind: .bjjSparring, minutes: 30, effort: 7),
+        ])
+        XCTAssertEqual(sparring.accessibilityText, "about 210: 30 min sparring at typical effort 7")
+        let long = PhoneSessionLoad.make([PlannedPart(kind: .longRun, minutes: 150, effort: 7)])
+        XCTAssertEqual(long.text, "about +1,050")
+        XCTAssertEqual(long.accessibilityText, "about 1,050: 150 min at typical effort 7")
+    }
+
+    // MARK: The effort picker's minutes
+
+    func testThePickersMinutesAreTheOnesProgressCounts() throws {
+        let folder = try StoreFolder()
+        let watch = try folder.open("watch", .watch)
+        let phone = try folder.open("phone", .phone)
+        let plan = try watch.seedSyntheticPlan(token: UUID(), plan: .gymA)
+        let gym = try workout(watch, plan, at: monday + 9 * hour, minutes: 50)
+        try deliver(watch, to: phone)
+        let workouts = try phone.phoneStoreRead().workouts
+        XCTAssertEqual(EffortText.minutes(.workout(gym), workouts: workouts), 50)
+        XCTAssertNil(EffortText.minutes(.workout(UUID()), workouts: workouts))
+
+        try phone.recordHealthRunsConnected(nowMs: noon)
+        let runID = UUID()
+        try phone.commitHealthRuns(
+            HealthRunPage(added: [run(runID, at: monday + day + 7 * hour)], deleted: [], anchor: Data([1])), nowMs: noon)
+        let runs = PhoneRuns(try phone.healthRunsRead())
+        XCTAssertEqual(EffortText.minutes(.run(runID, runs), workouts: workouts), 28)
+        XCTAssertEqual(EffortText.loadLine(effort: 4, minutes: 28), "Load 112 = 4 × 28 min")
     }
 }

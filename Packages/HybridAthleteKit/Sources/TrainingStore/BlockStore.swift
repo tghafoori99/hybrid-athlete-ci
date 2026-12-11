@@ -42,6 +42,9 @@ public struct BlockStoreRead: Equatable, Sendable {
     public let records: [BlockRecord]
     /// Per library workout, the version `Start on watch` asks for now. Empty without an active block.
     public let startable: [UUID: UUID]
+    /// UI2-1: where approved suggestions put the active block's sessions, in the order of approval, as
+    /// `BlockFacts.moves`. Read with the block, so that the two always belong together. Empty without an active block.
+    public var moves: [BlockMove] = []
 
     /// The active block, also when days went by since the read.
     public func active(on today: TrainingDay) -> TrainingBlock? {
@@ -160,7 +163,8 @@ extension AppDatabase {
                 for workout in plan.workouts { startable[workout.workoutID] = workout.plan.session.id }
             }
             return BlockStoreRead(
-                block: block, lastEndedDay: lastEndedDay, records: try BlockRecords.trained(db), startable: startable)
+                block: block, lastEndedDay: lastEndedDay, records: try BlockRecords.trained(db), startable: startable,
+                moves: try SuggestionRecords.approved(db, of: block.id).moves)
         }
     }
 }

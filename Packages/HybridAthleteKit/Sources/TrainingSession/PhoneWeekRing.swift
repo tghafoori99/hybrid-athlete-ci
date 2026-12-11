@@ -11,6 +11,8 @@ public enum RingText {
     /// The ring's footer when it has a plan (D-V2-01).
     public static let typicalEfforts = "Plan uses typical efforts"
     public static let couldNotRead = "Could not read this week's load"
+    /// The block was read and the plan's workouts were not: no planned load, rather than one without the gym.
+    public static let planNotRead = "Could not read the plan"
     public static let free = "Free"
 
     /// "1,600".

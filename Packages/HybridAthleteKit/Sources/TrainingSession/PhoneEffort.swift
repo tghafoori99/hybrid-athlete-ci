@@ -21,6 +21,25 @@ public enum EffortText {
         guard let effort, let load = SessionLoad.make(minutes: minutes, effort: effort) else { return rateForLoad }
         return "Load \(DisplayText.decimal(load.value, scale: 1)) = \(effort) × \(minutes) min"
     }
+
+    /// UI2-1: the minutes the load of a finished workout or a run is worked out with, as Progress takes them
+    /// (`SportSession`). Nil when it has none: not finished, no logged set, no usable time, or a run that does not count.
+    public static func minutes(_ subject: EffortSubject, workouts: [PhoneWorkoutRead]) -> Int64? {
+        switch subject {
+        case .workout(let workoutID):
+            let workout = workouts.filter { read -> Bool in read.workoutID == workoutID }
+            return SportSession.gym(workout, efforts: SessionEfforts()).first?.minutes
+        case .run(let runID, let runs):
+            // The recording that counts for the run, which may be another one of the same run.
+            let recordings = runs.efforts(SessionEfforts()).recordings(runID) ?? [runID]
+            let counted = runs.ledger.countedRuns
+            let sessions = SportSession.runs(runs.ledger, efforts: runs.efforts(SessionEfforts()))
+            for (run, session) in zip(counted, sessions) where recordings.contains(run.healthUUID) {
+                return session.minutes
+            }
+            return nil
+        }
+    }
 }
 
 public enum EffortOutcome: Equatable, Sendable {

@@ -53,7 +53,9 @@ struct WorkoutDetailView: View {
             }
             .listRowSeparator(.hidden)
             if detail.isFinished {
-                EffortSection(model: EffortModel.shared, subject: .workout(workoutID))
+                EffortSection(
+                    model: EffortModel.shared, subject: .workout(workoutID),
+                    minutes: EffortText.minutes(.workout(workoutID), workouts: model.read?.workouts ?? []))
             }
             ForEach(detail.exercises, id: \.performedExerciseID) { block in
                 Section {

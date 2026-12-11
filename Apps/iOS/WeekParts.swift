@@ -214,9 +214,17 @@ struct DayNodeView: View {
     }
 }
 
+/// The week line's sizes. Apart from `WeekLineView`, because a generic type cannot hold a stored static property.
+enum WeekLineMetrics {
+    /// The node column: the widest node, today's, with its ring.
+    static let nodeColumn: CGFloat = 56
+    /// Today's node with its ring.
+    static let todayNode: CGFloat = 40
+}
+
 /// The days down the screen on a 2 pt Raised spine: node, weekday, title, and a figure or state on the right. Today's
 /// row opens into `card`, edged in its sport's colour. Rows after today have Quiet titles. At large text sizes the
-/// title wraps, never the figure.
+/// title wraps, never the figure, and at accessibility sizes the figure or state goes under the title.
 struct WeekLineView<TodayCard: View>: View {
     let days: [PhoneLineDay]
     /// 38 on Today, 52 in the block week.
@@ -226,19 +234,15 @@ struct WeekLineView<TodayCard: View>: View {
     /// False leaves today a row like the others.
     var opensToday = true
     @ViewBuilder let card: () -> TodayCard
-
-    /// The node column: the widest node, today's, with its ring.
-    private static let nodeColumn: CGFloat = 56
-    /// Today's node with its ring.
-    private static let todayNode: CGFloat = 40
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
-                let nodeHeight = day.isToday ? max(rowHeight, Self.todayNode) : rowHeight
+                let nodeHeight = day.isToday ? max(rowHeight, WeekLineMetrics.todayNode) : rowHeight
                 HStack(alignment: .top, spacing: Theme.space12) {
                     DayNodeView(sport: day.sport, state: day.state, isToday: day.isToday)
-                        .frame(width: Self.nodeColumn, height: nodeHeight)
+                        .frame(width: WeekLineMetrics.nodeColumn, height: nodeHeight)
                     if day.isToday && opensToday {
                         todayCard(day)
                             .padding(.vertical, Theme.space4)
@@ -249,7 +253,7 @@ struct WeekLineView<TodayCard: View>: View {
                 }
                 .background(alignment: .topLeading) {
                     spine(middle: nodeHeight / 2, isFirst: index == 0, isLast: index == days.count - 1)
-                        .frame(width: Self.nodeColumn)
+                        .frame(width: WeekLineMetrics.nodeColumn)
                 }
             }
         }
@@ -274,20 +278,40 @@ struct WeekLineView<TodayCard: View>: View {
                 .font(Theme.footnote.weight(day.isToday ? .bold : .regular))
                 .foregroundStyle(day.isToday ? Theme.yours : Theme.quiet)
                 .frame(minWidth: showsDate ? 72 : 34, alignment: .leading)
-            Text(day.title)
-                .font(Theme.row)
-                .foregroundStyle(day.isLater || day.state == .free ? Theme.quiet : Theme.yours)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Theme.space8)
-            Text(day.trailing)
-                .font(Theme.footnote.weight(.semibold))
-                .foregroundStyle(day.state == .missed ? Theme.caution : Theme.quiet)
-                .fixedSize()
+            if textSize.isAccessibilitySize {
+                // No room beside the title: the state goes under it, and both wrap.
+                VStack(alignment: .leading, spacing: Theme.space4) {
+                    title(day)
+                    if !day.trailing.isEmpty {
+                        trailing(day)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            } else {
+                title(day)
+                Spacer(minLength: Theme.space8)
+                trailing(day)
+                    .fixedSize()
+            }
         }
         .padding(.vertical, Theme.space8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(day.accessibilityText)
+    }
+
+    private func title(_ day: PhoneLineDay) -> some View {
+        Text(day.title)
+            .font(Theme.row)
+            .foregroundStyle(day.isLater || day.state == .free ? Theme.quiet : Theme.yours)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func trailing(_ day: PhoneLineDay) -> some View {
+        Text(day.trailing)
+            .font(Theme.footnote.weight(.semibold))
+            .foregroundStyle(day.state == .missed ? Theme.caution : Theme.quiet)
     }
 
     private func todayCard(_ day: PhoneLineDay) -> some View {

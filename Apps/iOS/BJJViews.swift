@@ -145,7 +145,10 @@ struct BJJSheet: View {
 
     private var effortSection: some View {
         Section {
-            EffortTargets(effort: draft.effort) { value in
+            EffortTargets(
+                effort: draft.effort, selection: Theme.bjj, selectionInk: Theme.bjjInk,
+                loadLine: EffortText.loadLine(effort: draft.effort, minutes: draft.totalMinutes)
+            ) { value in
                 field = nil
                 draft.tapEffort(value)
             }

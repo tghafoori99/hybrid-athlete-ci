@@ -73,10 +73,13 @@ struct EffortTargets: View {
     }
 }
 
-/// `Effort` on a finished workout and on a run: optional, stored at the tap, on this phone only.
+/// `Effort` on a finished workout and on a run: optional, stored at the tap, on this phone only. One row of ten, and the
+/// load as a sum when the minutes are known (`EffortText.minutes`).
 struct EffortSection: View {
     @ObservedObject var model: EffortModel
     let subject: EffortSubject
+    /// The minutes the load is worked out with. Nil shows no load.
+    let minutes: Int64?
     @State private var refusal: String? = nil
     @State private var refusals = 0
 
@@ -93,7 +96,9 @@ struct EffortSection: View {
         switch effort {
         case .targets(let chosen, _):
             VStack(alignment: .leading, spacing: Theme.space4) {
-                EffortTargets(effort: chosen) { value in
+                EffortTargets(
+                    effort: chosen, layout: .oneRow, loadLine: EffortText.loadLine(effort: chosen, minutes: minutes)
+                ) { value in
                     refusal = model.tap(value, subject).refusal
                     if refusal != nil { refusals += 1 }
                 }
