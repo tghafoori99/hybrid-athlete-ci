@@ -19,7 +19,7 @@ public enum PhoneLastBackup {
     /// "Last backup Mon 7 Dec, 12:02"; "No backup yet" before the first.
     public static func line(_ savedAtMs: Int64?, nowMs: Int64, clock: PhoneClock) -> String {
         guard let savedAtMs else { return noneYet }
-        return "Last backup \(PhoneBackup.moment(savedAtMs, nowMs: nowMs, clock: clock))"
+        return "Last backup \(PhoneRestorePreview.moment(savedAtMs, nowMs: nowMs, clock: clock))"
     }
 
     public static func read(_ defaults: UserDefaults) -> Int64? {
