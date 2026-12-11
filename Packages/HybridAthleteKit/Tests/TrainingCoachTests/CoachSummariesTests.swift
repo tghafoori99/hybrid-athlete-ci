@@ -29,6 +29,21 @@ actor ToolsSeen: CoachProvider {
     }
 }
 
+/// Keeps each message where a test that cannot wait for an actor can read it.
+final class SentLog: CoachProvider {
+    let inner: any CoachProvider
+    let sent = Events()
+
+    init(_ inner: any CoachProvider) {
+        self.inner = inner
+    }
+
+    func reply(to message: CoachOutgoing) async throws -> Data {
+        sent.add(String(decoding: message.data, as: UTF8.self))
+        return try await inner.reply(to: message)
+    }
+}
+
 /// A paid provider with limits of its own.
 struct LimitedProvider: CoachPaidProvider {
     let inner: PaidProvider
@@ -705,6 +720,50 @@ final class CoachSummariesTests: XCTestCase {
         XCTAssertLessThanOrEqual(messages[2].utf8.count, limits.messageBytes - CoachEngine.summaryMargin)
     }
 
+    /// A row left out of one message comes back in a later one where it fits again, with the same IDs.
+    func testARowLeftOutComesBackWhenItFits() async throws {
+        let phone = try CoachPhone(CoachSetup(short: String(repeating: "\u{01}", count: 60)))
+        let access = try summariesOn(phone)
+        let review = "{\"tool\":\"get_block_review\"}"
+        let workout = "{\"tool\":\"get_workout_figures\",\"weeks\":1}"
+        // One run, Thu 3 Dec, and one workout, Mon 7 Dec, whose name takes 360 bytes.
+        let read = try self.read(phone.athlete)
+        let runs = CoachTools.run(.getRuns(weeks: 2), number: 1, read: read, given: [:])
+        let workouts = CoachTools.run(.getWorkoutFigures(weeks: 1), number: 2, read: read, given: [:])
+        let later = CoachTools.run(.getBlockReview, number: 3, read: read, given: [:])
+        XCTAssertEqual(CoachTools.rows(runs), 1)
+        XCTAssertEqual(CoachTools.rows(workouts), 1)
+        let policy = CoachDesk.withSummaries
+        func size(_ turns: [CoachToolResult]) throws -> Int {
+            try CoachGate.message(question: Self.question, turns: turns, policy: policy).data.count
+        }
+        func none(_ turn: CoachToolResult) -> CoachToolResult { CoachTools.newest(turn, rows: 0) }
+        // Room for the workout alone. Once the review is there, the run alone fits, and the workout does not.
+        let room = try size([none(runs), workouts])
+        XCTAssertGreaterThan(try size([runs, workouts]), room)
+        XCTAssertGreaterThan(try size([none(runs), workouts, later]), room)
+        XCTAssertLessThanOrEqual(try size([runs, none(workouts), later]), room)
+        let limits = CoachLimits(messageBytes: room + CoachEngine.summaryMargin)
+        let seen = ToolsSeen(ScriptedProvider([
+            .say { _ -> String in Say.calls(Self.runs, workout) },
+            .say { _ -> String in Say.calls(review) },
+            .say { _ -> String in Say.answer(Say.words("Done.")) },
+        ]))
+        let desk = phone.desk(LimitedProvider(inner: PaidProvider(inner: seen), limits: limits), access)
+        let result = await desk.open(Self.question, on: phone.athlete.phone).run().result
+        guard case .answer = result else { return XCTFail("\(result)") }
+        let messages = await seen.messages
+        XCTAssertEqual(messages.count, 3)
+        let second = try JSONDecoder().decode(SentMessage.self, from: Data(messages[1].utf8))
+        let third = try JSONDecoder().decode(SentMessage.self, from: Data(messages[2].utf8))
+        XCTAssertEqual(second.turns[0].facts, [])
+        XCTAssertEqual(second.turns[1].facts.first?.kind, "finished workout")
+        XCTAssertEqual(third.turns[1].facts, [])
+        XCTAssertEqual(third.turns[0].facts.first?.kind, "run")
+        XCTAssertEqual(third.turns[0].facts.first?.id, runs.facts.first?.id)
+        XCTAssertEqual(third.turns[0].facts.first?.value, "Thu 3 Dec")
+    }
+
     // MARK: CS-T3 the order of the consents
 
     func testTheSecondConsentSitsUnderTheFirst() throws {
@@ -860,8 +919,10 @@ final class CoachSummariesTests: XCTestCase {
         XCTAssertEqual(relaunched.state(for: Self.info).step, .ready, "the first consent stays")
         // Tried again, it is kept, and only then.
         drive.fail(from: nil)
+        _ = access.state(for: Self.info)
+        let before = drive.flushes
         try access.stopSummaries()
-        XCTAssertGreaterThan(drive.flushes, 0, "the folder was flushed again")
+        XCTAssertGreaterThan(drive.flushes, before, "the folder was flushed again")
         XCTAssertEqual(access.state(for: Self.info).summaries, .off)
         try access.stopSummaries()
         // Only the owner turns it on again.
@@ -1057,6 +1118,95 @@ final class CoachSummariesTests: XCTestCase {
         XCTAssertEqual(summaryReads(statements), [])
         let count = await inner.messages.count
         XCTAssertEqual(count, 0)
+    }
+
+    /// Turned off on another thread while the summaries are being read: turning off returns only once the read has
+    /// ended, and nothing of them leaves after it. Every wait has a time limit.
+    func testATurnOffWaitsForTheReadThatHasBegun() throws {
+        let phone = try CoachPhone()
+        let access = try summariesOn(phone)
+        let events = Events()
+        let inRead = DispatchSemaphore(value: 0)
+        let goOn = DispatchSemaphore(value: 0)
+        let stopped = DispatchSemaphore(value: 0)
+        let stoppedForProvider = DispatchSemaphore(value: 0)
+        let over = DispatchSemaphore(value: 0)
+        let reads = Self.summaryReads
+        try phone.athlete.phone.dbQueue.writeWithoutTransaction { db -> Void in
+            db.trace { event in
+                guard "\(event)".contains(reads[0]), !events.all.contains("read") else { return }
+                events.add("read")
+                inRead.signal()
+                if goOn.wait(timeout: .now() + 10) == .timedOut { events.add("read timed out") }
+                events.add("read goes on")
+            }
+        }
+        // Never left waiting, whatever fails.
+        defer { goOn.signal() }
+        let log = SentLog(ScriptedProvider([
+            .say { _ -> String in
+                _ = stoppedForProvider.wait(timeout: .now() + 10)
+                return Say.calls(Self.runs)
+            },
+            .say { _ -> String in Say.answer(Say.words("Done.")) },
+        ]))
+        let desk = phone.desk(PaidProvider(inner: log), access)
+        let store = phone.athlete.phone
+        Task.detached {
+            let result = await desk.open(Self.question, on: store).run().result
+            events.add("result \(result)")
+            over.signal()
+        }
+        guard inRead.wait(timeout: .now() + 10) == .success else { return XCTFail("the read did not begin") }
+        Thread.detachNewThread {
+            do {
+                try access.stopSummaries()
+            } catch {
+                events.add("\(error)")
+            }
+            events.add("stopped")
+            stopped.signal()
+            stoppedForProvider.signal()
+        }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 0.5), .timedOut, "it waits for the read")
+        events.add("release")
+        goOn.signal()
+        XCTAssertEqual(stopped.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(over.wait(timeout: .now() + 10), .success)
+        let all = events.all
+        XCTAssertEqual(Array(all.prefix(4)), ["read", "release", "read goes on", "stopped"])
+        XCTAssertEqual(all.last, "result \(CoachResult.failed(.cancelled))")
+        let messages = log.sent.all
+        for message in messages { XCTAssertFalse(message.contains("\"kind\":\"run\""), message) }
+        XCTAssertLessThanOrEqual(messages.count, 1)
+    }
+
+    /// Once a launch, in a build that offers the second consent, the folder goes to the drive again.
+    func testALaunchFlushesTheFolderOnce() throws {
+        let phone = try CoachPhone()
+        _ = try summariesOn(phone)
+        let drive = SteppedDrive()
+        let access = offering(phone, drive.calls)
+        _ = access.state(for: Self.info)
+        XCTAssertEqual(drive.flushes, 1)
+        _ = access.state(for: Self.info)
+        XCTAssertEqual(drive.flushes, 1)
+        let plain = SteppedDrive()
+        _ = phone.access(plain.calls).state(for: Self.info)
+        XCTAssertEqual(plain.flushes, 0, "not in a build that does not offer it")
+    }
+
+    /// A draft alone, from a turn-on that did not end, is ended too: the folder goes to the drive.
+    func testADraftAloneIsEndedToo() throws {
+        let phone = try CoachPhone()
+        let drive = SteppedDrive()
+        let access = offering(phone, drive.calls)
+        try CoachPhone.turnOn(access, Self.info)
+        try Data().write(to: grantURL(phone).appendingPathExtension("new"))
+        _ = access.state(for: Self.info)
+        let before = drive.flushes
+        try access.stopSummaries()
+        XCTAssertGreaterThan(drive.flushes, before)
     }
 
     /// The meter looks at the message itself: one with anything of the summaries needs a grant that still holds.

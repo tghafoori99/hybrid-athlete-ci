@@ -47,6 +47,11 @@ public struct DurableFile: Sendable {
     /// F5-04c: a replacement began and did not end, so which content is on permanent storage is in doubt.
     public var hasDraft: Bool { FileManager.default.fileExists(atPath: url.appendingPathExtension("new").path) }
 
+    /// F5-04c: the names in the folder go to the drive, with this file if the system needs one.
+    public func flushFolder() throws {
+        try files.flushFolder(folder, with: self.url)
+    }
+
     /// F5-04c: gone once this returns, also from permanent storage: the name is removed, then the folder goes to the
     /// drive with `other`, a file beside it. A name that cannot be removed gets `instead` as its content. If this
     /// throws, the file can still be there, gone, or with `instead`, or a draft of that is beside it. Trying again

@@ -263,12 +263,13 @@ public struct CoachEngine: Sendable {
         var given: [String: CoachFact] = [:]
         var refusal: CoachRefusal?
         for _ in 0..<limits.rounds {
-            // F5-04c: the summaries never take the room of the answer, in this message or a later one.
-            turns = try Self.fitted(
+            // F5-04c: the summaries never take the room of the answer. The results stay whole, and each message has
+            // what fits of them then: a row left out once can come back. What was sent stays given as it was sent.
+            let sent = try Self.fitted(
                 turns, question: question, refusal: refusal, policy: policy, limit: limits.messageBytes)
-            let message = try CoachGate.message(question: question, turns: turns, refusal: refusal, policy: policy)
+            let message = try CoachGate.message(question: question, turns: sent, refusal: refusal, policy: policy)
             guard message.data.count <= limits.messageBytes else { throw CoachFailure.messageTooLarge }
-            for turn in turns {
+            for turn in sent {
                 for fact in CoachGate.open(turn.facts, policy) { given[fact.id] = fact }
             }
             let data = try await self.reply(from: provider, to: message, before: deadline)
@@ -307,10 +308,10 @@ public struct CoachEngine: Sendable {
     /// Left free in a message after the summaries: for a refusal and the calls of a later round.
     static let summaryMargin = 2_000
 
-    /// Before each message: every summary turn of the conversation keeps its newest whole rows, as many as let the
-    /// message stay `summaryMargin` bytes under `limit`. First one number of rows for all, then each, the latest turn
-    /// first, as many more as still fit, so that each keeps what fits. Older rows are left out, and nothing says so.
-    /// The facts that stay keep their IDs. Every other turn stays as it is. If even no row fits, none is kept, and the
+    /// Before each message, from the whole results: every summary turn of the conversation keeps its newest whole
+    /// rows, as many as let the message stay `summaryMargin` bytes under `limit`. First one number of rows for all, then
+    /// each, the latest turn first, as many more as still fit, so that each keeps what fits. Older rows are left out,
+    /// and nothing says so. The facts that stay keep their IDs. Every other turn stays as it is. If even no row fits, none is kept, and the
     /// message is as small as it can be.
     static func fitted(
         _ turns: [CoachToolResult], question: String, refusal: CoachRefusal?, policy: CoachPolicy, limit: Int

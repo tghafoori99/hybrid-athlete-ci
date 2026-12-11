@@ -142,6 +142,11 @@ public final class CoachAccess: @unchecked Sendable {
     /// F5-04c: the second consent. It counts only while this file is there, whole, without a draft beside it: a
     /// write of it that did not end leaves it in doubt, and then it is off. Turning it off removes the file, so that
     /// nothing has to be written for that.
+    ///
+    /// Two limits are accepted. Where the folder takes no change at all, neither a removal nor a draft, the file stays;
+    /// this process is off and shows that turning off was not kept, but a later launch reads the file. And power lost
+    /// after a removal or a replacement and before the folder went to the drive can bring the file back. Either way
+    /// the switch shows what is on permanent storage, so a consent that came back is on the screen, never silent.
     private let summariesFile: DurableFile
     private let vault: any CoachKeyVault
     private let nowMs: @Sendable () -> Int64
@@ -158,6 +163,8 @@ public final class CoachAccess: @unchecked Sendable {
     private var summaryGeneration = 0
     /// F5-04c: the second consent was ended here, and it is not yet known to be gone from permanent storage.
     private var isStopPending = false
+    /// F5-04c: the folder went to the drive since this launch.
+    private var isFolderFlushed = false
 
     /// `support`: the app's folder that has the store's folder in it.
     public convenience init(
@@ -201,6 +208,9 @@ public final class CoachAccess: @unchecked Sendable {
     /// month counts as spent. That is written down at once, so that it does not count for a later month instead. If it
     /// cannot be, the next read tries again.
     private func read() throws -> Record {
+        // F5-04c: a turn-off of an earlier launch can have removed the second consent's name without the folder on
+        // permanent storage. So once a launch, in a build that offers it, the folder goes to the drive again.
+        if offersSummaries, !isFolderFlushed { isFolderFlushed = (try? file.flushFolder()) != nil }
         guard let data = try file.read() else { return Record() }
         guard let record = try? JSONDecoder().decode(Record.self, from: data), record.format == Record.format,
               record.months.allSatisfy({ item -> Bool in item.spent >= 0 })
@@ -367,12 +377,13 @@ public final class CoachAccess: @unchecked Sendable {
     /// was given. So `stopSummaries` waits for it, and once that has returned no conversation before it reads them.
     /// Nil when it does not hold.
     func whileHolding<T>(_ grant: CoachSummaryGrant?, _ read: () throws -> T) throws -> T? {
-        try locked { () throws -> T? in
-            guard let grant, grant.generation == summaryGeneration, let record = try? self.read(),
-                  holds(record, grant.provider)
-            else { return nil }
-            return try read()
-        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let grant, grant.generation == summaryGeneration, let record = try? self.read(),
+              holds(record, grant.provider)
+        else { return nil }
+        // The lock is held until the read has ended.
+        return try read()
     }
 
     /// With the lock. A key that is confirmed gone ends the second consent; one that cannot be read sends nothing.
