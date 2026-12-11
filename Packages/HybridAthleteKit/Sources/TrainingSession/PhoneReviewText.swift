@@ -93,6 +93,32 @@ public enum ReviewText {
         return totals.sessions == 0 ? "No gym or BJJ · runs not known" : "\(text) · runs not known"
     }
 
+    // MARK: UI2-4, week by week
+
+    public static let weekByWeek = "Done week by week"
+    public static let triedLast = "Tried last block"
+    public static let tryNextBlock = "Try next block"
+    public static let now = "Now"
+
+    /// "W1": under a week's ring.
+    static func shortWeek(_ number: Int) -> String { "W\(number)" }
+
+    /// "Week 1, load 1,520 AU of 1,500 AU planned", "Week 3, now, no load of 1,600 AU planned", "Week 4, lighter week,
+    /// 1,100 AU planned". Without a plan, only what was done.
+    static func ring(_ week: ReviewWeekLoad) -> String {
+        var spoken = [self.week(week.number)]
+        if week.kind == .now { spoken.append(now.lowercased()) }
+        if week.isLighter { spoken.append(lighterWeek) }
+        let planned = week.planned.map { value -> String in "\(ProgressText.load(value)) planned" }
+        if week.kind == .planned {
+            spoken.append(planned ?? "plan not known")
+        } else {
+            let done = week.done.map { value -> String in "load \(ProgressText.load(value))" } ?? "no load"
+            spoken.append(planned.map { plan -> String in "\(done) of \(plan)" } ?? done)
+        }
+        return spoken.joined(separator: ", ")
+    }
+
     // MARK: Gym
 
     static func change(_ change: LiftChange) -> String {

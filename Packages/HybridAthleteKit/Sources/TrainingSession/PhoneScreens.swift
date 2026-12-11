@@ -305,8 +305,6 @@ public struct PhoneSetLine: Equatable, Sendable {
     public let note: String?
     public let isWarmup: Bool
     public let isReceived: Bool
-    /// UI2-3: the slot, so the screen can mark a new best on it.
-    public internal(set) var occurrenceID: UUID? = nil
 
     /// "Set 1, 28 kg × 10, corrected · 1 left"; "Set 3, not received".
     public var accessibilityText: String {
@@ -418,7 +416,7 @@ public struct PhoneWorkoutDetail: Equatable, Sendable {
             label: label,
             value: slot.live.map { live -> String in DisplayText.set(live.weightGrams, live.reps) } ?? PhoneText.dash,
             note: notes.isEmpty ? nil : notes.joined(separator: " · "),
-            isWarmup: warmup, isReceived: slot.live != nil, occurrenceID: slot.occurrenceID)
+            isWarmup: warmup, isReceived: slot.live != nil)
     }
 
     /// This exercise's own totals: its working sets (extras included), never its warm-ups, and
