@@ -735,13 +735,16 @@ final class CoachSummariesTests: XCTestCase {
     func testARowLeftOutComesBackWhenItFits() async throws {
         let phone = try CoachPhone(CoachSetup(short: String(repeating: "\u{01}", count: 60)))
         let access = try summariesOn(phone)
-        let review = "{\"tool\":\"get_block_review\"}"
+        // A later call whose turn is smaller than a workout's row. `get_block_review` is not: this athlete has a review,
+        // and its turn is larger than the run and the workout together. A call out of range gives a turn without facts.
+        let other = "{\"tool\":\"get_training_summary\",\"weeks\":13}"
         let workout = "{\"tool\":\"get_workout_figures\",\"weeks\":1}"
         // One run, Thu 3 Dec, and one workout, Mon 7 Dec, whose name takes 360 bytes.
         let read = try self.read(phone.athlete)
         let runs = CoachTools.run(.getRuns(weeks: 2), number: 1, read: read, given: [:])
         let workouts = CoachTools.run(.getWorkoutFigures(weeks: 1), number: 2, read: read, given: [:])
-        let later = CoachTools.run(.getBlockReview, number: 3, read: read, given: [:])
+        let later = CoachTools.run(.getTrainingSummary(weeks: 13), number: 3, read: read, given: [:])
+        XCTAssertFalse(later.isValid)
         XCTAssertEqual(CoachTools.rows(runs), 1)
         XCTAssertEqual(CoachTools.rows(workouts), 1)
         let policy = CoachDesk.withSummaries
@@ -749,15 +752,15 @@ final class CoachSummariesTests: XCTestCase {
             try CoachGate.message(question: Self.question, turns: turns, policy: policy).data.count
         }
         func none(_ turn: CoachToolResult) -> CoachToolResult { CoachTools.newest(turn, rows: 0) }
-        // Room for the workout alone. Once the review is there, the run alone fits, and the workout does not.
-        let room = try size([none(runs), workouts])
+        // The room, from the encoder: for the workout alone, and later for the run alone with the other turn. Never
+        // for both, and later not for the workout alone.
+        let room = max(try size([none(runs), workouts]), try size([runs, none(workouts), later]))
         XCTAssertGreaterThan(try size([runs, workouts]), room)
         XCTAssertGreaterThan(try size([none(runs), workouts, later]), room)
-        XCTAssertLessThanOrEqual(try size([runs, none(workouts), later]), room)
         let limits = CoachLimits(messageBytes: room + CoachEngine.summaryMargin)
         let seen = ToolsSeen(ScriptedProvider([
             .say { _ -> String in Say.calls(Self.runs, workout) },
-            .say { _ -> String in Say.calls(review) },
+            .say { _ -> String in Say.calls(other) },
             .say { _ -> String in Say.answer(Say.words("Done.")) },
         ]))
         let desk = phone.desk(LimitedProvider(inner: PaidProvider(inner: seen), limits: limits), access)
