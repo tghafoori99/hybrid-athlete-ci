@@ -52,6 +52,8 @@ enum BackupTables {
         "block_day_mark", "block_suggestion_answer",
         "workout_change", "swapped_exercise",
         "block_review_line", "block_review_answer",
+        // UI2-5: the owner's typical efforts (D-V2-01). No value from Health.
+        "typical_effort",
         // The watch's own; empty on the phone.
         "rest_extension", "watch_setting", "confirm_rest", "health_workout", "phone_support", "start_request",
         "heard_phone", "received_plan", "received_plan_workout", "phone_in_use", "received_alternatives",

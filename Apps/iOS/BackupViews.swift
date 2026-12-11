@@ -3,38 +3,86 @@ import TrainingSession
 import TrainingStore
 import UIKit
 
-/// F3-05: `YOUR DATA` in Settings. Also there when the store did not open: a restore is then the way back.
+/// F3-05: `YOUR DATA` in Settings. Also there when the store did not open: a restore is then the way back. UI2-5, design v2
+/// S11: one card, `Back up now` in green (a tap that writes), the recovery code and the restore side by side, then the
+/// stores a restore kept, what happened, and the footer.
 struct BackupSection: View {
     @ObservedObject var model: BackupModel
     let clock: PhoneClock
 
     var body: some View {
-        Section {
-            Button(PhoneBackup.backUp) { model.backUp() }
+        VStack(alignment: .leading, spacing: Theme.space8) {
+            Caption(text: PhoneBackup.header)
+                .padding(.leading, Theme.space4)
+            VStack(alignment: .leading, spacing: Theme.space12) {
+                Button { model.backUp() } label: {
+                    WriteButtonLabel(title: PhoneBackup.backUp, isEnabled: model.canBackUp)
+                }
+                .buttonStyle(.plain)
                 .disabled(!model.canBackUp)
-            Button(PhoneBackup.showCode) { model.showCode() }
-            Button(PhoneBackup.restore) { model.restore() }
-                .disabled(model.isWorking)
-            ForEach(model.kept) { kept in
-                Button(PhoneRestorePreview.putBack(kept, nowMs: WallClock.nowMs(), clock: clock)) { model.putBack(kept) }
+                // Side by side when both fit, one under the other at large text sizes.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.space8) { codeButton; restoreButton }
+                    VStack(spacing: Theme.space8) { codeButton; restoreButton }
+                }
+                ForEach(model.kept) { kept in
+                    Button { model.putBack(kept) } label: {
+                        SecondaryButtonLabel(title: PhoneRestorePreview.putBack(kept, nowMs: WallClock.nowMs(), clock: clock))
+                    }
+                    .buttonStyle(.plain)
                     .disabled(model.isWorking)
+                    .opacity(model.isWorking ? 0.5 : 1)
+                }
+                if model.isWorking { ProgressView() }
+                if let notice = model.notice {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .font(Theme.supporting)
+                        .foregroundStyle(Theme.yours)
+                }
+                if let failure = model.failure {
+                    Text(failure)
+                        .font(Theme.supporting)
+                        .foregroundStyle(Theme.failed)
+                }
+                Text(PhoneBackup.footer)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if model.isWorking { ProgressView() }
-            if let notice = model.notice {
-                Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.yours)
-            }
-            if let failure = model.failure {
-                Text(failure).foregroundStyle(Theme.failed)
-            }
-        } header: {
-            PlanHeader(text: PhoneBackup.header)
-        } footer: {
-            Text(PhoneBackup.footer)
-                .font(Theme.footnote)
-                .foregroundStyle(Theme.quiet)
+            .padding(Theme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
-        .listRowBackground(Theme.surface)
         .onAppear { model.refresh() }
+    }
+
+    private var codeButton: some View {
+        Button { model.showCode() } label: { SecondaryButtonLabel(title: PhoneBackup.showCode) }
+            .buttonStyle(.plain)
+    }
+
+    private var restoreButton: some View {
+        Button { model.restore() } label: { SecondaryButtonLabel(title: PhoneBackup.restore) }
+            .buttonStyle(.plain)
+            .disabled(model.isWorking)
+            .opacity(model.isWorking ? 0.5 : 1)
+    }
+}
+
+/// The full-width button of a tap that writes: green with black text (design v2, V3), Raised and grey while it
+/// cannot act.
+struct WriteButtonLabel: View {
+    let title: String
+    var isEnabled = true
+
+    var body: some View {
+        Text(title)
+            .font(Theme.button)
+            .foregroundStyle(isEnabled ? Theme.ground : Theme.offLabel)
+            .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+            .background(
+                isEnabled ? Theme.saved : Theme.raised,
+                in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
     }
 }
 
@@ -109,15 +157,24 @@ private struct RecoveryCodeView: View {
             }
             .listRowBackground(Theme.surface)
             Section {
-                Button(thenBackUp ? PhoneBackup.codeSaved : PhoneBackup.done) {
+                // UI2-5: `I saved it` writes that the code is saved, so it is green; `Done` closes.
+                Button {
                     if thenBackUp {
                         model.codeWasSaved()
                     } else {
                         model.sheet = nil
                     }
+                } label: {
+                    if thenBackUp {
+                        WriteButtonLabel(title: PhoneBackup.codeSaved)
+                    } else {
+                        SecondaryButtonLabel(title: PhoneBackup.done)
+                    }
                 }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
             }
-            .listRowBackground(Theme.surface)
+            .listRowBackground(Color.clear)
         }
         .scrollContentBackground(.hidden)
         .background(Theme.ground)

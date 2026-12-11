@@ -61,7 +61,9 @@ struct TodayView: View {
         let week = PhoneTodayWeek.make(
             blocks.read, block: block, library: plan.library,
             sessions: PhoneProgress.sessions(model.read, runs: runs.runs, bjj: bjj.sessions, efforts: efforts.efforts),
-            live: model.read.flatMap { read in PhoneLiveWorkout.make(today, read: read) }, nowMs: model.nowMs,
+            // UI2-5: the owner's typical efforts, read with the block. Without a read there is no block, and no plan.
+            efforts: blocks.read?.efforts ?? .defaults,
+            live:model.read.flatMap { read in PhoneLiveWorkout.make(today, read: read) }, nowMs: model.nowMs,
             clock: model.clock)
         let next = today.nextUpCard(plans, block: sessions, asked: start.ask.openWorkoutID)
         if let line = today.linkLine {
