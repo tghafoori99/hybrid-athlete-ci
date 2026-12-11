@@ -14,8 +14,6 @@ final class CoachModel: ObservableObject {
     @Published var screen: CoachScreen
     /// Why the last tap changed nothing.
     @Published var problem: String?
-    /// UI2-5 fix round 1: the summaries screen is on top and shows `problem` itself, so the tab under it does not.
-    @Published var showsSummaries = false
     private let desk: CoachDesk
     private var asking: Task<Void, Never>?
 
@@ -36,11 +34,7 @@ final class CoachModel: ObservableObject {
     }
 
     /// Another month, or the phone was unlocked.
-    /// UI2-5 fix round 2: when the summaries' end takes away a question still being answered, its call ends as with
-    /// `Stop`, so Ask does not come back while it still runs.
-    func refresh() {
-        if screen.update(desk.state) { asking?.cancel() }
-    }
+    func refresh() { screen.update(desk.state) }
 
     private func change(_ failure: String = CoachText.notKept, _ body: () throws -> Void) {
         do {
@@ -94,7 +88,6 @@ final class CoachModel: ObservableObject {
     func ask() {
         guard let asked = screen.ask() else { return }
         let conversation = desk.open(asked.question, on: ProbeModel.shared.store)
-        screen.opened(conversation, for: asked.id)
         asking = Task { @MainActor in
             let outcome = await conversation.run()
             screen.arrived(outcome, for: asked.id)

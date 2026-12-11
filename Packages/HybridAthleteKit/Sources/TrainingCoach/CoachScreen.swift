@@ -99,9 +99,6 @@ public struct CoachExchange: Equatable, Identifiable, Sendable {
     public let caution: String?
     /// Nil while it is being answered.
     public fileprivate(set) var reply: CoachShownReply?
-    /// UI2-5 fix round 2: its conversation began with the second consent's grant (`CoachConversation.hasSummaryGrant`),
-    /// so its answer may hold a figure of a summary. Only that decides it: not what the screen last read.
-    public fileprivate(set) var mayHoldSummaries = false
 }
 
 public struct CoachScreen: Equatable, Sendable {
@@ -117,16 +114,7 @@ public struct CoachScreen: Equatable, Sendable {
         self.access = access
     }
 
-    /// UI2-5 fix rounds 1 and 2: once the summaries are not on, an exchange whose conversation had their grant goes from
-    /// the screen (rule V5), also one still being answered: what arrives for it is then not shown. Returns true when that
-    /// one was still being answered, so that the app ends its call as `Stop` does. Any other exchange stays.
-    @discardableResult
-    public mutating func update(_ access: CoachAccessState) -> Bool {
-        self.access = access
-        guard access.summaries != .on, let held = exchange, held.mayHoldSummaries else { return false }
-        exchange = nil
-        return held.reply == nil
-    }
+    public mutating func update(_ access: CoachAccessState) { self.access = access }
 
     private var isEmpty: Bool { question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -151,12 +139,6 @@ public struct CoachScreen: Equatable, Sendable {
             id: lastID, question: question, caution: CoachEngine.caution(for: question), reply: nil)
         exchange = asked
         return asked
-    }
-
-    /// UI2-5 fix round 2: the question's conversation was opened, with or without the second consent's grant.
-    public mutating func opened(_ conversation: CoachConversation, for id: Int) {
-        guard exchange?.id == id else { return }
-        exchange?.mayHoldSummaries = conversation.hasSummaryGrant
     }
 
     /// Nothing is shown for a question that was stopped, replaced, or asked before the coach was turned off (T3).

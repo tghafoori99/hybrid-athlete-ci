@@ -470,9 +470,8 @@ final class PlannedRunsTests: XCTestCase {
             try store.rawWrite("DROP TABLE health_run_plan")
             try store.rawWrite("DROP TABLE block_review_answer")
             try store.rawWrite("DROP TABLE block_review_line")
-            try store.rawWrite("DROP TABLE typical_effort")
             try store.rawWrite(
-                "DELETE FROM grdb_migrations WHERE identifier IN ('v14-planned-runs', 'v16-block-review', 'v17-typical-effort')")
+                "DELETE FROM grdb_migrations WHERE identifier IN ('v14-planned-runs', 'v16-block-review')")
             XCTAssertEqual(try schema(store.dbQueue), try schema(v13))
             let before = try rows(store)
             for table in filled[name] ?? [] { XCTAssertNotEqual(before[table]?.count ?? 0, 0, table) }
@@ -485,7 +484,6 @@ final class PlannedRunsTests: XCTestCase {
             XCTAssertEqual(after.removeValue(forKey: "block_suggestion_answer"), [])
             XCTAssertEqual(after.removeValue(forKey: "block_review_line"), [])
             XCTAssertEqual(after.removeValue(forKey: "block_review_answer"), [])
-            XCTAssertEqual(after.removeValue(forKey: "typical_effort"), [])
             XCTAssertEqual(after, before)
         }
     }

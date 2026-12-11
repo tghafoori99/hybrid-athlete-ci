@@ -10,6 +10,11 @@ final class PlanModel: ObservableObject {
 
     /// Nil when the store could not be read.
     @Published private(set) var library: PlanLibrary?
+    /// UI2-2: per library workout, when it was last trained, for its tile. Nil until read and when the read failed:
+    /// the tiles then say the day is not known, never "not trained yet".
+    @Published private(set) var lastTrained: [UUID: Int64]?
+    /// What `lastTrained` was read for: it is read again only when the training changed, not on every refresh.
+    private var lastTrainedKey: Int64?
 
     private init() {
         ProbeModel.shared.addListener { [weak self] in self?.reload() }
@@ -19,6 +24,15 @@ final class PlanModel: ObservableObject {
     private func reload() {
         let next = try? ProbeModel.shared.store?.planLibrary()
         if next != library { library = next }
+    }
+
+    /// Reads the last days again when `key` changed: the time the store last applied an operation, which every logged
+    /// or finished workout moves. A failed read leaves nil and is tried again at the next change.
+    func readLastTrained(for key: Int64?) {
+        if lastTrained != nil, lastTrainedKey == key { return }
+        let trained = try? ProbeModel.shared.store?.lastTrainedWorkouts()
+        lastTrainedKey = key
+        if trained != lastTrained { lastTrained = trained }
     }
 
     /// Runs one edit. Nil once it committed, and the plan is then offered to the watch; otherwise
