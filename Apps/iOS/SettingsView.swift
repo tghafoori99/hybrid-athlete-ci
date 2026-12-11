@@ -1,58 +1,256 @@
 import SwiftUI
+import TrainingCoach
 import TrainingSession
 import TrainingStore
 import UIKit
 
-/// P6 Settings: the watch link as the phone sees it, Health (the watch's access and the runs), and
-/// About with Diagnostics. F3-05: backup and restore under `YOUR DATA`.
+/// P6 Settings, design v2 S11 (`docs/design/screens-v2.md` section 6): the Watch and Health tiles, the Runs and Coach
+/// rows, `YOUR DATA` (F3-05: backup and restore) with `Typical effort` under it (UI2-5, D-V2-01), and About with
+/// Diagnostics. The tiles need the store; the rest is there also when it did not open, a restore then being the way back.
 struct SettingsView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
+    @ObservedObject private var runs = RunsModel.shared
+    @ObservedObject private var typical = TypicalEffortModel.shared
 
     var body: some View {
-        List {
-            if let read = model.read {
-                let facts = PhoneWatchFacts.make(read, link: model.link, clock: model.clock)
-                Section {
-                    LabeledContent("Link", value: facts.link)
-                    LabeledContent("Last received", value: facts.lastReceived)
-                    LabeledContent("Waiting to arrive", value: facts.waitingToArrive)
-                } header: {
-                    PlanHeader(text: "Watch")
-                }
-                .listRowBackground(Theme.surface)
-            }
-            Section {
-                // F3-07b: as the watch last reported it.
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.space16) {
                 if let read = model.read {
-                    LabeledContent(
-                        "Workouts and heart rate",
-                        value: PhoneWatchFacts.make(read, link: model.link, clock: model.clock).healthAccess)
+                    // F3-07b: Health as the watch last reported it.
+                    tiles(PhoneWatchFacts.make(read, link: model.link, clock: model.clock))
                 }
-                RunsSettingsRow(model: RunsModel.shared, clock: model.clock)
-            } header: {
-                PlanHeader(text: "Health")
+                SettingsGroup {
+                    NavigationLink { RunsSettingsView(model: runs, clock: model.clock) } label: { runsLine }
+                        .buttonStyle(.plain)
+                    if let coach = CoachModel.shared {
+                        SettingsDivider()
+                        NavigationLink { CoachTabView(coach: coach) } label: { CoachSettingsLine(coach: coach) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                VStack(alignment: .leading, spacing: Theme.space8) {
+                    BackupSection(model: BackupModel.shared, clock: model.clock)
+                    SettingsGroup {
+                        NavigationLink { TypicalEffortView(model: typical) } label: {
+                            SettingsLine(
+                                symbol: "speedometer", fill: Theme.raised, ink: Theme.yours,
+                                title: TypicalEffortText.title, detail: nil
+                            ) {
+                                Text(typical.efforts.map { efforts in PhoneTypicalEffort.make(efforts).summary }
+                                    ?? TypicalEffortText.couldNotRead)
+                                    .font(Theme.supporting)
+                                    .foregroundStyle(typical.efforts == nil ? Theme.failed : Theme.quiet)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                about
             }
-            .listRowBackground(Theme.surface)
-            BackupSection(model: BackupModel.shared, clock: model.clock)
-            Section {
-                LabeledContent("Version", value: probe.snapshot.build)
-                NavigationLink("Diagnostics") { DiagnosticsView(model: model, probe: probe) }
-            } header: {
-                PlanHeader(text: "About")
-            } footer: {
-                Text("Warm-up rest is set on the watch.")
-                    .font(Theme.footnote)
-                    .foregroundStyle(Theme.quiet)
-            }
-            .listRowBackground(Theme.surface)
+            .padding(.horizontal, Theme.sideMargin)
+            .padding(.bottom, Theme.space24)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
         .background(Theme.ground)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(BackupSheets(model: BackupModel.shared, clock: model.clock))
+        .onAppear { typical.refresh() }
+    }
+
+    // MARK: Tiles
+
+    private func tiles(_ facts: PhoneWatchFacts) -> some View {
+        HStack(alignment: .top, spacing: Theme.space8 + 2) {
+            SettingsTile(
+                caption: "Watch", accessibilityCaption: "Watch link",
+                icon: { Image(systemName: "applewatch").foregroundStyle(Theme.quiet) },
+                value: facts.link,
+                lines: ["Last received \(facts.lastReceived)", "Waiting to arrive: \(facts.waitingToArrive)"])
+            SettingsTile(
+                caption: "Health", accessibilityCaption: "Health",
+                icon: { Image(systemName: "heart.fill").foregroundStyle(Theme.pulse) },
+                value: facts.healthAccess, lines: ["Workouts and heart rate"])
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: Rows
+
+    /// Runs from Health: as built, with the count to check in Caution.
+    private var runsLine: some View {
+        let facts = runs.runs.map { runs in PhoneRunFacts.make(runs, clock: model.clock) }
+        return SettingsLine(
+            symbol: "figure.run", fill: Theme.running, ink: Theme.runningInk, title: "Runs",
+            detail: facts?.rowDetail ?? "Could not read"
+        ) {
+            if let facts {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(facts.count)
+                        .font(Theme.setValue)
+                        .foregroundStyle(Theme.yours)
+                    if let check = PhoneSettingsText.toCheck(facts.toCheck) {
+                        Text(check)
+                            .font(Theme.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.caution)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: About
+
+    private var about: some View {
+        VStack(alignment: .leading, spacing: Theme.space8) {
+            Caption(text: "About")
+                .padding(.leading, Theme.space4)
+            SettingsGroup {
+                HStack {
+                    Text("Version").font(Theme.row).foregroundStyle(Theme.yours)
+                    Spacer(minLength: Theme.space8)
+                    Text(probe.snapshot.build).font(Theme.row).foregroundStyle(Theme.quiet)
+                }
+                .padding(.horizontal, Theme.space12 + 2)
+                .frame(minHeight: Theme.rowHeight)
+                .accessibilityElement(children: .combine)
+                SettingsDivider()
+                NavigationLink { DiagnosticsView(model: model, probe: probe) } label: {
+                    HStack {
+                        Text("Diagnostics").font(Theme.row).foregroundStyle(Theme.yours)
+                        Spacer(minLength: Theme.space8)
+                        Image(systemName: "chevron.right")
+                            .font(Theme.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.quiet)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, Theme.space12 + 2)
+                    .frame(minHeight: Theme.rowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Text("Warm-up rest is set on the watch.")
+                .font(Theme.footnote)
+                .foregroundStyle(Theme.quiet)
+                .padding(.leading, Theme.space4)
+        }
+    }
+}
+
+/// The Coach row: the set-up in a few words, read again when Settings appears.
+private struct CoachSettingsLine: View {
+    @ObservedObject var coach: CoachModel
+
+    var body: some View {
+        SettingsLine(
+            symbol: "bubble.left.and.bubble.right", fill: Theme.suggestionFill, ink: Theme.suggestionAction,
+            title: "Coach", detail: CoachText.settingsLine(coach.screen.access)
+        ) { EmptyView() }
+            .onAppear { coach.refresh() }
+    }
+}
+
+// MARK: Parts of Settings
+
+/// A Surface card holding rows, with a separator between them.
+struct SettingsGroup<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+}
+
+struct SettingsDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.raised)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// One row that opens a screen: a glyph in a circle, the title and a second line, what it holds on the right, and a
+/// chevron. At least 56 pt high; read as one element.
+struct SettingsLine<Trailing: View>: View {
+    let symbol: String
+    let fill: Color
+    let ink: Color
+    let title: String
+    let detail: String?
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: Theme.space12) {
+            Image(systemName: symbol)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(ink)
+                .frame(width: 30, height: 30)
+                .background(fill, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.row)
+                    .foregroundStyle(Theme.yours)
+                if let detail {
+                    Text(detail)
+                        .font(Theme.footnote)
+                        .foregroundStyle(Theme.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: Theme.space8)
+            trailing
+            Image(systemName: "chevron.right")
+                .font(Theme.footnote.weight(.semibold))
+                .foregroundStyle(Theme.quiet)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Theme.space12 + 2)
+        .padding(.vertical, Theme.space8)
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A tile of the top row: a caption with its glyph, the state, and a line or two under it. Read as one element.
+private struct SettingsTile<Icon: View>: View {
+    let caption: String
+    let accessibilityCaption: String
+    @ViewBuilder let icon: () -> Icon
+    let value: String
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space4 + 2) {
+            HStack(spacing: Theme.space4 + 2) {
+                icon()
+                    .accessibilityHidden(true)
+                Text(caption)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Theme.quiet)
+            }
+            .font(Theme.sectionHeader)
+            Text(value)
+                .font(Theme.button)
+                .foregroundStyle(Theme.yours)
+            ForEach(lines, id: \.self) { line in
+                Text(line)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Theme.space12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.buttonRadius + 2, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(accessibilityCaption), \(value). \(lines.joined(separator: ". "))")
     }
 }
 
@@ -95,10 +293,15 @@ struct DiagnosticsView: View {
             factSection("This phone", phoneFacts(state, flush: flush ?? probe.flushStatus))
             factSection("Link", linkFacts(state, refused: refused))
             Section {
-                Button("Send a test ping") { probe.sendPing() }
-                Button(copied ? "Copied" : "Copy diagnostics") {
+                // UI2-5: design v2, the same two actions with a glyph each.
+                Button { probe.sendPing() } label: {
+                    Label("Send a test ping", systemImage: "dot.radiowaves.left.and.right")
+                }
+                Button {
                     UIPasteboard.general.string = text(state, refused: refused)
                     copied = true
+                } label: {
+                    Label(copied ? "Copied" : "Copy diagnostics", systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
             }
             .listRowBackground(Theme.surface)

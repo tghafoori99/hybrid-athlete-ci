@@ -151,10 +151,10 @@ public struct PhoneProgressPlan: Equatable, Sendable {
     public let note: String?
 
     /// `blocks` is nil when the read failed; `library` is nil when it could not be read. Only the active block is
-    /// drawn, over its weeks among the eight: `PlannedLoad.plannedLoad(week:)` of each.
+    /// drawn, over its weeks among the eight: `PlannedLoad.plannedLoad(week:)` of each, with the typical efforts of
+    /// `blocks` (UI2-5, D-V2-01), as on Today.
     public static func make(
-        _ blocks: BlockStoreRead?, library: PlanLibrary?, efforts: TypicalEffort = .defaults, nowMs: Int64,
-        clock: PhoneClock
+        _ blocks: BlockStoreRead?, library: PlanLibrary?, nowMs: Int64, clock: PhoneClock
     ) -> PhoneProgressPlan {
         let calendar = clock.calendar
         guard let blocks else { return PhoneProgressPlan(weeks: [], note: BlockText.couldNotRead) }
@@ -167,7 +167,7 @@ public struct PhoneProgressPlan: Equatable, Sendable {
         let weeks = TrainingWeek.starts(nowMs: nowMs, calendar: calendar).map { weekStartMs -> Int64? in
             PlannedLoad.plannedLoad(
                 week: TrainingDay(weekStartMs, timeZone: calendar.timeZone), block: active, moves: blocks.moves,
-                efforts: efforts, gymMinutes: gymMinutes)?.total
+                efforts: blocks.efforts, gymMinutes: gymMinutes)?.total
         }
         return PhoneProgressPlan(weeks: weeks, note: nil)
     }

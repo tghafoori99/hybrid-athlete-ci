@@ -29,10 +29,16 @@ public struct PhoneRuns: Equatable, Sendable {
 public enum RunText {
     /// "5.01 km", rounded to 10 m.
     public static func distance(_ meters: Int64?) -> String {
+        guard meters != nil else { return PhoneText.dash }
+        return "\(kilometres(meters)) km"
+    }
+
+    /// UI2-3: "5.01", the number of `distance` without its unit, for the run's hero. A dash without a distance.
+    public static func kilometres(_ meters: Int64?) -> String {
         guard let meters else { return PhoneText.dash }
         let hundredths = (meters + 5) / 10
         let rest = hundredths % 100
-        return "\(hundredths / 100).\(rest < 10 ? "0" : "")\(rest) km"
+        return "\(hundredths / 100).\(rest < 10 ? "0" : "")\(rest)"
     }
 
     /// "27:41", "1:02:03".
@@ -279,6 +285,66 @@ public struct PhoneRunDetail: Equatable, Sendable {
 
     private static func span(_ run: HealthRun, _ clock: PhoneClock) -> String {
         PhoneWords.span(startedAtMs: run.startedAtMs, finishedAtMs: run.endedAtMs, clock: clock)
+    }
+}
+
+// MARK: UI2-3. A run in design v2 (S06)
+
+/// A figure the app cannot know yet (V2): its title and the item that brings it. It has no value of any kind.
+public struct PhoneLater: Equatable, Sendable {
+    public let title: String
+    /// The work item that will fill it.
+    public let item: String
+
+    /// Fix round 1: public, so the app's `LaterTile` takes its second line from here, the text the tests check.
+    public init(title: String, item: String) {
+        self.title = title
+        self.item = item
+    }
+
+    /// "Later (F6-01)", as the tile shows it.
+    public var line: String { "Later (\(item))" }
+
+    /// On the run screen: only totals are read today.
+    public static let runSplits = PhoneLater(title: "Splits and heart-rate zones", item: "F6-01")
+}
+
+/// The run screen of design v2: the hero in the running colour, four tiles, Recorded by and In totals, and the Later
+/// tile. Everything else is `PhoneRunDetail` as built: the banner, the effort and the Overlaps.
+public struct PhoneRunScreen: Equatable, Sendable {
+    public static let recordedBy = "Recorded by"
+    public static let inTotals = "In totals"
+    public static let counted = "Counted"
+
+    public let detail: PhoneRunDetail
+    /// "Run", "Indoor run"; the view sets it in capitals beside the running glyph.
+    public let kind: String
+    /// The distance as the hero's figure, "5.01", and its unit; a dash and no unit without a distance.
+    public let distance: String
+    public let unit: String?
+    /// "Mon 30 Nov · 07:02 – 07:31", as built.
+    public let times: String
+    /// "Run, 5.01 km, Mon 30 Nov · 07:02 – 07:31".
+    public let heroAccessibilityText: String
+    /// Time, Avg pace, Avg heart rate, Energy: the built metrics without the distance, which the hero holds.
+    public let tiles: [PhoneMetric]
+    /// "Counted", or "Not counted" as built.
+    public let totals: String
+    public let later: PhoneLater
+
+    /// Nil when the phone does not hold the run, as `PhoneRunDetail`.
+    public static func make(_ runID: UUID, runs: PhoneRuns, clock: PhoneClock) -> PhoneRunScreen? {
+        guard let detail = PhoneRunDetail.make(runID, runs: runs, clock: clock),
+              let run = runs.ledger.runs.first(where: { item -> Bool in item.healthUUID == runID })
+        else { return nil }
+        let distance = RunText.kilometres(run.distanceMeters)
+        let unit: String? = run.distanceMeters == nil ? nil : "km"
+        let spokenDistance = run.distanceMeters == nil ? "distance not received" : RunText.distance(run.distanceMeters)
+        return PhoneRunScreen(
+            detail: detail, kind: detail.title, distance: distance, unit: unit, times: detail.chip,
+            heroAccessibilityText: "\(detail.title), \(spokenDistance), \(detail.chip)",
+            tiles: detail.main.filter { metric -> Bool in metric.label != "Distance" } + detail.more,
+            totals: detail.isCounted ? counted : PhoneRunDetail.notCounted, later: PhoneLater.runSplits)
     }
 }
 

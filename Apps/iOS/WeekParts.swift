@@ -339,6 +339,8 @@ struct SuggestionStrip: View {
     static let review = "Review"
 
     let question: String
+    /// What VoiceOver calls it. UI2-5: the coach's answer says "Proposed change".
+    var title = SuggestionText.title
     let open: @MainActor () -> Void
 
     var body: some View {
@@ -364,7 +366,7 @@ struct SuggestionStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(SuggestionText.title): \(question)")
+        .accessibilityLabel("\(title): \(question)")
         .accessibilityHint("Opens it to review")
     }
 }
@@ -419,7 +421,8 @@ struct LaterTile: View {
             Text(title)
                 .font(Theme.supporting)
                 .foregroundStyle(Theme.quiet)
-            Text("Later (\(item))")
+            // UI2-3 fix round 1: the kit's text, the one the tests check.
+            Text(PhoneLater(title: title, item: item).line)
                 .font(Theme.footnote)
                 .foregroundStyle(Theme.quiet)
         }

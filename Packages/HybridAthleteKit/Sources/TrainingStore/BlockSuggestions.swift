@@ -74,6 +74,9 @@ public struct BlockFacts: Equatable, Sendable {
     public let moves: [BlockMove]
     /// The versions that came from `Take it easier`.
     public let eased: Set<UUID>
+    /// UI2-5, D-V2-01: the stored typical efforts, read with the facts, so that a suggestion's planned load is worked
+    /// out as Today, Plan and Progress work it out. No rule uses them.
+    public let typicalEfforts: TypicalEffort
 }
 
 /// The running of a week, counted from 1, as the rules count it.

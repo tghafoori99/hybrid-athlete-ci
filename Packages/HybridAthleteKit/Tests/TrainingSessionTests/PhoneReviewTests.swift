@@ -197,7 +197,9 @@ final class PhoneReviewTests: XCTestCase {
             let facts = BlockReviewFacts(
                 records: read.facts.records, workouts: read.facts.workouts, runs: read.facts.runs,
                 awaitsRuns: awaitsRuns, efforts: read.facts.efforts, bjj: read.facts.bjj, moves: [], eased: [])
-            let changed = BlockReviewRead(block: read.block, before: nil, answers: read.answers, facts: facts)
+            let changed = BlockReviewRead(
+                block: read.block, before: nil, answers: read.answers, facts: facts,
+                typicalEfforts: read.typicalEfforts)
             return try XCTUnwrap(try XCTUnwrap(PhoneReview.make(changed, nowMs: noon(28), clock: clock)).load)
         }
         func running(_ part: PhoneWeekPart) throws -> PhoneSportFigures {
@@ -463,6 +465,32 @@ final class PhoneReviewTests: XCTestCase {
         XCTAssertEqual(unread.first?.accessibilityText, "Week 1, load \(weekOne) AU")
         let noArc: [Double?] = [nil, nil, nil, nil]
         XCTAssertEqual(unread.map(\.fraction), noArc)
+    }
+
+    /// UI2-W (D-V2-01): the rings plan each week with the owner's own efforts, as stored: BJJ 60 min class at 5 and
+    /// 30 min sparring at 9, and the run of 20 min at 2; one lower each in the lighter week 4. Week 1 has 90 min of
+    /// BJJ at 6.
+    func testEachWeeksRingIsPlannedWithTheStoredTypicalEfforts() throws {
+        let blockID = try addFirstBlock()
+        let own = TypicalEffort(gym: 8, easyRun: 2, longRun: 5, bjjClass: 5, bjjSparring: 9)
+        try phone.setTypicalEffort(own, nowMs: noon(28))
+        let plannedParts: [Int64] = [60 * 5, 30 * 9, 20 * 2]
+        let planned: Int64 = plannedParts.reduce(0, +)
+        let lighterParts: [Int64] = [60 * 4, 30 * 8, 20 * 1]
+        let lighter: Int64 = lighterParts.reduce(0, +)
+        XCTAssertEqual(planned, 610)
+        XCTAssertEqual(lighter, 500)
+        let weekOne: Int64 = 90 * 6
+
+        let read = try phone.blockReview(blockID)
+        XCTAssertEqual(read.typicalEfforts, own)
+        let rings = PhoneReviewRing.all(read, library: try phone.planLibrary(), nowMs: noon(28), clock: clock)
+        XCTAssertEqual(rings.map(\.accessibilityText), [
+            "Week 1, load \(weekOne) AU of \(planned) AU planned", "Week 2, no load of \(planned) AU planned",
+            "Week 3, no load of \(planned) AU planned", "Week 4, lighter week, no load of \(lighter) AU planned",
+        ])
+        let fractions: [Double?] = [Double(weekOne) / Double(planned), 0, 0, 0]
+        XCTAssertEqual(rings.map(\.fraction), fractions, "540 of 610")
     }
 
     // MARK: R9

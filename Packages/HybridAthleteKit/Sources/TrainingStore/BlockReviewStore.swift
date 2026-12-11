@@ -259,6 +259,9 @@ public struct BlockReviewRead: Equatable, Sendable {
     public let before: TrainingBlock?
     public let answers: BlockReviewAnswers
     let facts: BlockReviewFacts
+    /// UI2-5, D-V2-01: the stored typical efforts, read with the review, so that its rings plan each week as Today,
+    /// Plan and Progress do.
+    public let typicalEfforts: TypicalEffort
 
     public func review(today: TrainingDay, timeZone: TimeZone) -> BlockReview? {
         BlockReview.make(block, facts, today: today, timeZone: timeZone)
@@ -398,7 +401,9 @@ extension AppDatabase {
                 workouts: try ReviewRecords.workouts(db, from: (before ?? block).startDay, to: block.lastDay),
                 runs: try Self.healthRunsRead(db), awaitsRuns: running.isAwaited, efforts: try Self.sessionEfforts(db),
                 bjj: try Self.bjjSessions(db), moves: approved.moves, eased: approved.eased)
-            return BlockReviewRead(block: block, before: before, answers: answers, facts: facts)
+            return BlockReviewRead(
+                block: block, before: before, answers: answers, facts: facts,
+                typicalEfforts: try AppDatabase.typicalEffort(db))
         }
     }
 }

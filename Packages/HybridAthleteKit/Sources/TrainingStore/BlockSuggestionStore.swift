@@ -147,7 +147,7 @@ enum SuggestionRecords {
             marks: try marks(db, from: today), library: try library(db), asApproved: try asApproved(db),
             runsReadOn: running.readOn, lastWeekRunMs: running.lastWeekMs, awaitsRuns: running.isAwaited,
             followsLongRun: try followsLongRun(db, block), declined: Set(declined), moves: approved.moves,
-            eased: approved.eased)
+            eased: approved.eased, typicalEfforts: try AppDatabase.typicalEffort(db))
     }
 
     /// The approved suggestions of a block, in order: where sessions went, and the versions of `Take it easier`.

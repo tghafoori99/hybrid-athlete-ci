@@ -36,10 +36,9 @@ public struct ReviewWeekLoad: Equatable, Sendable {
 extension BlockReviewRead {
     /// Every week of the block, the first first. The weeks the review counts are done; while the block runs, the week
     /// of today is now and those after it are planned. `gymMinutes` is `PlannedLoad.gymMinutes` of the library: nil
-    /// when it could not be read, and then no week has a planned load. Empty while the review has no week.
-    public func weekLoads(
-        nowMs: Int64, timeZone: TimeZone, efforts: TypicalEffort = .defaults, gymMinutes: [UUID: Int64]?
-    ) -> [ReviewWeekLoad] {
+    /// when it could not be read, and then no week has a planned load. Each week is planned with the typical efforts
+    /// read with the review (UI2-5, D-V2-01). Empty while the review has no week.
+    public func weekLoads(nowMs: Int64, timeZone: TimeZone, gymMinutes: [UUID: Int64]?) -> [ReviewWeekLoad] {
         let today = TrainingDay(nowMs, timeZone: timeZone)
         guard let review = review(today: today, timeZone: timeZone) else { return [] }
         let count = max(0, block.lastDay.days(since: block.startDay)) / 7 + 1
@@ -47,7 +46,7 @@ extension BlockReviewRead {
             let monday = block.startDay.adding(7 * index)
             let planned = gymMinutes.flatMap { minutes -> Int64? in
                 PlannedLoad.plannedLoad(
-                    week: monday, block: block, moves: facts.moves, efforts: efforts, gymMinutes: minutes)?.total
+                    week: monday, block: block, moves: facts.moves, efforts: typicalEfforts, gymMinutes: minutes)?.total
             }
             var kind = ReviewWeekLoad.Kind.planned
             var done: Int64?

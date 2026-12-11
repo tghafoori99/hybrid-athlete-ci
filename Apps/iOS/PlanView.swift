@@ -2,19 +2,23 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// P4 Plan: the training block (F5-01), the workouts and the library.
+/// P4 Plan: the training block (F5-01), the workouts and the library. UI2-2, design v2 S01: the block card, then So
+/// far and Past blocks, then WORKOUTS as lettered tiles with their last day, LIBRARY and the watch footer. Without a
+/// block, `Plan a block` stands in the card's place. Only a failed read of the block takes the whole screen; a failed
+/// read of the library or of the store leaves the block card and says so in its own row.
 struct PlanView: View {
     @ObservedObject var model: PhoneModel
     @ObservedObject var probe: ProbeModel
     @StateObject private var plan = PlanModel.shared
+    @ObservedObject private var blocks = BlockModel.shared
     @State private var asksName = false
     @State private var name = ""
     @State private var problem: String?
 
     var body: some View {
         Group {
-            if let library = plan.library, model.problem == nil {
-                content(library)
+            if blocks.read != nil {
+                content(plan.library)
             } else {
                 ScrollView {
                     StoreProblemView { DiagnosticsView(model: model, probe: probe) }
@@ -30,57 +34,130 @@ struct PlanView: View {
         .refusal($problem)
     }
 
-    private func content(_ library: PlanLibrary) -> some View {
+    private func content(_ library: PlanLibrary?) -> some View {
         List {
-            BlockSection(blocks: BlockModel.shared, model: model)
-            Section {
-                ForEach(library.workouts.filter { !$0.isArchived }) { workout in
-                    NavigationLink {
-                        WorkoutEditorView(plan: plan, workoutID: workout.id)
-                    } label: {
-                        TwoLineRow(title: workout.details.name, detail: PlanWords.summary(workout.details))
+            if model.problem != nil {
+                Section {
+                    NavigationLink { DiagnosticsView(model: model, probe: probe) } label: {
+                        Label("Could not read the store", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.failed)
                     }
                 }
-                Menu {
-                    Button("Empty workout") {
-                        name = ""
-                        asksName = true
-                    }
-                    ForEach(PlanWords.startingWorkouts(library)) { starter in
-                        Button("Start from \(starter.name)") {
-                            problem = plan.edit { store in try store.addStarterWorkout(starter.id) }
-                        }
-                    }
-                } label: {
-                    Label("New workout", systemImage: "plus")
-                        .foregroundStyle(Theme.suggested)
-                }
-            } header: {
-                PlanHeader(text: "Workouts")
+                .listRowBackground(Theme.surface)
             }
-            .listRowBackground(Theme.surface)
-            Section {
-                NavigationLink {
-                    ExerciseListView(plan: plan, model: model)
-                } label: {
-                    LabeledContent("Exercises", value: "\(library.exercises.filter { !$0.isArchived }.count)")
+            BlockSection(blocks: blocks, model: model)
+            PlanReviewSection(model: model)
+            if let library {
+                librarySections(library)
+            } else {
+                Section {
+                    Button { plan.reload() } label: {
+                        Label(RingText.planNotRead, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.failed)
+                    }
+                } header: {
+                    PlanHeader(text: "Workouts")
                 }
-                NavigationLink {
-                    GymListView(plan: plan, model: model)
-                } label: {
-                    LabeledContent("Gyms and equipment", value: "\(library.gyms.count)")
-                }
-                if library.workouts.contains(where: \.isArchived) || library.exercises.contains(where: \.isArchived) {
-                    NavigationLink("Archived") { ArchivedView(plan: plan) }
-                }
-            } header: {
-                PlanHeader(text: "Library")
-            } footer: {
-                PlanWatchFooter(library: library)
+                .listRowBackground(Theme.surface)
             }
-            .listRowBackground(Theme.surface)
         }
         .planList()
+        .task(id: model.read.map { read in LastTrainedKey(read) }) {
+            plan.readLastTrained(for: model.read.map { read in LastTrainedKey(read) })
+        }
+    }
+
+    @ViewBuilder private func librarySections(_ library: PlanLibrary) -> some View {
+        Section {
+            ForEach(library.workouts.filter { !$0.isArchived }) { workout in
+                NavigationLink {
+                    WorkoutEditorView(plan: plan, workoutID: workout.id)
+                } label: {
+                    WorkoutTileRow(
+                        tile: PhoneWorkoutTile.make(
+                            workout, lastTrained: plan.lastTrained, clock: model.clock))
+                }
+            }
+            Menu {
+                Button("Empty workout") {
+                    name = ""
+                    asksName = true
+                }
+                ForEach(PlanWords.startingWorkouts(library)) { starter in
+                    Button("Start from \(starter.name)") {
+                        problem = plan.edit { store in try store.addStarterWorkout(starter.id) }
+                    }
+                }
+            } label: {
+                Label("New workout", systemImage: "plus")
+                    .foregroundStyle(Theme.suggested)
+                    .frame(minHeight: Theme.rowHeight)
+            }
+        } header: {
+            PlanHeader(text: "Workouts")
+        }
+        .listRowBackground(Theme.surface)
+        Section {
+            NavigationLink {
+                ExerciseListView(plan: plan, model: model)
+            } label: {
+                LabeledContent("Exercises", value: "\(library.exercises.filter { !$0.isArchived }.count)")
+            }
+            NavigationLink {
+                GymListView(plan: plan, model: model)
+            } label: {
+                LabeledContent("Gyms and equipment", value: "\(library.gyms.count)")
+            }
+            if library.workouts.contains(where: \.isArchived) || library.exercises.contains(where: \.isArchived) {
+                NavigationLink("Archived") { ArchivedView(plan: plan) }
+            }
+        } header: {
+            PlanHeader(text: "Library")
+        } footer: {
+            PlanWatchFooter(library: library)
+        }
+        .listRowBackground(Theme.surface)
+    }
+}
+
+/// A library workout as a lettered tile: the letter on a gym-tinted square, the name and its size, and the day it was
+/// last trained on the right. Read as one sentence.
+struct WorkoutTileRow: View {
+    let tile: PhoneWorkoutTile
+
+    var body: some View {
+        HStack(spacing: Theme.space12) {
+            Text(tile.letter)
+                .font(Theme.figureSized(.subheadline))
+                .foregroundStyle(Theme.gym)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 32, height: 32)
+                .background(Theme.gym.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            TwoLineRow(title: tile.name, detail: tile.detail)
+            Spacer(minLength: Theme.space8)
+            if let last = tile.last {
+                Text(last)
+                    .font(Theme.footnote)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tile.accessibilityText)
+    }
+}
+
+/// So far, then the review rows as built (Review, Past blocks), as one group under the block card.
+struct PlanReviewSection: View {
+    @ObservedObject var model: PhoneModel
+
+    var body: some View {
+        Section {
+            SoFarRow(model: model)
+            ReviewRows(model: model)
+        }
+        .listRowBackground(Theme.surface)
     }
 }
 

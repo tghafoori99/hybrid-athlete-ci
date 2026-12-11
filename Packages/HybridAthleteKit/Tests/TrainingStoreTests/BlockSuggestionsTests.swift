@@ -643,7 +643,8 @@ final class BlockSuggestionsTests: XCTestCase {
             nowMs: nowMs ?? BlockSample.noon(today) + 1, today: monday.adding(today), timeZone: BlockSample.utc, block: block,
             results: BlockResults.days(block, records: records, today: monday.adding(today), timeZone: BlockSample.utc),
             marks: marks, library: library, asApproved: [library.workouts[1].id], runsReadOn: monday.adding(today),
-            lastWeekRunMs: ranMs, awaitsRuns: false, followsLongRun: false, declined: [], moves: moves, eased: [])
+            lastWeekRunMs: ranMs, awaitsRuns: false, followsLongRun: false, declined: [], moves: moves, eased: [],
+            typicalEfforts: .defaults)
     }
 
     /// A block with one version.

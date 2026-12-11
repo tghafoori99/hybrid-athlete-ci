@@ -179,6 +179,25 @@ final class ProgressChartTests: XCTestCase {
         XCTAssertNotEqual(moved, twice.total)
     }
 
+    /// UI2-W (D-V2-01): the plan line takes the owner's own gym effort, 8 instead of 6, from the store. Week one of
+    /// Winter by hand: Gym A and Gym B 59 min at 8, the runs 30 min at 3 and at 4, BJJ 60 min at 4.
+    func testThePlanLineUsesTheStoredTypicalEfforts() throws {
+        let folder = try StoreFolder()
+        let phone = try folder.open("phone", .phone)
+        try approveWinter(phone)
+        let nowMs = monday + 12 * hour
+        try phone.setTypicalEffort(.gym, 8, nowMs: nowMs)
+        let read = try phone.trainingBlocks(timeZone: utc.calendar.timeZone, nowMs: nowMs)
+        XCTAssertEqual(read.efforts.gym, Int64(8))
+        let plan = PhoneProgressPlan.make(read, library: try phone.planLibrary(), nowMs: nowMs, clock: utc)
+        XCTAssertNil(plan.note)
+        let weekOneParts: [Int64] = [59 * 8, 59 * 8, 30 * 3, 30 * 4, 60 * 4]
+        let weekOne: Int64 = weekOneParts.reduce(0, +)
+        XCTAssertEqual(weekOne, 1_394)
+        let expected: [Int64?] = [nil, nil, nil, nil, nil, nil, nil, weekOne]
+        XCTAssertEqual(plan.weeks, expected)
+    }
+
     func testWithoutABlockThereIsNoLineAndAFailedReadSaysSo() throws {
         let folder = try StoreFolder()
         let phone = try folder.open("phone", .phone)

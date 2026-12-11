@@ -27,14 +27,11 @@ public struct PhoneReviewRing: Equatable, Identifiable, Sendable {
     }
 
     /// The rings of the review on screen. `library` is the plan's read, nil when it failed: then no week has a planned
-    /// load, and no ring has an arc.
-    public static func all(
-        _ read: BlockReviewRead, library: PlanLibrary?, efforts: TypicalEffort = .defaults, nowMs: Int64,
-        clock: PhoneClock
-    ) -> [PhoneReviewRing] {
-        read.weekLoads(
-            nowMs: nowMs, timeZone: clock.calendar.timeZone, efforts: efforts,
-            gymMinutes: PlannedLoad.gymMinutes(library)
-        ).map { week -> PhoneReviewRing in PhoneReviewRing.make(week) }
+    /// load, and no ring has an arc. The typical efforts are the ones read with the review (UI2-5, D-V2-01).
+    public static func all(_ read: BlockReviewRead, library: PlanLibrary?, nowMs: Int64, clock: PhoneClock)
+        -> [PhoneReviewRing]
+    {
+        read.weekLoads(nowMs: nowMs, timeZone: clock.calendar.timeZone, gymMinutes: PlannedLoad.gymMinutes(library))
+            .map { week -> PhoneReviewRing in PhoneReviewRing.make(week) }
     }
 }
