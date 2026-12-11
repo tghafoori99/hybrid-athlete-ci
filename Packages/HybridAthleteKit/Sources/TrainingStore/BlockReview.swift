@@ -180,9 +180,11 @@ public struct BlockReview: Equatable, Sendable {
         return max(0, block.lastDay.days(since: block.startDay) + 1)
     }
 
-    /// Nil while no day counts.
+    /// Nil while no day counts. UI2-4: with `doneByMs`, the weeks count only the sessions that ended by then, each as
+    /// Progress resolves it; nil counts every one.
     public static func make(
-        _ block: TrainingBlock, _ facts: BlockReviewFacts, today: TrainingDay, timeZone: TimeZone
+        _ block: TrainingBlock, _ facts: BlockReviewFacts, today: TrainingDay, timeZone: TimeZone,
+        doneByMs: Int64? = nil
     ) -> BlockReview? {
         let count = countedDays(block, today: today)
         guard count > 0 else { return nil }
@@ -197,9 +199,9 @@ public struct BlockReview: Equatable, Sendable {
         let efforts = RunEfforts(ledger: ledger, decisions: facts.runs.decisions, answers: facts.efforts.recordings)
         // A part of the runs is no figure of a week, so none is counted while running is not known.
         let runSessions = runsAreKnown ? SportSession.runs(ledger, efforts: efforts) : []
-        let sessions = (SportSession.gym(facts.workouts, efforts: facts.efforts) + runSessions
-            + SportSession.bjj(facts.bjj)
-        ).filter { session -> Bool in isCounted(session.startedAtMs) }
+        let sessions = EndedSession.all(facts, runs: runSessions, ledger: ledger).filter { item -> Bool in
+            isCounted(item.session.startedAtMs) && item.isEnded(by: doneByMs)
+        }.map { item -> SportSession in item.session }
         let training = trainingWeeks(sessions, count: (count + 6) / 7, lastDay: lastDay, timeZone: timeZone)
 
         let days = BlockResults.days(block, records: facts.records, today: today, timeZone: timeZone).prefix(count)

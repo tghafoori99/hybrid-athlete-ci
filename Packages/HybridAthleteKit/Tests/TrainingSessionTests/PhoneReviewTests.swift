@@ -430,6 +430,41 @@ final class PhoneReviewTests: XCTestCase {
         XCTAssertEqual(try offered(), [])
     }
 
+    // MARK: UI2-4, done week by week
+
+    /// UIG-T2 through the screen's read: BJJ 60 min class at 4 and 30 min sparring at 7, and a run of 20 min at 3;
+    /// one lower each in the lighter week 4. Week 1 has 90 min of BJJ at 6.
+    func testEachWeeksRingIsItsLoadOverItsPlan() throws {
+        let blockID = try addFirstBlock()
+        let plannedParts: [Int64] = [60 * 4, 30 * 7, 20 * 3]
+        let planned: Int64 = plannedParts.reduce(0, +)
+        let lighterParts: [Int64] = [60 * 3, 30 * 6, 20 * 2]
+        let lighter: Int64 = lighterParts.reduce(0, +)
+        let weekOne: Int64 = 90 * 6
+        let library = try phone.planLibrary()
+
+        let over = PhoneReviewRing.all(try phone.blockReview(blockID), library: library, nowMs: noon(28), clock: clock)
+        XCTAssertEqual(over.map(\.label), ["W1", "W2", "W3", "W4"])
+        XCTAssertEqual(over.map(\.accessibilityText), [
+            "Week 1, load \(weekOne) AU of \(planned) AU planned", "Week 2, no load of \(planned) AU planned",
+            "Week 3, no load of \(planned) AU planned", "Week 4, lighter week, no load of \(lighter) AU planned",
+        ])
+        let fractions: [Double?] = [1, 0, 0, 0]
+        XCTAssertEqual(over.map(\.fraction), fractions, "540 of 510 stops at full")
+
+        let soFar = PhoneReviewRing.all(try phone.blockReview(blockID), library: library, nowMs: noon(17), clock: clock)
+        let kinds: [ReviewWeekLoad.Kind] = [.done, .done, .now, .planned]
+        XCTAssertEqual(soFar.map(\.kind), kinds)
+        XCTAssertEqual(soFar.map(\.label), ["W1", "W2", "Now", "W4"])
+        XCTAssertEqual(soFar[3].accessibilityText, "Week 4, lighter week, \(lighter) AU planned")
+        XCTAssertNil(soFar[3].fraction)
+
+        let unread = PhoneReviewRing.all(try phone.blockReview(blockID), library: nil, nowMs: noon(28), clock: clock)
+        XCTAssertEqual(unread.first?.accessibilityText, "Week 1, load \(weekOne) AU")
+        let noArc: [Double?] = [nil, nil, nil, nil]
+        XCTAssertEqual(unread.map(\.fraction), noArc)
+    }
+
     // MARK: R9
 
     func testNoTextClaimsACause() throws {
@@ -439,16 +474,41 @@ final class PhoneReviewTests: XCTestCase {
             .appendingPathComponent("../../Sources/TrainingSession/PhoneReviewText.swift").standardizedFileURL
         let texts = try String(contentsOf: source, encoding: .utf8).lowercased()
         XCTAssertTrue(texts.contains("not enough to tell"))
+        // UI2-4: the Effort card's bars and tiles and the rings take their words from these two as well.
+        let drawnSources = try ["PhoneProgressCharts.swift", "PhoneReviewRings.swift"].map { name -> String in
+            try String(
+                contentsOf: source.deletingLastPathComponent().appendingPathComponent(name), encoding: .utf8
+            ).lowercased()
+        }.joined(separator: "\n")
+        XCTAssertTrue(drawnSources.contains("block plan"))
         // And as they are shown, with a follow-up and both kinds of block.
         let first = try addFirstBlock()
         XCTAssertNil(add(TryNextDraft(sport: .bjj, words: "Plan fewer", measure: .coreSessions), first, day: 28))
         let second = try addBlock(from: 28, name: "Second")
         let screens = [try screen(first, day: 28), try screen(second, day: 40), try screen(second, day: 56)]
         let around = try reviews(day: 56)
-        let shown = "\(screens) \(around)".lowercased()
+        // The Effort card's bars and tiles, made from the values it is given as Review makes them, and the rings.
+        let effort = screens.compactMap { item -> PhoneWeekPart? in item.load }
+        XCTAssertFalse(effort.isEmpty)
+        let charts = effort.map { load -> PhoneLoadChart in PhoneLoadChart.make(load, isLastCurrent: false) }
+        let tiles = effort.flatMap { load -> [PhoneSportTile] in
+            load.weeks.flatMap { week -> [PhoneSportTile] in
+                week.sports.map { figures -> PhoneSportTile in PhoneSportTile.make(figures) }
+            }
+        }
+        let library = try phone.planLibrary()
+        let rings = [
+            PhoneReviewRing.all(try phone.blockReview(first), library: library, nowMs: noon(28), clock: clock),
+            PhoneReviewRing.all(try phone.blockReview(second), library: library, nowMs: noon(40), clock: clock),
+        ]
+        let drawn = "\(charts) \(tiles) \(rings)".lowercased()
+        XCTAssertTrue(drawn.contains(" rated"), "the bars' words are read")
+        XCTAssertTrue(drawn.contains("week 1"), "the rings' words are read")
+        let shown = "\(screens) \(around) \(drawn)".lowercased()
         XCTAssertTrue(shown.contains("plan fewer"))
         for claim in claims {
             XCTAssertFalse(texts.contains(claim), claim)
+            XCTAssertFalse(drawnSources.contains(claim), claim)
             XCTAssertFalse(shown.contains(claim), claim)
         }
     }
