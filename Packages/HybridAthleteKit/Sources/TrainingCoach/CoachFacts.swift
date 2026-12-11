@@ -78,7 +78,7 @@ public enum CoachFactKind: String, CaseIterable, Sendable {
 }
 
 public enum CoachUnit: String, Sendable {
-    case sessions, weeks, workouts, exercises, runs
+    case sessions, weeks, workouts, exercises
 }
 
 public enum CoachValue: Equatable, Sendable {

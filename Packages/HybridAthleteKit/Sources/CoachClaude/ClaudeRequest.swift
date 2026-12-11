@@ -73,7 +73,8 @@ enum ClaudeRequest {
         and facts about it: distance, duration, pace and average heart rate.
         - get_workout_figures, with weeks from 1 to 12: the finished gym workouts, newest first. Each is a finished \
         workout fact with its day, and facts about it: workout name, duration and average heart rate.
-        A measure that is not known stays not known: never guess it.
+        The newest rows come first. When a message has no room for all of them, the oldest are left out: ask for \
+        fewer weeks to give older ones room. A measure that is not known stays not known: never guess it.
         """
 
     /// The tools of every message before F5-04c, and of every message without the summaries.

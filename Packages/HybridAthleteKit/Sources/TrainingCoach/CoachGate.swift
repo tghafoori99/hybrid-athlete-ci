@@ -24,7 +24,12 @@ public struct CoachPolicy: Equatable, Sendable {
     /// F5-04c: the class `summaries`, which only the owner's second consent allows.
     public let summaries: Bool
 
-    public init(allowing allowed: Set<Allowed> = [], summaries: Bool = false) {
+    public init(allowing allowed: Set<Allowed> = []) {
+        self.init(allowing: allowed, summaries: false)
+    }
+
+    /// F5-04c: only inside this module, on the way through the owner's second consent (`CoachDesk`, `CoachAccess`).
+    init(allowing allowed: Set<Allowed>, summaries: Bool) {
         self.allowed = allowed
         self.summaries = summaries
     }
@@ -44,10 +49,14 @@ public struct CoachOutgoing: Equatable, Sendable {
     /// F5-04c: the tools a provider is offered with it, in the order of `CoachTool`. The tools of the summaries only
     /// while the policy allows them.
     public let tools: [CoachTool]
+    /// F5-04c: it offers a tool of the summaries or carries a fact of them. Then it goes only while the owner's second
+    /// consent still holds as it did when the conversation began.
+    public let hasSummaries: Bool
 
-    fileprivate init(_ data: Data, tools: [CoachTool]) {
+    fileprivate init(_ data: Data, tools: [CoachTool], hasSummaries: Bool) {
         self.data = data
         self.tools = tools
+        self.hasSummaries = hasSummaries
     }
 }
 
@@ -93,7 +102,13 @@ enum CoachGate {
             question: policy.allows([.words]) ? question : "withheld", turns: sent, refused: refusal?.rawValue)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return CoachOutgoing(try encoder.encode(message), tools: tools(policy))
+        let offered = tools(policy)
+        let carries = turns.contains { turn -> Bool in
+            open(turn.facts, policy).contains { fact -> Bool in fact.classes.contains(.summaries) }
+        }
+        return CoachOutgoing(
+            try encoder.encode(message), tools: offered,
+            hasSummaries: carries || offered.contains { tool -> Bool in tool.isSummary })
     }
 
     private struct Message: Encodable {

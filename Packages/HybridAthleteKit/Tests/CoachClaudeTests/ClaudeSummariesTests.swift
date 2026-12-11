@@ -74,6 +74,9 @@ final class ClaudeSummariesTests: XCTestCase {
         XCTAssertEqual(offered.systems.last?["text"]?.text, ClaudeRequest.summariesSystem)
         XCTAssertNil(offered.systems.last?["cache_control"])
         for name in Self.names { XCTAssertTrue(ClaudeRequest.summariesSystem.contains("- \(name), with weeks"), name) }
+        // F5-04c R5: what is left out when a message has no room, and how to have it.
+        XCTAssertTrue(ClaudeRequest.summariesSystem.contains("The newest rows come first."))
+        XCTAssertTrue(ClaudeRequest.summariesSystem.contains("ask for fewer weeks to give older ones room"))
         // Each takes weeks and nothing else.
         let body = try JSONValue(try ClaudeRequest.body(message))
         let reply = body["output_config"]?["format"]?["schema"]?["properties"]?["reply"]

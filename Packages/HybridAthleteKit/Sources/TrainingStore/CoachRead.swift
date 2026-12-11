@@ -58,7 +58,7 @@ public struct CoachSummaryRead: Equatable, Sendable {
     /// Every stored run and the owner's answers about them, as the run screens read them. Nil when they could not be
     /// read.
     public let runs: HealthRunsRead?
-    /// Finished gym workouts with a set, as the block counts them, newest first.
+    /// Every finished gym workout, also one without a set, newest first.
     public let workouts: [CoachWorkoutFigures]
 }
 
@@ -138,21 +138,28 @@ extension AppDatabase {
         var read = CoachRead(
             nowMs: nowMs, today: today, timeZone: timeZone, token: db.totalChangesCount, library: library,
             alternatives: alternatives, block: active, review: review, workouts: workouts, efforts: efforts, bjj: bjj)
-        if summaries { read.summaries = try coachSummaries(db, records: records) }
+        if summaries { read.summaries = try coachSummaries(db) }
         return read
     }
 
-    /// F5-04c: the runs, and the gym workouts that the block counts with what the watch sent about them. Runs that
-    /// cannot be read leave the workouts as they are.
-    static func coachSummaries(_ db: Database, records: [BlockRecord]) throws -> CoachSummaryRead {
-        let gym = records.filter { record -> Bool in record.sport == .gym }.sorted { one, other -> Bool in
-            if one.startedAtMs != other.startedAtMs { return one.startedAtMs > other.startedAtMs }
-            return one.id.uuidString < other.id.uuidString
-        }
-        let workouts = try gym.map { record -> CoachWorkoutFigures in
-            CoachWorkoutFigures(
-                workoutID: record.id, startedAtMs: record.startedAtMs, libraryWorkoutID: record.libraryWorkoutID,
-                figures: try sessionFigures(db, workoutID: record.id))
+    /// F5-04c: the runs, and every finished gym workout with what the watch sent about it, if anything. Unlike the
+    /// block's count, also a workout without a set. Runs that cannot be read leave the workouts as they are.
+    static func coachSummaries(_ db: Database) throws -> CoachSummaryRead {
+        let rows = try Row.fetchAll(
+            db, sql: """
+                SELECT w.id, w.started_at_ms, v.workout_id AS library_workout_id
+                FROM workout w LEFT JOIN plan_version v ON v.planned_session_id = w.planned_session_id
+                WHERE w.status = 'finished'
+                ORDER BY w.started_at_ms DESC, w.id
+                """)
+        let workouts = try rows.map { row -> CoachWorkoutFigures in
+            let id = try uuid(row, "id")
+            let startedAtMs: Int64 = row["started_at_ms"]
+            let library: String? = row["library_workout_id"]
+            return CoachWorkoutFigures(
+                workoutID: id, startedAtMs: startedAtMs,
+                libraryWorkoutID: library.flatMap { text -> UUID? in UUID(uuidString: text) },
+                figures: try sessionFigures(db, workoutID: id))
         }
         return CoachSummaryRead(runs: try? healthRunsRead(db), workouts: workouts)
     }

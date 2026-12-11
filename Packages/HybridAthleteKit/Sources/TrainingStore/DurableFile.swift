@@ -37,6 +37,9 @@ public struct DurableFile: Sendable {
         }
     }
 
+    /// F5-04c: a replacement began and did not end, so which content is on permanent storage is in doubt.
+    public var hasDraft: Bool { FileManager.default.fileExists(atPath: url.appendingPathExtension("new").path) }
+
     /// The new content is on permanent storage once this returns. If it throws, either one can be there.
     public func replace(with data: Data) throws {
         try files.makeProtectedFolder(folder)

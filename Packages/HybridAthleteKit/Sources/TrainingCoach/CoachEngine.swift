@@ -190,6 +190,9 @@ public struct CoachEngine: Sendable {
     private let nowMs: @Sendable () -> Int64
     private let pace: CoachPace
     private let line: CoachLine
+    /// F5-04c: whether the owner's second consent still holds as it did when the conversation began. Without it a
+    /// policy that allows the summaries reads nothing of them, and the conversation ends.
+    private let holdsSummaries: (@Sendable () -> Bool)?
 
     public init(
         store: AppDatabase, provider: (any CoachProvider)?, policy: CoachPolicy = CoachPolicy(),
@@ -204,8 +207,9 @@ public struct CoachEngine: Sendable {
     init(
         store: AppDatabase, provider: (any CoachProvider)?, policy: CoachPolicy, limits: CoachLimits,
         timeZone: @escaping @Sendable () -> TimeZone, nowMs: @escaping @Sendable () -> Int64, pace: CoachPace,
-        line: CoachLine = CoachLine()
+        line: CoachLine = CoachLine(), holdsSummaries: (@Sendable () -> Bool)? = nil
     ) {
+        self.holdsSummaries = holdsSummaries
         self.store = store
         self.provider = provider
         self.policy = policy
@@ -248,8 +252,10 @@ public struct CoachEngine: Sendable {
         guard line.isFree else { throw CoachFailure.busy }
         let deadline = pace.now().advanced(by: limits.time)
         try pace.check(deadline)
-        // F5-04c: runs and the figures of workouts only with the second consent.
-        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs(), summaries: policy.allows([.summaries]))
+        // F5-04c: runs and the figures of workouts only with the second consent, and only while it still holds.
+        let summaries = policy.allows([.summaries])
+        if summaries { try checkSummaries() }
+        let read = try store.coachRead(timeZone: timeZone(), nowMs: nowMs(), summaries: summaries)
 
         var turns: [CoachToolResult] = []
         var given: [String: CoachFact] = [:]
@@ -266,6 +272,7 @@ public struct CoachEngine: Sendable {
             case .calls(let calls):
                 guard !calls.isEmpty else { throw CoachFailure.brokenMessage }
                 guard turns.count + calls.count <= limits.calls else { throw CoachFailure.tooManyCalls }
+                let first = turns.count
                 for call in calls {
                     try pace.check(deadline)
                     // F5-04c: a tool that was not offered is refused, and nothing is worked out for it.
@@ -275,6 +282,9 @@ public struct CoachEngine: Sendable {
                     }
                     turns.append(CoachTools.run(call, number: turns.count + 1, read: read, given: given))
                 }
+                // F5-04c: the summaries never take the room of the answer.
+                turns = try Self.fitted(
+                    turns, from: first, question: question, refusal: refusal, policy: policy, limit: limits.messageBytes)
             case .answer(let parts, let change):
                 let checked: Checked
                 do {
@@ -289,6 +299,45 @@ public struct CoachEngine: Sendable {
             }
         }
         throw CoachFailure.tooManyRounds
+    }
+
+    // MARK: Room for the summaries (F5-04c)
+
+    /// Ends the conversation unless the second consent still holds as it did when it began.
+    private func checkSummaries() throws {
+        guard let holdsSummaries, holdsSummaries() else { throw CoachFailure.cancelled }
+    }
+
+    /// Left free in a message after the summaries: for a refusal and the calls of a later round.
+    static let summaryMargin = 2_000
+
+    /// The summary turns from `first` on keep their newest complete rows, as many of each as let the message that would
+    /// go out stay `summaryMargin` bytes under `limit`. Older rows are left out, and nothing says so. Every other turn
+    /// stays as it is.
+    static func fitted(
+        _ turns: [CoachToolResult], from first: Int, question: String, refusal: CoachRefusal?, policy: CoachPolicy,
+        limit: Int
+    ) throws -> [CoachToolResult] {
+        func kept(_ rows: Int) -> [CoachToolResult] {
+            turns.enumerated().map { index, turn -> CoachToolResult in
+                index >= first && turn.call.tool.isSummary ? CoachTools.newest(turn, rows: rows) : turn
+            }
+        }
+        func fits(_ rows: Int) throws -> Bool {
+            let message = try CoachGate.message(question: question, turns: kept(rows), refusal: refusal, policy: policy)
+            return message.data.count <= limit - summaryMargin
+        }
+        let most = turns.indices.filter { index -> Bool in index >= first && turns[index].call.tool.isSummary }
+            .map { index -> Int in CoachTools.rows(turns[index]) }.max() ?? 0
+        guard most > 0, try !fits(most) else { return turns }
+        // The most rows of each that fit: `low` fits, or is 0, and `high` does not.
+        var low = 0
+        var high = most
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if try fits(middle) { low = middle } else { high = middle }
+        }
+        return kept(low)
     }
 
     // MARK: An answer
