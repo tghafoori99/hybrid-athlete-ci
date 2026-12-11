@@ -132,11 +132,11 @@ final class CoachScreenTests: XCTestCase {
         XCTAssertEqual(text, [
             "Goes to Made-up AI, an AI service", "Sent", "Your plan", "Your gym and BJJ logs",
             "Your question, goal and names exactly as typed, also about health", "Never sent from your records",
-            "Apple Health, runs and heart rate, unless you turn on Runs and workout summaries", "BJJ notes",
+            "Apple Health", "Runs", "Heart rate", "BJJ notes",
             "Your plan can still hint that you run, for example by the day a change begins or by what counts as done.",
             "Allow",
         ])
-        XCTAssertEqual(CoachText.consentVersion, 2)
+        XCTAssertEqual(CoachText.consentVersion, 1)
         XCTAssertEqual(
             CoachText.keyMeaning(info), "Kept on this phone. Only used to sign in to Made-up AI. Never shown again.")
         XCTAssertEqual(CoachDesk.policy, .forTests, "one consent is for everything that can be allowed")

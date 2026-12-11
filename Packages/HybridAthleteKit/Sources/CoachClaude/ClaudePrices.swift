@@ -81,10 +81,9 @@ enum ClaudePrices {
     static let mostTokens: Int64 = 10_000_000
 
     /// Every model's whole attempt: the input as many tokens as it has bytes, all at its highest input rate, and
-    /// `max_tokens` of output, everything at the highest geography. Never below what a reply can cost. F5-04c: with the
-    /// fixed part of a body with this message's tools.
+    /// `max_tokens` of output, everything at the highest geography. Never below what a reply can cost.
     static func most(for message: CoachOutgoing) -> CoachMoney {
-        let input = Int64(message.data.count) + ClaudeRequest.fixedSize(of: message) + overhead
+        let input = Int64(message.data.count) + ClaudeRequest.fixedBytes + overhead
         var parts: Int64 = 0
         for rates in all {
             let highest = max(rates.input, rates.cacheWrite, rates.cacheRead)

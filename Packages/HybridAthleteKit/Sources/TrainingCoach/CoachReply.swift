@@ -2,8 +2,7 @@ import Foundation
 import TrainingStore
 
 // F5-03: what a provider can say. Either calls of the six tools, or an answer, which can carry one change to the
-// block. Anything else, also a key too many, is a broken message. F5-04c: two more tools, which the engine refuses
-// unless the gate offers them.
+// block. Anything else, also a key too many, is a broken message.
 //
 //   {"calls":[{"tool":"get_training_summary","weeks":4}]}
 //   {"answer":[{"words":"Your best set was"},{"fact":"2-l-3"}],
@@ -100,12 +99,6 @@ struct CoachWireCall: Codable {
             call = .checkSessionFits(
                 workout: try values.decode(String.self, forKey: .workout),
                 minutes: try values.decode(Int64.self, forKey: .minutes))
-        case .getRuns:
-            try CoachKeys.expect(["tool", "weeks"], decoder)
-            call = .getRuns(weeks: try values.decode(Int.self, forKey: .weeks))
-        case .getWorkoutFigures:
-            try CoachKeys.expect(["tool", "weeks"], decoder)
-            call = .getWorkoutFigures(weeks: try values.decode(Int.self, forKey: .weeks))
         }
     }
 
@@ -114,8 +107,7 @@ struct CoachWireCall: Codable {
         try values.encode(call.tool, forKey: .tool)
         switch call {
         case .getTrainingBlock, .getBlockReview: break
-        case .getTrainingSummary(weeks: let weeks), .getRuns(weeks: let weeks), .getWorkoutFigures(weeks: let weeks):
-            try values.encode(weeks, forKey: .weeks)
+        case .getTrainingSummary(weeks: let weeks): try values.encode(weeks, forKey: .weeks)
         case .getExerciseHistory(exercise: let id), .getEquipmentOptions(exercise: let id):
             try values.encode(id, forKey: .exercise)
         case .checkSessionFits(workout: let id, minutes: let minutes):

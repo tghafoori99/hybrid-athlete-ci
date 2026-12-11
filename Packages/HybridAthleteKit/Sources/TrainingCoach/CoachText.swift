@@ -8,37 +8,19 @@ public enum CoachText {
     // MARK: Consent
 
     /// One more with every change to what the consent says below. Then the owner is asked again.
-    /// F5-04c: 2, since it names the second consent.
-    public static let consentVersion = 2
+    public static let consentVersion = 1
     public static let sentTitle = "Sent"
     public static let sent = [
         "Your plan", "Your gym and BJJ logs", "Your question, goal and names exactly as typed, also about health",
     ]
     public static let neverTitle = "Never sent from your records"
-    public static let never = [
-        "Apple Health, runs and heart rate, unless you turn on Runs and workout summaries", "BJJ notes",
-    ]
+    public static let never = ["Apple Health", "Runs", "Heart rate", "BJJ notes"]
     /// F5-03, "Requirements for F5-04", 2.
     public static let hint =
         "Your plan can still hint that you run, for example by the day a change begins or by what counts as done."
     public static let allow = "Allow"
 
     public static func recipient(_ provider: CoachProviderInfo) -> String { "Goes to \(provider.name), an AI service" }
-
-    // MARK: Runs and workout summaries (F5-04c)
-
-    /// One more with every change to what this second consent says below. Then it is off until the owner turns it on
-    /// again.
-    public static let summariesVersion = 1
-    public static let summariesTitle = "Runs and workout summaries"
-    public static let summariesSentTitle = "Sent"
-    public static let summariesNeverTitle = "Never sent"
-    public static let summariesSent = [
-        "Runs: day, distance, duration, pace, average heart rate",
-        "Workouts: day, name, duration, average heart rate",
-    ]
-    public static let summariesNever = ["Routes", "Raw heart rate", "Sleep or HRV"]
-    public static let summariesNote = "What is sent can't be taken back. Turn this off at any time."
 
     // MARK: Set-up
 
