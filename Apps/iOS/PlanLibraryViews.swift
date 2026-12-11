@@ -362,7 +362,7 @@ struct ConfirmationRow: View {
                 TwoLineRow(title: title, detail: PlanWords.confirmed(exercise, at: gym, clock: clock))
                 Spacer()
                 Image(systemName: isConfirmed ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isConfirmed ? Theme.suggested : Theme.quiet)
+                    .foregroundStyle(isConfirmed ? Theme.saved : Theme.quiet)
                     .accessibilityHidden(true)
             }
         }
