@@ -430,6 +430,39 @@ final class PhoneReviewTests: XCTestCase {
         XCTAssertEqual(try offered(), [])
     }
 
+    // MARK: UI2-4, done week by week
+
+    /// UIG-T2 through the screen's read: BJJ 60 min class at 4 and 30 min sparring at 7, and a run of 20 min at 3;
+    /// one lower each in the lighter week 4. Week 1 has 90 min of BJJ at 6.
+    func testEachWeeksRingIsItsLoadOverItsPlan() throws {
+        let blockID = try addFirstBlock()
+        let planned: Int64 = 60 * 4 + 30 * 7 + 20 * 3
+        let lighter: Int64 = 60 * 3 + 30 * 6 + 20 * 2
+        let weekOne: Int64 = 90 * 6
+        let library = try phone.planLibrary()
+
+        let over = PhoneReviewRing.all(try phone.blockReview(blockID), library: library, nowMs: noon(28), clock: clock)
+        XCTAssertEqual(over.map(\.label), ["W1", "W2", "W3", "W4"])
+        XCTAssertEqual(over.map(\.accessibilityText), [
+            "Week 1, load \(weekOne) AU of \(planned) AU planned", "Week 2, no load of \(planned) AU planned",
+            "Week 3, no load of \(planned) AU planned", "Week 4, lighter week, no load of \(lighter) AU planned",
+        ])
+        let fractions: [Double?] = [1, 0, 0, 0]
+        XCTAssertEqual(over.map(\.fraction), fractions, "540 of 510 stops at full")
+
+        let soFar = PhoneReviewRing.all(try phone.blockReview(blockID), library: library, nowMs: noon(17), clock: clock)
+        let kinds: [ReviewWeekLoad.Kind] = [.done, .done, .now, .planned]
+        XCTAssertEqual(soFar.map(\.kind), kinds)
+        XCTAssertEqual(soFar.map(\.label), ["W1", "W2", "Now", "W4"])
+        XCTAssertEqual(soFar[3].accessibilityText, "Week 4, lighter week, \(lighter) AU planned")
+        XCTAssertNil(soFar[3].fraction)
+
+        let unread = PhoneReviewRing.all(try phone.blockReview(blockID), library: nil, nowMs: noon(28), clock: clock)
+        XCTAssertEqual(unread.first?.accessibilityText, "Week 1, load \(weekOne) AU")
+        let noArc: [Double?] = [nil, nil, nil, nil]
+        XCTAssertEqual(unread.map(\.fraction), noArc)
+    }
+
     // MARK: R9
 
     func testNoTextClaimsACause() throws {

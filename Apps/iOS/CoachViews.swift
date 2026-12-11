@@ -4,10 +4,7 @@ import TrainingSession
 import TrainingStore
 
 // F5-04a: the Coach tab. Set-up first, one step at a time; then a question, its answer, and a change to look at. Every
-// word and rule is the package's. UI2-5, design v2 S09: the title with the monthly meter as a pill and More; the last
-// exchange, the question as a bubble on the right and the answer as a card; at the bottom the summaries row, the
-// example chips and the field with its round Ask button. The set-up steps keep their order and words, as cards. Nothing
-// here changes what the coach may read or send: that is CoachGate's, its tools' and the consent's.
+// word and rule is the package's.
 
 struct CoachTabView: View {
     @ObservedObject var coach: CoachModel
@@ -16,39 +13,31 @@ struct CoachTabView: View {
     @State private var review: CoachProposal? = nil
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space16) {
-                switch coach.screen.access.step {
-                case .consent: CoachConsentCards(coach: coach)
-                case .key: CoachKeyCard(coach: coach, saved: {})
-                case .limit: CoachLimitCard(coach: coach)
-                case .ready:
-                    if entersKey { CoachKeyCard(coach: coach, saved: { entersKey = false }) }
-                    if let exchange = coach.screen.exchange {
-                        CoachExchangeView(
-                            exchange: exchange, proposal: coach.screen.proposal, open: { proposal in review = proposal })
-                    }
-                case .notRead:
-                    Card {
-                        Button(CoachText.notRead) { coach.refresh() }
-                            .foregroundStyle(Theme.failed)
-                            .frame(minHeight: Theme.minimumTarget)
-                    }
+        List {
+            switch coach.screen.access.step {
+            case .consent: CoachConsentSections(coach: coach)
+            case .key: CoachKeySection(coach: coach, saved: {})
+            case .limit: CoachLimitSection(coach: coach)
+            case .ready:
+                if entersKey { CoachKeySection(coach: coach, saved: { entersKey = false }) }
+                CoachQuestionSection(coach: coach)
+                if let exchange = coach.screen.exchange {
+                    CoachExchangeSection(
+                        exchange: exchange, proposal: coach.screen.proposal, open: { proposal in review = proposal })
                 }
+                CoachLimitSection(coach: coach)
+                if coach.screen.access.summaries != .hidden { CoachSummariesSection(coach: coach) }
+            case .notRead:
+                Section {
+                    Button(CoachText.notRead) { coach.refresh() }.foregroundStyle(Theme.failed)
+                }
+                .listRowBackground(Theme.surface)
             }
-            .padding(.horizontal, Theme.sideMargin)
-            .padding(.vertical, Theme.space12)
         }
+        .planList()
         .scrollDismissesKeyboard(.immediately)
-        .background(Theme.ground)
-        .safeAreaInset(edge: .bottom) {
-            if coach.screen.access.step == .ready { CoachAskBar(coach: coach) }
-        }
         .navigationTitle("Coach")
         .toolbar {
-            if coach.screen.access.step == .ready {
-                ToolbarItem(placement: .topBarTrailing) { meter }
-            }
             if coach.screen.access.canTurnOff {
                 ToolbarItem(placement: .topBarTrailing) { menu }
             }
@@ -69,28 +58,6 @@ struct CoachTabView: View {
         .onAppear { coach.refresh() }
     }
 
-    /// The monthly meter as a pill: what this month cost against the limit. A tap changes the limit, as the limit's row
-    /// did.
-    private var meter: some View {
-        Menu {
-            Section(CoachText.limit) {
-                ForEach(CoachMoney.limits, id: \.self) { limit in
-                    Button(limit.text) { coach.setLimit(limit) }
-                }
-            }
-        } label: {
-            Text(CoachText.budget(coach.screen.access))
-                .font(Theme.footnote.weight(.semibold))
-                .foregroundStyle(Theme.quiet)
-                .lineLimit(1)
-                .padding(.horizontal, Theme.space8 + 2)
-                .padding(.vertical, Theme.space4 + 2)
-                .background(Theme.surface, in: Capsule())
-        }
-        .accessibilityLabel("\(CoachText.limit), \(coach.screen.access.limit?.text ?? PhoneText.dash)")
-        .accessibilityValue(CoachText.budget(coach.screen.access))
-    }
-
     private var menu: some View {
         Menu {
             if coach.screen.access.step == .ready {
@@ -106,162 +73,118 @@ struct CoachTabView: View {
 
 // MARK: Set-up
 
-/// Who gets it, what goes, what never goes, and one `Allow`, which writes the consent: green.
-private struct CoachConsentCards: View {
+/// Who gets it, what goes, what never goes, and one `Allow`.
+private struct CoachConsentSections: View {
     let coach: CoachModel
 
     var body: some View {
-        Card {
+        Section {
             Label(CoachText.recipient(coach.screen.provider), systemImage: "paperplane")
                 .font(Theme.button)
                 .foregroundStyle(Theme.yours)
         }
-        CoachItemsCard(
-            title: CoachText.sentTitle, items: CoachText.sent, symbol: "arrow.up.circle", tint: Theme.caution,
-            note: CoachText.hint)
-        CoachItemsCard(title: CoachText.neverTitle, items: CoachText.never, symbol: "lock", tint: Theme.quiet, note: nil)
-        Button { coach.allow() } label: { WriteButtonLabel(title: CoachText.allow) }
-            .buttonStyle(.plain)
-    }
-}
-
-/// A list under a heading in words, not only icons, and a note under it.
-private struct CoachItemsCard: View {
-    let title: String
-    let items: [String]
-    let symbol: String
-    let tint: Color
-    let note: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space8) {
-            Caption(text: title)
-                .padding(.leading, Theme.space4)
-            Card {
-                ForEach(items, id: \.self) { item in
-                    Label {
-                        Text(item).foregroundStyle(Theme.yours)
-                    } icon: {
-                        Image(systemName: symbol).foregroundStyle(tint)
-                    }
-                    .font(Theme.row)
-                }
-            }
-            if let note {
-                Text(note)
-                    .font(Theme.footnote)
-                    .foregroundStyle(Theme.quiet)
-                    .padding(.leading, Theme.space4)
+        .listRowBackground(Theme.surface)
+        list(CoachText.sentTitle, CoachText.sent, "arrow.up.circle", Theme.caution, note: CoachText.hint)
+        list(CoachText.neverTitle, CoachText.never, "lock", Theme.quiet, note: nil)
+        Section {
+            Button { coach.allow() } label: {
+                Text(CoachText.allow)
+                    .font(Theme.button)
+                    .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget)
             }
         }
+        .listRowBackground(Theme.surface)
+    }
+
+    private func list(_ title: String, _ items: [String], _ symbol: String, _ tint: Color, note: String?) -> some View {
+        Section {
+            ForEach(items, id: \.self) { item in
+                Label {
+                    Text(item).foregroundStyle(Theme.yours)
+                } icon: {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                }
+            }
+        } header: {
+            PlanHeader(text: title)
+        } footer: {
+            if let note { Text(note).font(Theme.footnote).foregroundStyle(Theme.quiet) }
+        }
+        .listRowBackground(Theme.surface)
     }
 }
 
 /// The key goes from here to the Keychain. The field is emptied at every tap, when it goes away, and when the app does.
-private struct CoachKeyCard: View {
+private struct CoachKeySection: View {
     let coach: CoachModel
     let saved: @MainActor () -> Void
     @State private var typed = ""
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space8) {
-            Caption(text: CoachText.key)
-                .padding(.leading, Theme.space4)
-            Card {
-                SecureField(CoachText.key, text: $typed)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(Theme.space12)
-                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .onDisappear { typed = "" }
-                    .onChange(of: scenePhase) { _, phase in
-                        if phase == .background { typed = "" }
-                    }
-                Button {
-                    let isSaved = coach.saveKey(typed)
-                    typed = ""
-                    if isSaved { saved() }
-                } label: {
-                    WriteButtonLabel(title: "Save", isEnabled: !typed.isEmpty)
+        Section {
+            SecureField(CoachText.key, text: $typed)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onDisappear { typed = "" }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background { typed = "" }
                 }
-                .buttonStyle(.plain)
-                .disabled(typed.isEmpty)
+            Button("Save") {
+                let isSaved = coach.saveKey(typed)
+                typed = ""
+                if isSaved { saved() }
             }
-            Text(CoachText.keyMeaning(coach.screen.provider))
-                .font(Theme.footnote)
-                .foregroundStyle(Theme.quiet)
-                .padding(.leading, Theme.space4)
+            .disabled(typed.isEmpty)
+        } header: {
+            PlanHeader(text: CoachText.key)
+        } footer: {
+            Text(CoachText.keyMeaning(coach.screen.provider)).font(Theme.footnote).foregroundStyle(Theme.quiet)
         }
+        .listRowBackground(Theme.surface)
     }
 }
 
-/// The limit step: the monthly limit to choose, and what it means.
-private struct CoachLimitCard: View {
+private struct CoachLimitSection: View {
     @ObservedObject var coach: CoachModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space8) {
-            Card {
-                Menu {
-                    ForEach(CoachMoney.limits, id: \.self) { limit in
-                        Button(limit.text) { coach.setLimit(limit) }
-                    }
-                } label: {
-                    HStack(spacing: Theme.space8) {
-                        Text(CoachText.limit)
-                            .font(Theme.row)
-                            .foregroundStyle(Theme.yours)
-                        Spacer(minLength: Theme.space8)
-                        Text(coach.screen.access.limit?.text ?? PhoneText.dash)
-                            .font(Theme.row)
-                            .foregroundStyle(Theme.quiet)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(Theme.footnote)
-                            .foregroundStyle(Theme.quiet)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: Theme.minimumTarget)
-                    .contentShape(Rectangle())
+        Section {
+            Menu {
+                ForEach(CoachMoney.limits, id: \.self) { limit in
+                    Button(limit.text) { coach.setLimit(limit) }
                 }
+            } label: {
+                LabeledContent(CoachText.limit, value: coach.screen.access.limit?.text ?? PhoneText.dash)
             }
-            Text(CoachText.budget(coach.screen.access))
-                .font(Theme.footnote)
-                .foregroundStyle(Theme.quiet)
-                .padding(.leading, Theme.space4)
+        } footer: {
+            Text(CoachText.budget(coach.screen.access)).font(Theme.footnote).foregroundStyle(Theme.quiet)
         }
+        .listRowBackground(Theme.surface)
     }
 }
 
 /// F5-04c: the second consent, under the first. One switch, off by default, then what is sent and what never is.
-/// Opened from the summaries row.
-private struct CoachSummariesView: View {
+private struct CoachSummariesSection: View {
     @ObservedObject var coach: CoachModel
 
     var body: some View {
-        List {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { coach.screen.access.summaries == .on },
-                    set: { isOn in coach.setSummaries(isOn) })
-                ) {
-                    Label(CoachText.summariesTitle, systemImage: "figure.run")
-                }
-                if coach.screen.access.summaries == .notStopped {
-                    Button(CoachText.notTurnedOff) { coach.setSummaries(false) }.foregroundStyle(Theme.failed)
-                }
-            } footer: {
-                Text(CoachText.summariesNote).font(Theme.footnote).foregroundStyle(Theme.quiet)
+        Section {
+            Toggle(isOn: Binding(
+                get: { coach.screen.access.summaries == .on },
+                set: { isOn in coach.setSummaries(isOn) })
+            ) {
+                Label(CoachText.summariesTitle, systemImage: "figure.run")
             }
-            .listRowBackground(Theme.surface)
-            items(CoachText.summariesSentTitle, CoachText.summariesSent, "arrow.up.circle", Theme.caution)
-            items(CoachText.summariesNeverTitle, CoachText.summariesNever, "lock", Theme.quiet)
+            if coach.screen.access.summaries == .notStopped {
+                Button(CoachText.notTurnedOff) { coach.setSummaries(false) }.foregroundStyle(Theme.failed)
+            }
+        } footer: {
+            Text(CoachText.summariesNote).font(Theme.footnote).foregroundStyle(Theme.quiet)
         }
-        .planList()
-        .navigationTitle(CoachText.summariesTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        // A refusal shows on the Coach tab underneath, as before.
-        .onAppear { coach.refresh() }
+        .listRowBackground(Theme.surface)
+        items(CoachText.summariesSentTitle, CoachText.summariesSent, "arrow.up.circle", Theme.caution)
+        items(CoachText.summariesNeverTitle, CoachText.summariesNever, "lock", Theme.quiet)
     }
 
     /// Under a heading in words, not only icons.
@@ -283,30 +206,17 @@ private struct CoachSummariesView: View {
 
 // MARK: Asking
 
-/// At the bottom of the tab: the summaries row (its state and what it sends), the example chips, the caution for the
-/// question in the field, and the field with its round Ask button; while a question is answered, Stop.
-private struct CoachAskBar: View {
+private struct CoachQuestionSection: View {
     @ObservedObject var coach: CoachModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space8) {
-            if coach.screen.access.summaries != .hidden { CoachSummariesSection(coach: coach) }
-            if !coach.screen.examples.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Theme.space8) {
-                        ForEach(coach.screen.examples, id: \.self) { example in
-                            Button { coach.screen.question = example } label: {
-                                Text(example)
-                                    .font(Theme.supporting.weight(.medium))
-                                    .foregroundStyle(Theme.yours)
-                                    .padding(.horizontal, Theme.space12)
-                                    .frame(minHeight: Theme.minimumTarget)
-                                    .overlay { Capsule().strokeBorder(Theme.separator, lineWidth: 1) }
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+        Section {
+            TextField(CoachText.prompt, text: $coach.screen.question, axis: .vertical)
+                .lineLimit(1...6)
+                .disabled(coach.screen.isAsking)
+            ForEach(coach.screen.examples, id: \.self) { example in
+                Button { coach.screen.question = example } label: {
+                    Label(example, systemImage: "text.bubble").foregroundStyle(Theme.suggested)
                 }
             }
             if let caution = coach.screen.caution { CoachCautionLabel(text: caution) }
@@ -317,76 +227,13 @@ private struct CoachAskBar: View {
                     Spacer(minLength: 0)
                     Button(CoachText.stop, systemImage: "stop.circle") { coach.stop() }
                         .buttonStyle(.borderless)
-                        .frame(minHeight: Theme.minimumTarget)
                 }
-            }
-            HStack(alignment: .bottom, spacing: Theme.space8) {
-                TextField(CoachText.prompt, text: $coach.screen.question, axis: .vertical)
-                    .lineLimit(1...6)
-                    .disabled(coach.screen.isAsking)
-                    .accessibilityLabel(CoachText.prompt)
-                    .padding(.horizontal, Theme.space16)
-                    .padding(.vertical, Theme.space12)
-                    .frame(minHeight: 46)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
-                Button { coach.ask() } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(coach.screen.canAsk ? Theme.ground : Theme.offLabel)
-                        .frame(width: 46, height: 46)
-                        .background(coach.screen.canAsk ? Theme.suggested : Theme.raised, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!coach.screen.canAsk)
-                .accessibilityLabel(CoachText.ask)
+            } else {
+                Button(CoachText.ask, systemImage: "arrow.up.circle.fill") { coach.ask() }
+                    .disabled(!coach.screen.canAsk)
             }
         }
-        .padding(.horizontal, Theme.sideMargin)
-        .padding(.vertical, Theme.space8)
-        .background(Theme.ground)
-    }
-}
-
-/// F5-04c: the summaries row, only where the switch is offered: its state and what it sends, opening the second
-/// consent.
-private struct CoachSummariesSection: View {
-    @ObservedObject var coach: CoachModel
-
-    var body: some View {
-        if let line = CoachText.summariesLine(coach.screen.access.summaries) {
-            NavigationLink { CoachSummariesView(coach: coach) } label: { row(line) }
-                .buttonStyle(.plain)
-        }
-    }
-
-    private func row(_ line: String) -> some View {
-        HStack(spacing: Theme.space8 + 2) {
-            Image(systemName: "figure.run")
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(Theme.running)
-                .frame(width: 28, height: 28)
-                .background(Theme.runningInk, in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(CoachText.summariesTitle)
-                    .font(Theme.supporting.weight(.semibold))
-                    .foregroundStyle(Theme.yours)
-                Text(line)
-                    .font(.caption)
-                    .foregroundStyle(coach.screen.access.summaries == .notStopped ? Theme.failed : Theme.quiet)
-            }
-            Spacer(minLength: Theme.space8)
-            Image(systemName: "chevron.right")
-                .font(Theme.footnote.weight(.semibold))
-                .foregroundStyle(Theme.quiet)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, Theme.space12)
-        .padding(.vertical, Theme.space8 + 2)
-        .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .listRowBackground(Theme.surface)
     }
 }
 
@@ -403,64 +250,50 @@ private struct CoachCautionLabel: View {
     }
 }
 
-/// The question as a bubble on the right, the caution if it needs one, then the answer card: the AI's words in Quiet,
-/// facts from the records bold and white, and the suggestion strip when the answer proposes a change. Under it the
-/// notice. While the question is answered only the bubble is there.
-private struct CoachExchangeView: View {
+/// The question, the caution if it needs one, the answer, and the card of a proposed change.
+private struct CoachExchangeSection: View {
     let exchange: CoachExchange
     /// Nil when there is nothing to approve now.
     let proposal: CoachProposal?
     let open: @MainActor (CoachProposal) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space12) {
-            HStack {
-                Spacer(minLength: Theme.space24 * 2)
-                Text(exchange.question)
-                    .font(Theme.row)
-                    .foregroundStyle(Theme.yours)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Theme.space12 + 2)
-                    .padding(.vertical, Theme.space8 + 2)
-                    .background(
-                        Theme.raised,
-                        in: UnevenRoundedRectangle(
-                            topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 4, topTrailingRadius: 18,
-                            style: .continuous))
-            }
+        Section {
+            Text(exchange.question).font(Theme.supporting).foregroundStyle(Theme.quiet)
             if let caution = exchange.caution { CoachCautionLabel(text: caution) }
             if let reply = exchange.reply {
-                VStack(alignment: .leading, spacing: Theme.space8 + 2) {
-                    if let note = reply.note {
-                        Label(note, systemImage: "exclamationmark.triangle")
-                            .font(Theme.supporting)
-                            .foregroundStyle(Theme.caution)
-                    }
-                    if !reply.parts.isEmpty { CoachAnswerText(reply: reply) }
-                    if let proposal {
-                        SuggestionStrip(question: proposal.change.question, title: CoachText.review) { open(proposal) }
-                    }
-                    if reply.isApproved {
-                        Label(CoachText.approved, systemImage: "checkmark.circle.fill")
-                            .font(Theme.supporting.weight(.semibold))
-                            .foregroundStyle(Theme.saved)
-                    }
+                if let note = reply.note {
+                    Label(note, systemImage: "exclamationmark.triangle")
+                        .font(Theme.supporting)
+                        .foregroundStyle(Theme.caution)
                 }
-                .padding(Theme.space12 + 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    Theme.surface,
-                    in: UnevenRoundedRectangle(
-                        topLeadingRadius: 18, bottomLeadingRadius: 4, bottomTrailingRadius: 18, topTrailingRadius: 18,
-                        style: .continuous))
-                if !reply.parts.isEmpty {
-                    Label(CoachText.notice, systemImage: "sparkles")
-                        .font(Theme.footnote)
-                        .foregroundStyle(Theme.quiet)
-                        .padding(.leading, Theme.space4)
+                if !reply.parts.isEmpty { CoachAnswerText(reply: reply) }
+                if let proposal { card(proposal) }
+                if reply.isApproved {
+                    Label(CoachText.approved, systemImage: "checkmark.circle.fill").foregroundStyle(Theme.saved)
                 }
             }
+        } footer: {
+            if let reply = exchange.reply, !reply.parts.isEmpty {
+                Label(CoachText.notice, systemImage: "sparkles").font(Theme.footnote).foregroundStyle(Theme.quiet)
+            }
         }
+        .listRowBackground(Theme.surface)
+    }
+
+    private func card(_ proposal: CoachProposal) -> some View {
+        Button { open(proposal) } label: {
+            HStack(spacing: Theme.space12) {
+                Image(systemName: SuggestionCard.symbol).foregroundStyle(Theme.suggested)
+                Text(proposal.change.question).font(Theme.button).foregroundStyle(Theme.yours)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(Theme.footnote).foregroundStyle(Theme.quiet)
+            }
+            .frame(minHeight: Theme.minimumTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(CoachText.review): \(proposal.change.question)")
     }
 }
 
