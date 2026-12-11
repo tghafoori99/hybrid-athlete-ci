@@ -11,6 +11,16 @@ public enum EffortText {
     /// The store did not take it. Never the value (P7).
     public static let notSaved = "Not saved. Try again."
     public static let runChanged = "The run changed. Not saved."
+    /// UI2-1: beside the effort picker when no effort is given.
+    public static let rateForLoad = "Load: rate effort"
+
+    /// UI2-1: the load sum beside the effort picker, "Load 260 = 5 × 52 min" (V1), by `SessionLoad.method`. Nil when
+    /// the minutes are not known: no load can be worked out, so none is shown.
+    public static func loadLine(effort: Int64?, minutes: Int64?) -> String? {
+        guard let minutes, SessionLoad.minuteRange.contains(minutes) else { return nil }
+        guard let effort, let load = SessionLoad.make(minutes: minutes, effort: effort) else { return rateForLoad }
+        return "Load \(DisplayText.decimal(load.value, scale: 1)) = \(effort) × \(minutes) min"
+    }
 }
 
 public enum EffortOutcome: Equatable, Sendable {

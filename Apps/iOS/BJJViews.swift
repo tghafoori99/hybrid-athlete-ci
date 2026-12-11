@@ -14,7 +14,8 @@ struct BJJSheetHost: ViewModifier {
     }
 }
 
-/// `Log BJJ` on Today, under the main card. Opens the sheet; stores nothing itself.
+/// `Log BJJ` on Today, under the week. Opens the sheet; stores nothing itself. UI2-1: a secondary button with a BJJ
+/// outline.
 struct LogBJJButton: View {
     static let symbol = "figure.martial.arts"
 
@@ -24,11 +25,18 @@ struct LogBJJButton: View {
         Button {
             model.draft = BJJDraft(nowMs: WallClock.nowMs())
         } label: {
-            Label("Log BJJ", systemImage: Self.symbol)
-                .font(Theme.button)
-                .foregroundStyle(Theme.suggested)
-                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
+            Label {
+                Text("Log BJJ").foregroundStyle(Theme.yours)
+            } icon: {
+                Image(systemName: Self.symbol).foregroundStyle(Theme.bjj)
+            }
+            .font(Theme.button)
+            .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous)
+                    .strokeBorder(Theme.bjj, lineWidth: 1.5)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

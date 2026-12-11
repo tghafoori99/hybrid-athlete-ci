@@ -17,6 +17,12 @@ struct HybridApp: App {
         _ = ProbeModel.shared
         _ = PhoneModel.shared
         _ = BackupModel.shared
+        // UI2-1: the tab bar's own dark fill (`docs/design/screens-v2.md` 3.1), on every tab.
+        let tabBar = UITabBarAppearance()
+        tabBar.configureWithOpaqueBackground()
+        tabBar.backgroundColor = UIColor(Theme.tabBar)
+        UITabBar.appearance().standardAppearance = tabBar
+        UITabBar.appearance().scrollEdgeAppearance = tabBar
     }
 
     var body: some Scene {

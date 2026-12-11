@@ -2,18 +2,46 @@ import SwiftUI
 import TrainingSession
 import TrainingStore
 
-/// Ten targets, 1 to 10, in two rows: on the Log BJJ sheet, a finished workout and a run.
+/// Ten targets, 1 to 10: on the Log BJJ sheet, a finished workout and a run. UI2-1 restyle (design v2 section 4):
+/// two rows of five 44 pt targets, or one row of ten 36 pt targets on a detail screen; the selection is white with black
+/// text, or a sport's fill with its ink. Beside it, when the minutes are known, the load as a sum
+/// (`EffortText.loadLine`). A tap does what it did: the caller decides, and a tap on the chosen one clears it.
 struct EffortTargets: View {
+    enum Layout {
+        case twoRows, oneRow
+    }
+
     let effort: Int64?
+    var layout = Layout.twoRows
+    var selection: Color = Theme.yours
+    var selectionInk: Color = Theme.ground
+    /// "Load 260 = 5 × 52 min" or "Load: rate effort". Nil shows none.
+    var loadLine: String? = nil
     let tap: (Int64) -> Void
 
     var body: some View {
-        VStack(spacing: Theme.space8) {
-            row([1, 2, 3, 4, 5])
-            row([6, 7, 8, 9, 10])
+        VStack(alignment: .leading, spacing: Theme.space8) {
+            switch layout {
+            case .twoRows:
+                row([1, 2, 3, 4, 5])
+                row([6, 7, 8, 9, 10])
+            case .oneRow:
+                HStack(spacing: Theme.space4) {
+                    ForEach(Array(Int64(1)...Int64(10)), id: \.self) { value in
+                        target(value)
+                    }
+                }
+            }
+            if let loadLine {
+                Text(loadLine)
+                    .font(Theme.setValue)
+                    .foregroundStyle(effort == nil ? Theme.quiet : Theme.yours)
+            }
         }
         .padding(.vertical, Theme.space4)
     }
+
+    private var height: CGFloat { layout == .twoRows ? Theme.minimumTarget : 36 }
 
     private func row(_ values: [Int64]) -> some View {
         HStack(spacing: Theme.space8) {
@@ -29,14 +57,14 @@ struct EffortTargets: View {
             tap(value)
         } label: {
             Text("\(value)")
-                .font(Theme.metric)
+                .font(layout == .twoRows ? Theme.metric : Theme.setValue)
                 .lineLimit(1)
                 .minimumScaleFactor(0.4)
-                .foregroundStyle(chosen ? Theme.ground : Theme.yours)
-                .frame(maxWidth: .infinity, minHeight: Theme.buttonHeight)
+                .foregroundStyle(chosen ? selectionInk : Theme.yours)
+                .frame(maxWidth: .infinity, minHeight: height)
                 .background(
-                    chosen ? Theme.yours : Theme.raised,
-                    in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
+                    chosen ? selection : Theme.raised,
+                    in: RoundedRectangle(cornerRadius: layout == .twoRows ? 12 : 8, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

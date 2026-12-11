@@ -401,15 +401,26 @@ public struct PhoneProgress: Equatable, Sendable {
         lifts.first { lift -> Bool in lift.id == id } ?? lifts.first
     }
 
+    /// The sessions the weeks are made of: finished gym workouts, the runs that count and BJJ. UI2-1: Today's week
+    /// ring takes the same ones, so the two never disagree. Nil when a part could not be read: a total without one of
+    /// the sports would look complete.
+    public static func sessions(
+        _ read: PhoneStoreRead?, runs: PhoneRuns?, bjj: [BJJSession]?, efforts: SessionEfforts?
+    ) -> [SportSession]? {
+        guard let read, let runs, let bjj, let efforts else { return nil }
+        return SportSession.gym(read.workouts, efforts: efforts)
+            + SportSession.runs(runs.ledger, efforts: runs.efforts(efforts)) + SportSession.bjj(bjj)
+    }
+
     /// Nil when a part could not be read: a total without one of the sports would look complete.
     public static func make(
         _ read: PhoneStoreRead?, runs: PhoneRuns?, bjj: [BJJSession]?, efforts: SessionEfforts?, nowMs: Int64,
         clock: PhoneClock
     ) -> PhoneProgress? {
-        guard let read, let runs, let bjj, let efforts else { return nil }
-        let sessions = SportSession.gym(read.workouts, efforts: efforts)
-            + SportSession.runs(runs.ledger, efforts: runs.efforts(efforts)) + SportSession.bjj(bjj)
-        let weeks = TrainingWeek.weeks(sessions, nowMs: nowMs, calendar: clock.calendar)
+        guard let read, let runs, let all = Self.sessions(read, runs: runs, bjj: bjj, efforts: efforts) else {
+            return nil
+        }
+        let weeks = TrainingWeek.weeks(all, nowMs: nowMs, calendar: clock.calendar)
         return PhoneProgress(
             week: PhoneWeekPart.make(weeks, runsConnected: runs.isConnected, nowMs: nowMs, clock: clock),
             lifts: lifts(read, clock: clock), running: PhoneRunningPart.make(runs, nowMs: nowMs, clock: clock))
