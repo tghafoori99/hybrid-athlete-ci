@@ -182,6 +182,78 @@ public struct BJJDraft: Equatable, Identifiable, Sendable {
     }
 }
 
+// MARK: UI2-3. The sheet in design v2 (S07)
+
+/// The two parts of a session's minutes.
+public enum BJJPart: Equatable, Sendable {
+    case lesson
+    case sparring
+}
+
+extension BJJDraft {
+    /// What − and + change a part's minutes by.
+    public static let minuteStep: Int64 = 5
+
+    /// The minutes as typed for a part.
+    public func text(_ part: BJJPart) -> String {
+        part == .sparring ? sparringText : classText
+    }
+
+    /// − or + on a part: five minutes fewer or more, never below 0 nor above the most a session can have. Empty is 0,
+    /// and 0 is shown empty, as when the sheet opens. What is not whole minutes stays as typed, for Save to say why.
+    public mutating func step(_ part: BJJPart, up: Bool) {
+        let typed = text(part).trimmingCharacters(in: .whitespacesAndNewlines)
+        let current: Int64
+        if typed.isEmpty {
+            current = 0
+        } else if let value = Int64(typed), value >= 0 {
+            current = value
+        } else {
+            return
+        }
+        let next = up ? min(current + Self.minuteStep, BJJEntry.maximumMinutes) : max(current - Self.minuteStep, 0)
+        let shown = next == 0 ? "" : "\(next)"
+        switch part {
+        case .lesson: classText = shown
+        case .sparring: sparringText = shown
+        }
+    }
+
+    /// A tap on one of the four soreness toggles: chooses it, or clears it when it was chosen (J2: not given).
+    public mutating func tapSoreness(_ value: BJJSoreness) {
+        soreness = soreness == value ? nil : value
+    }
+}
+
+/// The line above Save (V1): the minutes and the effort, and the load they make.
+public struct PhoneBJJSaveLine: Equatable, Sendable {
+    /// "75 min · effort 7", with a dash for what is not given.
+    public let facts: String
+    /// "Load 525", or "Load: rate effort". Nil while the minutes cannot be a session's.
+    public let load: String?
+    /// "75 min, effort 7, load 525".
+    public let accessibilityText: String
+
+    public static func make(_ draft: BJJDraft) -> PhoneBJJSaveLine {
+        let facts = "\(draft.totalText) · effort \(BJJText.number(draft.effort))"
+        var load: String?
+        var spokenLoad: String?
+        if let minutes = draft.totalMinutes, minutes > 0 {
+            if let value = SessionLoad.make(minutes: minutes, effort: draft.effort)?.value {
+                load = "Load \(RingText.number(value))"
+                spokenLoad = "load \(RingText.number(value))"
+            } else {
+                load = EffortText.rateForLoad
+                spokenLoad = "no load until effort is rated"
+            }
+        }
+        let minutes = draft.totalMinutes.flatMap { value -> String? in value > 0 ? "\(value) min" : nil }
+        var spoken = [minutes ?? "no minutes", draft.effort.map { value -> String in "effort \(value)" } ?? "no effort"]
+        if let spokenLoad { spoken.append(spokenLoad) }
+        return PhoneBJJSaveLine(facts: facts, load: load, accessibilityText: spoken.joined(separator: ", "))
+    }
+}
+
 // MARK: Delete
 
 public enum BJJDeleteOutcome: Equatable, Sendable {

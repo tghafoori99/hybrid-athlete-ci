@@ -3,8 +3,7 @@ import TrainingSession
 import TrainingStore
 
 // F5-05: the block review and the rows that lead to it. Colour is the sport, the glyph is the state, and
-// VoiceOver reads both in words. Every figure and text comes from the package. UI2-4 restyles the review itself in
-// design v2; the rows that lead to it belong to the Plan tab and its block week, and are as they were.
+// VoiceOver reads both in words. Every figure and text comes from the package.
 
 extension ReviewMarkState {
     var symbol: String {
@@ -19,18 +18,14 @@ extension ReviewMarkState {
 }
 
 extension LiftChange {
-    /// UI2-4: ▲ up and ▼ down (screens v2, S10); same and mixed keep their glyphs.
     var symbol: String {
         switch self {
-        case .up: return "arrowtriangle.up.fill"
-        case .down: return "arrowtriangle.down.fill"
+        case .up: return "arrow.up"
+        case .down: return "arrow.down"
         case .same: return "equal"
         case .mixed: return "arrow.up.arrow.down"
         }
     }
-
-    /// Up or down: white, as a change that is not "improved" in green (rule V3). Same and mixed are Quiet.
-    var isMove: Bool { self == .up || self == .down }
 }
 
 // MARK: The ways in
@@ -132,15 +127,10 @@ struct PastBlocksView: View {
 
 // MARK: The review
 
-/// UI2-4, design v2 (`docs/design/screens-v2.md` section 6, S10): the block line, DONE WEEK BY WEEK with a ring per
-/// week, Gym, Running, Effort, Tried last block, then the decisions of a block that is over. Every text, state and
-/// tap of F5-05 stays.
 struct ReviewScreen: View {
     @ObservedObject var model: PhoneModel
     let blockID: UUID
     @ObservedObject private var reviews = ReviewModel.shared
-    // UI2-4: the planned load of each week needs the plan's workouts.
-    @ObservedObject private var plan = PlanModel.shared
     @State private var showsAllLifts = false
     @State private var writing: TryNextSheet? = nil
     @State private var problem: String? = nil
@@ -151,9 +141,7 @@ struct ReviewScreen: View {
                 Theme.ground
             } else if let read = reviews.shown {
                 if let review = PhoneReview.make(read, nowMs: model.nowMs, clock: model.clock) {
-                    content(
-                        review,
-                        rings: PhoneReviewRing.all(read, library: plan.library, nowMs: model.nowMs, clock: model.clock))
+                    list(review)
                 } else {
                     ContentUnavailableView(ReviewText.nothingYet, systemImage: "checklist")
                 }
@@ -167,166 +155,39 @@ struct ReviewScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.ground)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { reviews.show(blockID) }
         .onDisappear { reviews.hide(blockID) }
         .sheet(item: $writing) { sheet in TryNextFormView(form: sheet.form, blockID: blockID) }
         .refusal($problem)
     }
 
-    private func content(_ review: PhoneReview, rings: [PhoneReviewRing]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.space16) {
-                blockLine(review)
-                doneCard(review, rings: rings)
-                liftCard(review)
-                if review.running != nil || review.runsAreUnknown { runningCard(review) }
-                Card {
-                    Caption(text: ReviewText.effort)
-                    if let load = review.load {
-                        WeekPartView(part: load, chart: PhoneLoadChart.make(load, isLastCurrent: false))
-                    } else {
-                        QuietLine(text: review.noLoad)
-                    }
+    private func list(_ review: PhoneReview) -> some View {
+        List {
+            if !review.tried.isEmpty { triedSection(review) }
+            doneSection(review)
+            liftSection(review)
+            if review.running != nil || review.runsAreUnknown { runningSection(review) }
+            Section {
+                if let load = review.load {
+                    VStack(alignment: .leading, spacing: Theme.space8) { WeekPartView(part: load) }
+                } else {
+                    QuietLine(text: review.noLoad)
                 }
-                if !review.tried.isEmpty { triedCard(review) }
-                if let decisions = review.decisions { decisionCards(decisions) }
+            } header: {
+                PlanHeader(text: ReviewText.effort)
             }
-            .padding(.horizontal, Theme.sideMargin)
-            .padding(.bottom, Theme.space24)
+            .listRowBackground(Theme.surface)
+            if let decisions = review.decisions { decisionSections(decisions) }
         }
+        .planList()
         .navigationTitle(review.decisions == nil ? ReviewText.soFar : ReviewText.title)
     }
 
     // MARK: Parts
 
-    /// The block's name, the days counted, and whether they are whole weeks or the block was ended early.
-    private func blockLine(_ review: PhoneReview) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(review.name).font(Theme.button).foregroundStyle(Theme.yours)
-            QuietLine(text: review.dates)
-            if let note = review.note { QuietLine(text: note) }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func doneCard(_ review: PhoneReview, rings: [PhoneReviewRing]) -> some View {
-        Card {
-            Caption(text: ReviewText.weekByWeek)
-            if !rings.isEmpty {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 52), spacing: Theme.space4, alignment: .top)],
-                    alignment: .leading, spacing: Theme.space8
-                ) {
-                    ForEach(rings) { ring in ReviewRingView(ring: ring) }
-                }
-            }
-            Divider().overlay(Theme.raised)
-            HStack(alignment: .top, spacing: Theme.space8) {
-                ForEach(review.sports, id: \.sport) { sport in sportCount(sport) }
-            }
-            VStack(alignment: .leading, spacing: Theme.space8) {
-                ForEach(review.weeks) { week in weekRow(week) }
-            }
-            .padding(.top, Theme.space4)
-        }
-    }
-
-    /// The core sessions done of a sport: its glyph in its colour and its name, then "7 of 9", and any besides.
-    private func sportCount(_ sport: PhoneReviewSport) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Theme.space4) {
-                Image(systemName: sport.sport.symbol).foregroundStyle(sport.sport.color)
-                Text(ProgressText.sport(sport.sport)).foregroundStyle(Theme.quiet)
-            }
-            .font(.caption.weight(.semibold))
-            Text(sport.core)
-                .font(Theme.figureSized(.title3))
-                .foregroundStyle(sport.core == PhoneText.dash ? Theme.quiet : Theme.yours)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            if let besides = sport.besides { QuietLine(text: besides) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(sport.accessibilityText)
-    }
-
-    /// What happened to each session of a week, in the order of its days: colour the sport, glyph the state.
-    private func weekRow(_ week: PhoneReviewWeek) -> some View {
-        HStack(spacing: Theme.space4) {
-            Text("\(week.number)")
-                .font(Theme.footnote.monospacedDigit())
-                .foregroundStyle(Theme.quiet)
-                .frame(minWidth: 16, alignment: .leading)
-            ForEach(Array(week.marks.enumerated()), id: \.offset) { _, mark in
-                Image(systemName: mark.state.symbol)
-                    .font(.caption2)
-                    .foregroundStyle(mark.sport.color)
-            }
-            if week.isLighter {
-                Image(systemName: "leaf").font(.caption2).foregroundStyle(Theme.quiet)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(week.accessibilityText)
-    }
-
-    private func liftCard(_ review: PhoneReview) -> some View {
-        let shown = showsAllLifts ? review.lifts : Array(review.lifts.prefix(PhoneReview.shownLifts))
-        return Card {
-            SportHeading(sport: .gym)
-            if review.lifts.isEmpty { QuietLine(text: ReviewText.noLifts) }
-            ForEach(shown) { lift in
-                Divider().overlay(Theme.raised)
-                liftRow(lift)
-            }
-            if shown.count < review.lifts.count {
-                Button(ReviewText.allLifts) { showsAllLifts = true }
-                    .font(Theme.button)
-                    .foregroundStyle(Theme.suggested)
-                    .frame(minHeight: Theme.minimumTarget)
-            }
-        }
-    }
-
-    /// Before → after, and ▲ up, same or ▼ down: white, never green (rule V3), always with its word.
-    private func liftRow(_ lift: PhoneReviewLift) -> some View {
-        HStack(alignment: .top, spacing: Theme.space12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(lift.title).font(Theme.row).foregroundStyle(Theme.yours)
-                Text(lift.sets).font(Theme.setValue).foregroundStyle(Theme.yours)
-                QuietLine(text: lift.reserve)
-            }
-            Spacer(minLength: Theme.space8)
-            Label(lift.changeText, systemImage: lift.change.symbol)
-                .font(Theme.footnote.weight(.bold))
-                .foregroundStyle(lift.change.isMove ? Theme.yours : Theme.quiet)
-        }
-        .padding(.vertical, Theme.space4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(lift.accessibilityText)
-    }
-
-    private func runningCard(_ review: PhoneReview) -> some View {
-        Card {
-            SportHeading(sport: .running)
-            if let running = review.running {
-                VStack(alignment: .leading, spacing: Theme.space8) {
-                    ForEach(running.weeks) { week in RunWeekRow(week: week, most: running.mostMinutes) }
-                }
-                Divider().overlay(Theme.raised)
-                Text(running.longest).font(Theme.row).foregroundStyle(Theme.yours)
-                QuietLine(text: running.pace)
-            } else {
-                QuietLine(text: ReviewText.runsUnknown)
-            }
-        }
-    }
-
-    private func triedCard(_ review: PhoneReview) -> some View {
-        Card {
-            Caption(text: ReviewText.triedLast)
+    private func triedSection(_ review: PhoneReview) -> some View {
+        Section {
             ForEach(review.tried) { item in
                 VStack(alignment: .leading, spacing: Theme.space8) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -346,52 +207,142 @@ struct ReviewScreen: View {
                 }
                 .padding(.vertical, Theme.space4)
             }
+        } header: {
+            PlanHeader(text: ReviewText.tried)
+        } footer: {
             QuietLine(text: ReviewText.triedNote)
         }
+        .listRowBackground(Theme.surface)
+    }
+
+    private func doneSection(_ review: PhoneReview) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(review.name).font(Theme.button).foregroundStyle(Theme.yours)
+                QuietLine(text: review.dates)
+                if let note = review.note { QuietLine(text: note) }
+            }
+            .accessibilityElement(children: .combine)
+            HStack(alignment: .top, spacing: Theme.space8) {
+                ForEach(review.sports, id: \.sport) { sport in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Image(systemName: sport.sport.symbol).foregroundStyle(sport.sport.color)
+                        Text(sport.core).font(Theme.metric).foregroundStyle(Theme.yours)
+                        if let besides = sport.besides { QuietLine(text: besides) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(sport.accessibilityText)
+                }
+            }
+            VStack(alignment: .leading, spacing: Theme.space8) {
+                ForEach(review.weeks) { week in weekRow(week) }
+            }
+        } header: {
+            PlanHeader(text: ReviewText.done)
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private func weekRow(_ week: PhoneReviewWeek) -> some View {
+        HStack(spacing: Theme.space4) {
+            Text("\(week.number)")
+                .font(Theme.footnote.monospacedDigit())
+                .foregroundStyle(Theme.quiet)
+                .frame(minWidth: 16, alignment: .leading)
+            ForEach(Array(week.marks.enumerated()), id: \.offset) { _, mark in
+                Image(systemName: mark.state.symbol)
+                    .font(.caption2)
+                    .foregroundStyle(mark.sport.color)
+            }
+            if week.isLighter {
+                Image(systemName: "leaf").font(.caption2).foregroundStyle(Theme.quiet)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(week.accessibilityText)
+    }
+
+    private func liftSection(_ review: PhoneReview) -> some View {
+        let shown = showsAllLifts ? review.lifts : Array(review.lifts.prefix(PhoneReview.shownLifts))
+        return Section {
+            if review.lifts.isEmpty { QuietLine(text: ReviewText.noLifts) }
+            ForEach(shown) { lift in
+                HStack(alignment: .top, spacing: Theme.space12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lift.title).font(Theme.row).foregroundStyle(Theme.yours)
+                        Text(lift.sets).font(Theme.supporting.monospacedDigit()).foregroundStyle(Theme.yours)
+                        QuietLine(text: lift.reserve)
+                    }
+                    Spacer(minLength: Theme.space8)
+                    Label(lift.changeText, systemImage: lift.change.symbol)
+                        .font(Theme.footnote)
+                        .foregroundStyle(Theme.quiet)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(lift.accessibilityText)
+            }
+            if shown.count < review.lifts.count {
+                Button(ReviewText.allLifts) { showsAllLifts = true }
+            }
+        } header: {
+            BlockSportHeader(sport: .gym)
+        }
+        .listRowBackground(Theme.surface)
+    }
+
+    private func runningSection(_ review: PhoneReview) -> some View {
+        Section {
+            if let running = review.running {
+                VStack(alignment: .leading, spacing: Theme.space8) {
+                    ForEach(running.weeks) { week in RunWeekRow(week: week, most: running.mostMinutes) }
+                }
+                Text(running.longest).font(Theme.row).foregroundStyle(Theme.yours)
+                QuietLine(text: running.pace)
+            } else {
+                QuietLine(text: ReviewText.runsUnknown)
+            }
+        } header: {
+            BlockSportHeader(sport: .running)
+        }
+        .listRowBackground(Theme.surface)
     }
 
     // MARK: Decisions
 
     @ViewBuilder
-    private func decisionCards(_ decisions: PhoneReviewDecisions) -> some View {
+    private func decisionSections(_ decisions: PhoneReviewDecisions) -> some View {
         if let goal = decisions.goal {
-            Card {
-                Caption(text: ReviewText.goalQuestion)
+            Section {
                 Text(goal).font(Theme.row).foregroundStyle(Theme.yours)
                 ChoiceRow(
                     choices: GoalAnswer.allCases, chosen: decisions.goalAnswer, isEnabled: { _ in !decisions.isClosed },
                     title: { answer in ReviewText.goal(answer) }, choose: { answer in store(.goal(answer)) })
+            } header: {
+                PlanHeader(text: ReviewText.goalQuestion)
             }
+            .listRowBackground(Theme.surface)
         }
-        if !decisions.lines.isEmpty || (!decisions.isClosed && decisions.form != nil) { tryNextCard(decisions) }
-        Card {
+        if !decisions.lines.isEmpty || (!decisions.isClosed && decisions.form != nil) { tryNextSection(decisions) }
+        Section {
             if decisions.isClosed {
                 Button(ReviewText.openAgain) { store(.isClosed(false)) }
-                    .font(Theme.button)
-                    .foregroundStyle(Theme.suggested)
-                    .frame(minHeight: Theme.minimumTarget)
             } else {
                 Button { store(.isClosed(true)) } label: {
-                    Label(ReviewText.close, systemImage: "checkmark")
-                        .font(Theme.button)
-                        .foregroundStyle(Theme.saved)
-                        .frame(minHeight: Theme.minimumTarget)
+                    Label(ReviewText.close, systemImage: "checkmark").foregroundStyle(Theme.saved)
                 }
             }
             if decisions.canPlanNext {
                 Button { BlockModel.shared.openSetup() } label: {
-                    Label(ReviewText.planNext, systemImage: "calendar.badge.plus")
-                        .font(Theme.button)
-                        .foregroundStyle(Theme.suggested)
-                        .frame(minHeight: Theme.minimumTarget)
+                    Label(ReviewText.planNext, systemImage: "calendar.badge.plus").foregroundStyle(Theme.suggested)
                 }
             }
         }
+        .listRowBackground(Theme.surface)
     }
 
-    private func tryNextCard(_ decisions: PhoneReviewDecisions) -> some View {
-        Card {
-            Caption(text: ReviewText.tryNextBlock)
+    private func tryNextSection(_ decisions: PhoneReviewDecisions) -> some View {
+        Section {
             ForEach(decisions.lines) { line in
                 HStack {
                     TryNextLabel(line: line)
@@ -419,7 +370,6 @@ struct ReviewScreen: View {
                             Spacer(minLength: Theme.space8)
                             Image(systemName: "plus").foregroundStyle(Theme.suggested)
                         }
-                        .frame(minHeight: Theme.minimumTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -427,14 +377,14 @@ struct ReviewScreen: View {
                 }
                 if let empty = decisions.form {
                     Button { writing = TryNextSheet(form: empty) } label: {
-                        Label(ReviewText.writeOne, systemImage: "pencil")
-                            .font(Theme.button)
-                            .foregroundStyle(Theme.suggested)
-                            .frame(minHeight: Theme.minimumTarget)
+                        Label(ReviewText.writeOne, systemImage: "pencil").foregroundStyle(Theme.suggested)
                     }
                 }
             }
+        } header: {
+            PlanHeader(text: ReviewText.tryNext)
         }
+        .listRowBackground(Theme.surface)
     }
 
     private func store(_ answer: ReviewAnswer) {
@@ -449,24 +399,6 @@ private struct QuietLine: View {
 
     var body: some View {
         Text(text).font(Theme.footnote).foregroundStyle(Theme.quiet)
-    }
-}
-
-/// A card's sport heading: the glyph in the sport's colour and its name in white.
-private struct SportHeading: View {
-    let sport: Sport
-
-    var body: some View {
-        HStack(spacing: Theme.space8) {
-            Image(systemName: sport.symbol)
-                .foregroundStyle(sport.color)
-                .accessibilityHidden(true)
-            Text(ProgressText.sport(sport))
-                .font(Theme.button)
-                .foregroundStyle(Theme.yours)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -496,50 +428,7 @@ private struct TryNextLabel: View {
     }
 }
 
-/// A week's 46 pt ring: done load over planned load. A week done is Quiet, this week white, a week to come a dashed
-/// track; the lighter week has a leaf. Read as one sentence.
-private struct ReviewRingView: View {
-    let ring: PhoneReviewRing
-
-    private static let diameter: CGFloat = 46
-    private static let stroke: CGFloat = 7
-
-    var body: some View {
-        VStack(spacing: Theme.space4) {
-            ZStack {
-                Circle()
-                    .stroke(
-                        Theme.raised,
-                        style: StrokeStyle(lineWidth: Self.stroke, dash: ring.kind == .planned ? [3, 4] : []))
-                if let fraction = ring.fraction, fraction > 0 {
-                    Circle()
-                        .trim(from: 0, to: CGFloat(fraction))
-                        .stroke(tint, style: StrokeStyle(lineWidth: Self.stroke, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-            }
-            .frame(width: Self.diameter - Self.stroke, height: Self.diameter - Self.stroke)
-            .frame(width: Self.diameter, height: Self.diameter)
-            HStack(spacing: 2) {
-                Text(ring.label)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(ring.kind == .now ? Theme.yours : Theme.quiet)
-                if ring.isLighter {
-                    Image(systemName: "leaf").font(.caption2).foregroundStyle(Theme.quiet)
-                }
-            }
-            .lineLimit(1)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ring.accessibilityText)
-    }
-
-    private var tint: Color { ring.kind == .now ? Theme.yours : Theme.quiet }
-}
-
-/// A few answers beside each other. The one that stands is white; none is chosen beforehand.
+/// A few answers beside each other. The one that stands is filled; none is chosen beforehand.
 private struct ChoiceRow<Choice: Hashable>: View {
     let choices: [Choice]
     let chosen: Choice?
@@ -557,7 +446,7 @@ private struct ChoiceRow<Choice: Hashable>: View {
                         .foregroundStyle(isOn ? Theme.ground : (isEnabled(choice) ? Theme.suggested : Theme.offLabel))
                         .frame(maxWidth: .infinity, minHeight: Theme.minimumTarget)
                         .background(
-                            isOn ? Theme.yours : Theme.raised,
+                            isOn ? Theme.saved : Theme.raised,
                             in: RoundedRectangle(cornerRadius: Theme.buttonRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
